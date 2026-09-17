@@ -52,7 +52,7 @@
 | Quick Actions | 手机麦克风、电脑声音到手机、接收手机触控板、接收手机摄像头、手机作为系统摄像头 | 真实后端；是否可启动取决于已部署组件和配置 |
 | Quick Actions / 显示共享 | 启动/停止 Windows Display Sender，刷新服务状态 | `running` 只代表后台已就绪，不代表手机已经出画 |
 | Controller | 监听 Android UDP、显示配对 IP/端口/token、实时计数、DSU、DS4 投影、只读预检 | DS4/USB-IP 依赖已部署的实验组件；界面不会安装驱动 |
-| 设备与能力 | 本机/远端能力、Node、Adapter、Route 表 | 当前 Tauri 能力目录仍含 fixture；远端自动发现和目录交换尚未接通 |
+| 设备与能力 | 本机/远端能力、Node、Adapter、Route 表 | 当前 Tauri 能力目录仍含 fixture；Windows 已有显式发现接收入口，但广播、配对和目录交换尚未接通 |
 | 版本与运行检查 | 版本、源码 revision、构建时间、后端检查 | 用于确认没有误开浏览器 Mock |
 
 因此，Windows 端已经有与 Android 对应的交互，但还不是所有功能都达到
@@ -331,8 +331,8 @@ Windows 子进程均清理。
 在以下项目关闭前，不应称为普通用户可交付版本：
 
 - Display RTSP 握手和重连问题尚未关闭。
-- Windows 与 Android 的远端节点自动发现、认证和 Capability 目录交换尚未
-  完整接入统一 UI。
+- Windows 已有显式网卡上的受限发现接收线程；自动网卡选择、Node 广播、
+  Android 发现生命周期、认证和 Capability 目录交换尚未完整接入统一 UI。
 - Windows `设备与能力` 页仍有 fixture，不能作为真实硬件检测证据。
 - 普通用户安装器、首次配对向导、凭据轮换和自动防火墙配置尚未完成。
 - 触控板、DS4、系统摄像头仍依赖预先部署的实验系统组件。

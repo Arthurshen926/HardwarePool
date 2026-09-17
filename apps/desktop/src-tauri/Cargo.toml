@@ -23,6 +23,7 @@ capyio-control-host = { path = "../../../crates/capyio-control-host" }
 capyio-core = { path = "../../../crates/capyio-core" }
 capyio-data-plane = { path = "../../../crates/capyio-data-plane" }
 capyio-discovery = { path = "../../../crates/capyio-discovery" }
+capyio-discovery-udp = { path = "../../../crates/capyio-discovery-udp" }
 capyio-dsu-adapter = { path = "../../../adapters/dsu" }
 capyio-input = { path = "../../../crates/capyio-input" }
 capyio-micyou-adapter = { path = "../../../adapters/micyou" }

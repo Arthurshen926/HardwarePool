@@ -68,6 +68,9 @@ Frontend uses `corepack pnpm typecheck` and `corepack pnpm build`.
 - the explicit UDP host fixes private-scope multicast address, dynamic/private
   port, TTL and poll timeout, rejects invalid interfaces before binding and
   treats a receive timeout as an idle lifecycle poll;
+- Windows discovery start/stop is a separate worker lifecycle, does not hold the
+  Runtime lock while polling, clears listening state on exit and prevents a
+  Node identity reset while active;
 - outbound publication keeps selected Source-bearing Capabilities plus all
   Sink/Control-only Capabilities, prunes Adapter ownership, round-trips through
   the bounded Session encoder and rejects unknown, non-Source or Offline

@@ -97,6 +97,9 @@ const gamepadAndroidPort = ref(31580);
 const preferredPeerHost = ref(initialPreferredPeerHost);
 const lastSavedPreferredPeerHost = ref(initialPreferredPeerHost);
 const connectionProfileMessage = ref(initialConnectionProfileMessage);
+const discoveryInterfaceIpv4 = ref("");
+const discoveryBusy = ref(false);
+const discoveryMessage = ref("");
 const gamepadAndroidHost = ref(initialPreferredPeerHost);
 const gamepadAndroidToken = ref("");
 const gamepadAndroidBusy = ref(false);
@@ -142,6 +145,26 @@ function openAndroidNativeDiagnostics(): void {
   if (!window.CapyIOAndroid?.openNativeDiagnostics()) {
     errorMessage.value = "Android 原生诊断界面不可用";
   }
+}
+
+async function startDiscoveryListener(): Promise<void> {
+  discoveryBusy.value = true;
+  discoveryMessage.value = "";
+  try {
+    snapshot.value = await api.startDiscovery(discoveryInterfaceIpv4.value.trim());
+    discoveryMessage.value = "发现监听已启动；候选节点仍需完成配对和认证。";
+  } catch (error) { discoveryMessage.value = normalizeError(error); }
+  finally { discoveryBusy.value = false; }
+}
+
+async function stopDiscoveryListener(): Promise<void> {
+  discoveryBusy.value = true;
+  discoveryMessage.value = "";
+  try {
+    snapshot.value = await api.stopDiscovery();
+    discoveryMessage.value = "发现监听已停止。";
+  } catch (error) { discoveryMessage.value = normalizeError(error); }
+  finally { discoveryBusy.value = false; }
 }
 
 async function load(): Promise<void> {
@@ -560,6 +583,16 @@ function refreshSnapshot(): void {
         <div><dt>认证控制连接</dt><dd>{{ transportStatus }} · {{ controlPlane?.authenticatedConnectionCount ?? 0 }} 个连接</dd></div>
         <div><dt>能力目录交换</dt><dd>{{ catalogExchangeStatus }}</dd></div>
       </dl>
+      <form v-if="!androidNode" class="connection-profile-form" @submit.prevent="startDiscoveryListener">
+        <label>发现监听使用的本机 IPv4 网卡地址
+          <input v-model="discoveryInterfaceIpv4" required maxlength="15" inputmode="decimal" autocomplete="off" placeholder="例如 192.168.1.10" :disabled="controlPlane?.discoveryState === 'listening' || discoveryBusy">
+        </label>
+        <div>
+          <button class="primary-button" type="submit" :disabled="controlPlane?.discoveryState === 'listening' || discoveryBusy">启动发现</button>
+          <button class="ghost-button" type="button" :disabled="controlPlane?.discoveryState !== 'listening' || discoveryBusy" @click="stopDiscoveryListener">停止发现</button>
+        </div>
+        <p role="status" aria-live="polite">{{ discoveryMessage || '当前先显式选择本机网卡；自动枚举与默认选择仍待接入。' }}</p>
+      </form>
       <p>发现报文、配对记录、双向 TLS 控制传输和端口租约的基础组件已经实现；上述状态只报告当前应用宿主是否实际装配并运行这些组件，不把基础代码完成误报为已建立连接。</p>
       <button class="ghost-button" type="button" @click="navigate('controller')">手柄连接设置</button>
       <button class="ghost-button" type="button" @click="navigate('display')">显示连接设置</button>

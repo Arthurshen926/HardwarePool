@@ -1,0 +1,28 @@
+# CapyIO integration completion matrix
+
+Status values: **Done** means implemented and automatically verified in the
+current integrated branch; **Partial** means a real bounded slice exists but the
+ordinary-user end-to-end flow is incomplete; **Open** means no usable product
+path exists yet.
+
+| Original objective | Status | Current evidence | Remaining acceptance gate |
+| --- | --- | --- | --- |
+| One Android application for microphone, speaker, camera, IMU, gamepad, haptics, touchpad and display | Done for application composition | Unified Service, shared WebView UI, capability catalog and lifecycle contract tests; unified debug APK builds | Full regression on the current physical tablet and release packaging |
+| One Windows application surface | Partial | Shared Tauri UI exposes existing audio, camera, IMU, gamepad, touchpad and display actions | Several operations still depend on lab configuration, sidecars, services or fixture catalog; installer is absent |
+| Same UI logic on Windows and Android | Done for presentation/navigation | One Vue/TypeScript source and schema-5 snapshot; both use Local sharing, Remote resources and Settings | Platform operations and available resources still differ, as expected, and must converge as hosts mature |
+| Detect and select local hardware to share | Partial | Android publishes a real bounded hardware catalog and local Source selection | Windows catalog remains fixture-backed; Android selection is publication intent and is not transmitted yet |
+| View remote nodes and their hardware pools | Partial | Shared remote-resource UI, catalog admission protocol and control-host foundation exist | No application-level authenticated catalog exchange is running |
+| One connection/pairing for all capabilities | Open | Shared preferred-peer hint, pairing record model and mTLS transport exist | Enrollment, secure credential persistence, authenticated Session establishment and per-Capability grants |
+| Automatic LAN discovery | Partial | Exact announcement, bounded/rate-limited ingress, multicast host and explicit Windows receive lifecycle | Automatic interface enumeration, Node advertisement, Android listener lifecycle and authenticated follow-up |
+| Controller or controlled node may initiate | Open | Architecture has no global client/server role and Ports retain direction | No symmetric application control-connection manager or remote-configuration grant UX |
+| Multi-controller occupancy and availability | Partial | Owner-authoritative Port leases and Session-bound commands are tested | Live lease exchange, UI occupancy owner/status and conflict/recovery flows |
+| Remote resource detail, statistics and feedback | Partial | Unified detail pages show Ports, Routes, leases and metrics when present | Most physical Routes do not yet feed one common live telemetry model |
+| Display integrated with other features | Partial | Display panels and sender/receiver foundations are in the unified UI/build | Physical RTSP/reconnect qualification and common pairing/control integration remain open |
+| Ordinary-user delivery | Open | Debug builds and extensive contract tests exist | Signed installer/APK, first-run pairing, firewall UX, upgrades, recovery, long-duration and physical acceptance |
+| Reuse of existing/open-source projects | Partial by design | Proven mechanisms are wrapped behind Adapters/process boundaries with provenance records | CapyIO does not and should not claim full upstream migrations; each retained dependency still needs release qualification |
+
+The project is therefore an integrated multi-capability engineering alpha, not
+yet a finished consumer release. The shortest critical path is: secure pairing
+and credential storage → authenticated control connection → catalog exchange →
+lease/Route commands → Windows real hardware catalog → physical regression and
+packaging.

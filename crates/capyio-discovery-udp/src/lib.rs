@@ -9,10 +9,7 @@ use std::{
     time::Duration,
 };
 
-use capyio_discovery::{
-    DISCOVERY_RECORD_BYTES, DiscoveryAnnouncement, DiscoveryIngress, DiscoveryIngressError,
-    ObserveOutcome,
-};
+use capyio_discovery::{DISCOVERY_RECORD_BYTES, DiscoveryAnnouncement};
 use thiserror::Error;
 
 pub const DISCOVERY_MULTICAST_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 67, 80);
@@ -54,17 +51,14 @@ impl DiscoveryUdpSocket {
         Ok(())
     }
 
-    pub fn receive(
-        &self,
-        ingress: &mut DiscoveryIngress,
-        observed_at_ms: u64,
-    ) -> Result<DiscoveryReceive, DiscoveryUdpError> {
+    pub fn receive(&self) -> Result<DiscoveryReceive, DiscoveryUdpError> {
         let mut datagram = [0_u8; DISCOVERY_RECORD_BYTES + 1];
         match self.socket.recv_from(&mut datagram) {
-            Ok((length, source)) => {
-                let outcome = ingress.ingest(source.ip(), &datagram[..length], observed_at_ms)?;
-                Ok(DiscoveryReceive::Observed { source, outcome })
-            }
+            Ok((length, source)) => Ok(DiscoveryReceive::Datagram(DiscoveryDatagram {
+                source,
+                bytes: datagram,
+                length,
+            })),
             Err(error)
                 if matches!(
                     error.kind(),
@@ -85,10 +79,20 @@ impl DiscoveryUdpSocket {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DiscoveryReceive {
     Idle,
-    Observed {
-        source: SocketAddr,
-        outcome: ObserveOutcome,
-    },
+    Datagram(DiscoveryDatagram),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DiscoveryDatagram {
+    pub source: SocketAddr,
+    bytes: [u8; DISCOVERY_RECORD_BYTES + 1],
+    length: usize,
+}
+
+impl DiscoveryDatagram {
+    pub fn payload(&self) -> &[u8] {
+        &self.bytes[..self.length]
+    }
 }
 
 #[derive(Debug, Error)]
@@ -97,16 +101,12 @@ pub enum DiscoveryUdpError {
     InvalidInterface,
     #[error("discovery UDP datagram was partially sent: {0} bytes")]
     PartialDatagram(usize),
-    #[error(transparent)]
-    Ingress(#[from] DiscoveryIngressError),
     #[error("discovery UDP I/O failed: {0}")]
     Io(#[from] io::Error),
 }
 
 #[cfg(test)]
 mod tests {
-    use capyio_discovery::DiscoveryIngress;
-
     use super::*;
 
     #[test]
@@ -145,9 +145,8 @@ mod tests {
             .set_read_timeout(Some(Duration::from_millis(1)))
             .expect("timeout");
         let host = DiscoveryUdpSocket { socket };
-        let mut ingress = DiscoveryIngress::new(capyio_core::NodeId::new()).expect("ingress");
         assert_eq!(
-            host.receive(&mut ingress, 1).expect("idle receive"),
+            host.receive().expect("idle receive"),
             DiscoveryReceive::Idle
         );
     }

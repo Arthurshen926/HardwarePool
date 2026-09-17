@@ -10,6 +10,3 @@ publish = false
 [dependencies]
 capyio-discovery = { path = "../capyio-discovery" }
 thiserror.workspace = true
-
-[dev-dependencies]
-capyio-core = { path = "../capyio-core" }

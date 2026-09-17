@@ -425,6 +425,7 @@ dependencies = [
  "capyio-core",
  "capyio-data-plane",
  "capyio-discovery",
+ "capyio-discovery-udp",
  "capyio-dsu-adapter",
  "capyio-input",
  "capyio-micyou-adapter",
@@ -458,7 +459,6 @@ dependencies = [
 name = "capyio-discovery-udp"
 version = "0.1.0"
 dependencies = [
- "capyio-core",
  "capyio-discovery",
  "thiserror 2.0.20",
 ]

@@ -96,6 +96,9 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
     return snapshot;
   }
 
+  startDiscovery(): Promise<UiSnapshot> { return this.readOnly(); }
+  stopDiscovery(): Promise<UiSnapshot> { return this.readOnly(); }
+
   setRoute(): Promise<UiSnapshot> { return this.readOnly(); }
   async setLocalCapabilityShared(capabilityId: string, selected: boolean): Promise<UiSnapshot> {
     if (!window.CapyIOAndroid?.setLocalCapabilityShared(capabilityId, selected)) {
@@ -281,6 +284,14 @@ class TauriCapyIOApi implements CapyIOApi {
   getDiagnostics() { return invoke<import("./types").UiDiagnostics>("get_diagnostics"); }
   getSnapshot(): Promise<UiSnapshot> {
     return invoke<UiSnapshot>("get_snapshot");
+  }
+
+  startDiscovery(interfaceIpv4: string): Promise<UiSnapshot> {
+    return invoke<UiSnapshot>("start_discovery", { request: { interfaceIpv4 } });
+  }
+
+  stopDiscovery(): Promise<UiSnapshot> {
+    return invoke<UiSnapshot>("stop_discovery");
   }
 
   setRoute(routeId: string, active: boolean): Promise<UiSnapshot> {

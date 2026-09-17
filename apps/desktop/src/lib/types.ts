@@ -432,6 +432,8 @@ export interface CapyIOApi {
   openDisplayReceiver(): Promise<void>;
   getDiagnostics(): Promise<UiDiagnostics>;
   getSnapshot(): Promise<UiSnapshot>;
+  startDiscovery(interfaceIpv4: string): Promise<UiSnapshot>;
+  stopDiscovery(): Promise<UiSnapshot>;
   setRoute(routeId: string, active: boolean): Promise<UiSnapshot>;
   setLocalCapabilityShared(capabilityId: string, selected: boolean): Promise<UiSnapshot>;
   resetDemo(): Promise<UiSnapshot>;

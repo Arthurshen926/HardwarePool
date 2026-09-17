@@ -115,6 +115,12 @@ interface, uses TTL 1 and a 250 ms receive timeout, and feeds all datagrams into
 `DiscoveryIngress`. Cross-interface unicast reaching the fixed port is still an
 untrusted hint. Constructing the Runtime or UI opens no socket. See ADR 1439.
 
+Windows Desktop now owns an explicit, independently stoppable discovery receive
+worker. Its socket poll never holds the Runtime lock; it updates only the
+separate control-plane owner. The UI supplies a reviewed interface address and
+the worker does not advertise until a real authenticated control server port
+exists. See ADR 1440.
+
 `capyio-pairing` classifies each fresh discovery candidate against a bounded
 post-pairing directory. Exact active Node matches yield only a control endpoint,
 TLS server name, certificate fingerprint and opaque platform credential handle;

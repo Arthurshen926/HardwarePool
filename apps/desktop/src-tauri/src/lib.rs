@@ -22,6 +22,7 @@ use capyio_data_plane::{
     parse_imu_fixture_jsonl,
 };
 use capyio_discovery::DiscoveryIngress;
+use capyio_discovery_udp::{DiscoveryReceive, DiscoveryUdpSocket};
 use capyio_pairing::PairedPeerDirectory;
 use capyio_runtime::NodeRuntime;
 use capyio_sensor_server_adapter::{
@@ -81,6 +82,8 @@ pub fn run_camera_broker_host(_requesting_user_sid: &str) -> Result<(), String> 
 
 struct AppState {
     node: Arc<Mutex<DesktopNodeState>>,
+    control_plane: Arc<Mutex<DesktopControlPlaneState>>,
+    discovery_controller: Mutex<Option<DiscoveryController>>,
     local_shared_capabilities: Mutex<BTreeSet<CapabilityId>>,
     physical_imu: PhysicalImuRoute,
     live_imu: Arc<Mutex<UiLiveImu>>,
@@ -101,7 +104,6 @@ struct DesktopNodeState {
     runtime: NodeRuntime,
     bootstrap_session_id: SessionId,
     demo_routes: DemoRoutes,
-    control_plane: DesktopControlPlaneState,
 }
 
 /// Host-owned control-plane inventory. Socket listeners, OS credential loading
@@ -134,12 +136,10 @@ impl DesktopControlPlaneState {
 impl DesktopNodeState {
     fn demo() -> Result<Self, String> {
         let lab = DemoLab::new().map_err(|error| error.to_string())?;
-        let control_plane = DesktopControlPlaneState::new(lab.runtime.snapshot().local_node.id)?;
         Ok(Self {
             runtime: lab.runtime,
             bootstrap_session_id: lab.session_id,
             demo_routes: lab.routes,
-            control_plane,
         })
     }
 
@@ -178,6 +178,12 @@ impl Drop for AtomicSingleFlight<'_> {
 
 impl Drop for AppState {
     fn drop(&mut self) {
+        if let Ok(controller) = self.discovery_controller.get_mut()
+            && let Some(controller) = controller.take()
+        {
+            controller.stop.store(true, Ordering::Release);
+            let _ = controller.worker.join();
+        }
         if let Ok(controller) = self.live_imu_controller.get_mut()
             && let Some(controller) = controller.take()
         {
@@ -212,6 +218,11 @@ impl Drop for AppState {
 }
 
 struct LiveImuController {
+    stop: Arc<AtomicBool>,
+    worker: JoinHandle<()>,
+}
+
+struct DiscoveryController {
     stop: Arc<AtomicBool>,
     worker: JoinHandle<()>,
 }
@@ -322,6 +333,12 @@ struct SetRouteRequest {
 struct SetLocalCapabilitySharedRequest {
     capability_id: String,
     selected: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StartDiscoveryRequest {
+    interface_ipv4: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -499,7 +516,96 @@ fn get_snapshot(state: State<'_, AppState>) -> Result<UiSnapshot, String> {
         .local_shared_capabilities
         .lock()
         .map_err(|_| "local Capability selection lock poisoned")?;
-    Ok(to_ui_snapshot(&node, &selected))
+    let control_plane = state
+        .control_plane
+        .lock()
+        .map_err(|_| "control-plane state lock poisoned")?;
+    Ok(to_ui_snapshot(&node, &selected, &control_plane))
+}
+
+#[tauri::command]
+fn start_discovery(
+    request: StartDiscoveryRequest,
+    state: State<'_, AppState>,
+) -> Result<UiSnapshot, String> {
+    let interface = request
+        .interface_ipv4
+        .parse::<std::net::Ipv4Addr>()
+        .map_err(|_| "discovery interface must be a canonical IPv4 address".to_owned())?;
+    let mut controller = state
+        .discovery_controller
+        .lock()
+        .map_err(|_| "discovery controller lock poisoned")?;
+    if controller.is_some() {
+        return Err("discovery listener is already running".to_owned());
+    }
+    let socket = DiscoveryUdpSocket::bind(interface).map_err(|error| error.to_string())?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = Arc::clone(&stop);
+    let worker_control_plane = Arc::clone(&state.control_plane);
+    {
+        let mut control_plane = worker_control_plane
+            .lock()
+            .map_err(|_| "control-plane state lock poisoned")?;
+        control_plane.discovery_listening = true;
+    }
+    let worker_result = thread::Builder::new()
+        .name("capyio-discovery".to_owned())
+        .spawn(move || {
+            let started = Instant::now();
+            while !worker_stop.load(Ordering::Acquire) {
+                let now_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                match socket.receive() {
+                    Ok(DiscoveryReceive::Idle) => {
+                        if let Ok(mut control_plane) = worker_control_plane.lock() {
+                            control_plane.discovery_ingress.expire(now_ms);
+                        }
+                    }
+                    Ok(DiscoveryReceive::Datagram(datagram)) => {
+                        if let Ok(mut control_plane) = worker_control_plane.lock() {
+                            let _ = control_plane.discovery_ingress.ingest(
+                                datagram.source.ip(),
+                                datagram.payload(),
+                                now_ms,
+                            );
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            if let Ok(mut control_plane) = worker_control_plane.lock() {
+                control_plane.discovery_listening = false;
+            }
+        });
+    let worker = match worker_result {
+        Ok(worker) => worker,
+        Err(error) => {
+            if let Ok(mut control_plane) = state.control_plane.lock() {
+                control_plane.discovery_listening = false;
+            }
+            return Err(format!("failed to start discovery worker: {error}"));
+        }
+    };
+    *controller = Some(DiscoveryController { stop, worker });
+    drop(controller);
+    get_snapshot(state)
+}
+
+#[tauri::command]
+fn stop_discovery(state: State<'_, AppState>) -> Result<UiSnapshot, String> {
+    let controller = state
+        .discovery_controller
+        .lock()
+        .map_err(|_| "discovery controller lock poisoned")?
+        .take();
+    if let Some(controller) = controller {
+        controller.stop.store(true, Ordering::Release);
+        controller
+            .worker
+            .join()
+            .map_err(|_| "discovery worker panicked".to_owned())?;
+    }
+    get_snapshot(state)
 }
 
 #[tauri::command]
@@ -531,7 +637,11 @@ fn set_route(request: SetRouteRequest, state: State<'_, AppState>) -> Result<UiS
         .local_shared_capabilities
         .lock()
         .map_err(|_| "local Capability selection lock poisoned")?;
-    Ok(to_ui_snapshot(&node, &selected))
+    let control_plane = state
+        .control_plane
+        .lock()
+        .map_err(|_| "control-plane state lock poisoned")?;
+    Ok(to_ui_snapshot(&node, &selected, &control_plane))
 }
 
 #[tauri::command]
@@ -552,11 +662,23 @@ fn set_local_capability_shared(
         capability_id,
         request.selected,
     )?;
-    Ok(to_ui_snapshot(&node, &selected))
+    let control_plane = state
+        .control_plane
+        .lock()
+        .map_err(|_| "control-plane state lock poisoned")?;
+    Ok(to_ui_snapshot(&node, &selected, &control_plane))
 }
 
 #[tauri::command]
 fn reset_demo(state: State<'_, AppState>) -> Result<UiSnapshot, String> {
+    if state
+        .discovery_controller
+        .lock()
+        .map_err(|_| "discovery controller lock poisoned")?
+        .is_some()
+    {
+        return Err("stop discovery before resetting the demo".to_owned());
+    }
     if state
         .audio_share
         .lock()
@@ -587,6 +709,11 @@ fn reset_demo(state: State<'_, AppState>) -> Result<UiSnapshot, String> {
     }
     let mut node = state.node.lock().map_err(|_| "Node state lock poisoned")?;
     *node = DesktopNodeState::demo()?;
+    *state
+        .control_plane
+        .lock()
+        .map_err(|_| "control-plane state lock poisoned")? =
+        DesktopControlPlaneState::new(node.runtime.snapshot().local_node.id)?;
     let session_id = node.bootstrap_session_id;
     PhysicalImuRoute::install(&mut node.runtime, session_id)?;
     *state
@@ -598,7 +725,11 @@ fn reset_demo(state: State<'_, AppState>) -> Result<UiSnapshot, String> {
         .lock()
         .map_err(|_| "local Capability selection lock poisoned")?;
     selected.clear();
-    Ok(to_ui_snapshot(&node, &selected))
+    let control_plane = state
+        .control_plane
+        .lock()
+        .map_err(|_| "control-plane state lock poisoned")?;
+    Ok(to_ui_snapshot(&node, &selected, &control_plane))
 }
 
 #[tauri::command]
@@ -1167,6 +1298,10 @@ pub fn run() {
     let gamepad_lab = Arc::new(Mutex::new(
         GamepadLab::new_with_windows_host(windows_host).expect("valid gamepad simulator"),
     ));
+    let control_plane = Arc::new(Mutex::new(
+        DesktopControlPlaneState::new(node.runtime.snapshot().local_node.id)
+            .expect("valid desktop control-plane owner"),
+    ));
     let node = Arc::new(Mutex::new(node));
     let audio_stop = Arc::new(AtomicBool::new(false));
     let worker_stop = Arc::clone(&audio_stop);
@@ -1207,6 +1342,8 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AppState {
             node,
+            control_plane,
+            discovery_controller: Mutex::new(None),
             local_shared_capabilities: Mutex::new(BTreeSet::new()),
             physical_imu,
             live_imu: Arc::new(Mutex::new(live_imu)),
@@ -1231,6 +1368,8 @@ pub fn run() {
             display_control::start_display_sender,
             display_control::stop_display_sender,
             get_snapshot,
+            start_discovery,
+            stop_discovery,
             set_route,
             set_local_capability_shared,
             reset_demo,
@@ -1255,7 +1394,11 @@ pub fn run() {
         .expect("run CapyIO Tauri application");
 }
 
-fn to_ui_snapshot(node: &DesktopNodeState, selected: &BTreeSet<CapabilityId>) -> UiSnapshot {
+fn to_ui_snapshot(
+    node: &DesktopNodeState,
+    selected: &BTreeSet<CapabilityId>,
+    control_plane: &DesktopControlPlaneState,
+) -> UiSnapshot {
     let snapshot = node.runtime.snapshot();
     let local_node_id = snapshot.local_node.id;
     let all_nodes = std::iter::once(&snapshot.local_node).chain(snapshot.peers.iter());
@@ -1368,29 +1511,29 @@ fn to_ui_snapshot(node: &DesktopNodeState, selected: &BTreeSet<CapabilityId>) ->
         control_plane: UiControlPlaneStatus {
             schema_version: 1,
             simulated: false,
-            discovery_state: if node.control_plane.discovery_listening {
+            discovery_state: if control_plane.discovery_listening {
                 "listening"
             } else {
                 "not_started"
             },
-            pairing_state: if node.control_plane.credential_store_ready {
+            pairing_state: if control_plane.credential_store_ready {
                 "ready"
             } else {
                 "not_configured"
             },
-            transport_state: if node.control_plane.authenticated_connection_count > 0 {
+            transport_state: if control_plane.authenticated_connection_count > 0 {
                 "connected"
             } else {
                 "not_connected"
             },
-            catalog_exchange_state: if node.control_plane.catalog_exchange_active {
+            catalog_exchange_state: if control_plane.catalog_exchange_active {
                 "active"
             } else {
                 "not_connected"
             },
-            discovered_candidate_count: node.control_plane.discovery_ingress.candidates().len(),
-            paired_peer_count: node.control_plane.paired_peers.peers().len(),
-            authenticated_connection_count: node.control_plane.authenticated_connection_count,
+            discovered_candidate_count: control_plane.discovery_ingress.candidates().len(),
+            paired_peer_count: control_plane.paired_peers.peers().len(),
+            authenticated_connection_count: control_plane.authenticated_connection_count,
         },
         nodes,
         capabilities,
@@ -1748,7 +1891,9 @@ mod tests {
                 .is_err()
         );
 
-        let dto = to_ui_snapshot(&node, &selected);
+        let control_plane =
+            DesktopControlPlaneState::new(runtime.local_node.id).expect("control plane");
+        let dto = to_ui_snapshot(&node, &selected, &control_plane);
         assert_eq!(dto.schema_version, 5);
         assert_eq!(dto.control_plane.schema_version, 1);
         assert!(!dto.control_plane.simulated);
@@ -1801,9 +1946,12 @@ mod tests {
         use capyio_discovery::DiscoveryAnnouncement;
         use capyio_pairing::{CertificateFingerprint, CredentialHandle, PairedPeerRecord};
 
-        let mut node = DesktopNodeState::demo().expect("demo Runtime bootstrap");
+        let node = DesktopNodeState::demo().expect("demo Runtime bootstrap");
+        let mut control_plane =
+            DesktopControlPlaneState::new(node.runtime.snapshot().local_node.id)
+                .expect("control plane");
         let peer_id = capyio_core::NodeId::new();
-        node.control_plane
+        control_plane
             .discovery_ingress
             .ingest(
                 Ipv4Addr::new(192, 168, 1, 20).into(),
@@ -1813,7 +1961,7 @@ mod tests {
                 100,
             )
             .expect("candidate");
-        node.control_plane
+        control_plane
             .paired_peers
             .add(
                 PairedPeerRecord::new(
@@ -1828,12 +1976,12 @@ mod tests {
                 .expect("peer record"),
             )
             .expect("paired peer");
-        node.control_plane.discovery_listening = true;
-        node.control_plane.credential_store_ready = true;
-        node.control_plane.authenticated_connection_count = 1;
-        node.control_plane.catalog_exchange_active = true;
+        control_plane.discovery_listening = true;
+        control_plane.credential_store_ready = true;
+        control_plane.authenticated_connection_count = 1;
+        control_plane.catalog_exchange_active = true;
 
-        let dto = to_ui_snapshot(&node, &BTreeSet::new());
+        let dto = to_ui_snapshot(&node, &BTreeSet::new(), &control_plane);
         assert_eq!(dto.control_plane.discovery_state, "listening");
         assert_eq!(dto.control_plane.pairing_state, "ready");
         assert_eq!(dto.control_plane.transport_state, "connected");

@@ -200,6 +200,9 @@ export class BrowserMockCapyIOApi implements CapyIOApi {
     return structuredClone(this.snapshot);
   }
 
+  startDiscovery(): Promise<UiSnapshot> { return Promise.reject(new Error("模拟界面不打开网络监听。")); }
+  stopDiscovery(): Promise<UiSnapshot> { return Promise.reject(new Error("模拟界面没有真实发现监听。")); }
+
   async setRoute(routeId: string, active: boolean): Promise<UiSnapshot> {
     const target = this.snapshot.routes.find((item) => item.id === routeId);
     if (!target) throw new Error(`Unknown Route: ${routeId}`);
