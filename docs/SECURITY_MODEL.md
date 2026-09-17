@@ -1000,6 +1000,13 @@ peer, Route and owner-local Port; malformed, cross-Session, non-local and replay
 requests fail closed. A production caller must still establish the authenticated
 control binding and cryptographic replay protection before invoking it.
 
+ADR 1436 provides a generic mTLS 1.3 control channel with early data and server
+session tickets disabled, a dedicated ALPN, mutual certificate verification,
+fixed Session/server/client Node binding, bounded deadlines and a 1 MiB frame
+ceiling. Its CA inputs must represent the already-paired expected peer; a broad
+ambient trust store is not an authorization policy. The crate does not create,
+store, rotate or revoke credentials and therefore does not complete pairing.
+
 ```text
 requesting_node
 providing_node

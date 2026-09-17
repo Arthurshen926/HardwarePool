@@ -1,0 +1,654 @@
+#![forbid(unsafe_code)]
+
+//! Mutually authenticated TLS 1.3 framing for CapyIO control Envelopes.
+//! Credential enrollment and persistence are deliberately caller-owned.
+
+use std::{
+    io::{Read, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
+    sync::Arc,
+    time::Duration,
+};
+
+use capyio_core::{NodeId, SessionId};
+use capyio_protocol::{MAX_CONTROL_ENVELOPE_BYTES, decode_envelope};
+use rustls::{
+    ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
+    pki_types::{CertificateDer, PrivateKeyDer, ServerName},
+    server::WebPkiClientVerifier,
+    version::TLS13,
+};
+use thiserror::Error;
+
+pub const CONTROL_TLS_ALPN: &[u8] = b"capyio-control/1";
+pub const CONTROL_BIND_BYTES: usize = 64;
+const BIND_MAGIC: [u8; 8] = *b"CPYCTRL1";
+const BIND_VERSION: u8 = 1;
+const BIND_REQUEST: u8 = 1;
+const BIND_ACK: u8 = 2;
+const BIND_BODY_BYTES: u32 = 48;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ControlTlsBinding {
+    pub session_id: SessionId,
+    pub server_node_id: NodeId,
+    pub client_node_id: NodeId,
+}
+
+impl ControlTlsBinding {
+    pub fn new(
+        session_id: SessionId,
+        server_node_id: NodeId,
+        client_node_id: NodeId,
+    ) -> Result<Self, ControlTlsError> {
+        if session_id.as_uuid().is_nil()
+            || server_node_id.as_uuid().is_nil()
+            || client_node_id.as_uuid().is_nil()
+            || server_node_id == client_node_id
+        {
+            return Err(ControlTlsError::InvalidBinding);
+        }
+        Ok(Self {
+            session_id,
+            server_node_id,
+            client_node_id,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ControlTlsEndpoint {
+    pub address: SocketAddr,
+    pub io_timeout: Duration,
+}
+
+impl ControlTlsEndpoint {
+    pub fn validate(self) -> Result<(), ControlTlsError> {
+        if self.address.ip().is_unspecified()
+            || self.address.ip().is_multicast()
+            || self.address.port() == 0
+        {
+            return Err(ControlTlsError::InvalidEndpoint);
+        }
+        if !(Duration::from_millis(100)..=Duration::from_secs(30)).contains(&self.io_timeout) {
+            return Err(ControlTlsError::InvalidTimeout);
+        }
+        Ok(())
+    }
+}
+
+pub struct ControlTlsServerIdentity {
+    pub certificate_chain_der: Vec<Vec<u8>>,
+    pub private_key_der: Vec<u8>,
+    /// Trust root dedicated to the already-paired client identity.
+    pub client_ca_der: Vec<u8>,
+}
+
+#[derive(Clone)]
+pub struct ControlTlsClientIdentity {
+    pub certificate_chain_der: Vec<Vec<u8>>,
+    pub private_key_der: Vec<u8>,
+    /// Trust root dedicated to the already-paired server identity.
+    pub server_ca_der: Vec<u8>,
+}
+
+pub struct AuthenticatedControlServer {
+    listener: TcpListener,
+    config: Arc<ServerConfig>,
+    expected: ControlTlsBinding,
+    io_timeout: Duration,
+}
+
+pub struct AuthenticatedControlServerChannel {
+    stream: StreamOwned<ServerConnection, TcpStream>,
+    binding: ControlTlsBinding,
+}
+
+pub struct AuthenticatedControlClientChannel {
+    stream: StreamOwned<ClientConnection, TcpStream>,
+    binding: ControlTlsBinding,
+}
+
+impl AuthenticatedControlServer {
+    pub fn bind(
+        endpoint: ControlTlsEndpoint,
+        identity: ControlTlsServerIdentity,
+        expected: ControlTlsBinding,
+    ) -> Result<Self, ControlTlsError> {
+        endpoint.validate()?;
+        let listener = TcpListener::bind(endpoint.address)?;
+        Self::from_listener(listener, identity, expected, endpoint.io_timeout)
+    }
+
+    pub fn from_listener(
+        listener: TcpListener,
+        identity: ControlTlsServerIdentity,
+        expected: ControlTlsBinding,
+        io_timeout: Duration,
+    ) -> Result<Self, ControlTlsError> {
+        validate_timeout(io_timeout)?;
+        Ok(Self {
+            listener,
+            config: build_server_config(identity)?,
+            expected,
+            io_timeout,
+        })
+    }
+
+    pub fn local_addr(&self) -> Result<SocketAddr, ControlTlsError> {
+        Ok(self.listener.local_addr()?)
+    }
+
+    pub fn accept(&self) -> Result<AuthenticatedControlServerChannel, ControlTlsError> {
+        let (socket, _) = self.listener.accept()?;
+        socket.set_read_timeout(Some(self.io_timeout))?;
+        socket.set_write_timeout(Some(self.io_timeout))?;
+        socket.set_nodelay(true)?;
+        let connection = ServerConnection::new(self.config.clone())?;
+        let mut stream = StreamOwned::new(connection, socket);
+        let mut request = [0_u8; CONTROL_BIND_BYTES];
+        stream.read_exact(&mut request)?;
+        require_tls13_alpn(stream.conn.protocol_version(), stream.conn.alpn_protocol())?;
+        verify_bind(&request, self.expected, BIND_REQUEST)?;
+        stream.write_all(&encode_bind(self.expected, BIND_ACK))?;
+        stream.flush()?;
+        Ok(AuthenticatedControlServerChannel {
+            stream,
+            binding: self.expected,
+        })
+    }
+}
+
+impl AuthenticatedControlClientChannel {
+    pub fn connect(
+        endpoint: ControlTlsEndpoint,
+        server_name: &str,
+        identity: ControlTlsClientIdentity,
+        expected: ControlTlsBinding,
+    ) -> Result<Self, ControlTlsError> {
+        endpoint.validate()?;
+        if server_name.is_empty() || server_name.len() > 253 {
+            return Err(ControlTlsError::InvalidEndpoint);
+        }
+        let socket = TcpStream::connect_timeout(&endpoint.address, endpoint.io_timeout)?;
+        socket.set_read_timeout(Some(endpoint.io_timeout))?;
+        socket.set_write_timeout(Some(endpoint.io_timeout))?;
+        socket.set_nodelay(true)?;
+        let server_name = ServerName::try_from(server_name.to_owned())
+            .map_err(|_| ControlTlsError::InvalidEndpoint)?;
+        let connection = ClientConnection::new(build_client_config(identity)?, server_name)?;
+        let mut stream = StreamOwned::new(connection, socket);
+        stream.write_all(&encode_bind(expected, BIND_REQUEST))?;
+        stream.flush()?;
+        let mut acknowledgement = [0_u8; CONTROL_BIND_BYTES];
+        stream.read_exact(&mut acknowledgement)?;
+        require_tls13_alpn(stream.conn.protocol_version(), stream.conn.alpn_protocol())?;
+        verify_bind(&acknowledgement, expected, BIND_ACK)?;
+        Ok(Self {
+            stream,
+            binding: expected,
+        })
+    }
+
+    #[must_use]
+    pub const fn binding(&self) -> ControlTlsBinding {
+        self.binding
+    }
+
+    pub fn send_envelope(&mut self, bytes: &[u8]) -> Result<(), ControlTlsError> {
+        send_envelope(&mut self.stream, bytes)
+    }
+
+    pub fn receive_envelope(&mut self) -> Result<Vec<u8>, ControlTlsError> {
+        receive_envelope(&mut self.stream)
+    }
+}
+
+impl AuthenticatedControlServerChannel {
+    #[must_use]
+    pub const fn binding(&self) -> ControlTlsBinding {
+        self.binding
+    }
+
+    pub fn send_envelope(&mut self, bytes: &[u8]) -> Result<(), ControlTlsError> {
+        send_envelope(&mut self.stream, bytes)
+    }
+
+    pub fn receive_envelope(&mut self) -> Result<Vec<u8>, ControlTlsError> {
+        receive_envelope(&mut self.stream)
+    }
+}
+
+fn send_envelope(stream: &mut impl Write, bytes: &[u8]) -> Result<(), ControlTlsError> {
+    validate_envelope_bytes(bytes)?;
+    let length = u32::try_from(bytes.len()).map_err(|_| ControlTlsError::RecordTooLarge)?;
+    stream.write_all(&length.to_be_bytes())?;
+    stream.write_all(bytes)?;
+    stream.flush()?;
+    Ok(())
+}
+
+fn receive_envelope(stream: &mut impl Read) -> Result<Vec<u8>, ControlTlsError> {
+    let mut length = [0_u8; 4];
+    stream.read_exact(&mut length)?;
+    let length =
+        usize::try_from(u32::from_be_bytes(length)).map_err(|_| ControlTlsError::RecordTooLarge)?;
+    if length == 0 || length > MAX_CONTROL_ENVELOPE_BYTES {
+        return Err(ControlTlsError::RecordTooLarge);
+    }
+    let mut bytes = vec![0; length];
+    stream.read_exact(&mut bytes)?;
+    validate_envelope_bytes(&bytes)?;
+    Ok(bytes)
+}
+
+fn validate_envelope_bytes(bytes: &[u8]) -> Result<(), ControlTlsError> {
+    if bytes.is_empty() || bytes.len() > MAX_CONTROL_ENVELOPE_BYTES {
+        return Err(ControlTlsError::RecordTooLarge);
+    }
+    decode_envelope(bytes).map_err(|error| ControlTlsError::InvalidEnvelope(error.to_string()))?;
+    Ok(())
+}
+
+fn encode_bind(binding: ControlTlsBinding, kind: u8) -> [u8; CONTROL_BIND_BYTES] {
+    let mut bytes = [0_u8; CONTROL_BIND_BYTES];
+    bytes[..8].copy_from_slice(&BIND_MAGIC);
+    bytes[8] = BIND_VERSION;
+    bytes[9] = kind;
+    bytes[12..16].copy_from_slice(&BIND_BODY_BYTES.to_be_bytes());
+    bytes[16..32].copy_from_slice(binding.session_id.as_uuid().as_bytes());
+    bytes[32..48].copy_from_slice(binding.server_node_id.as_uuid().as_bytes());
+    bytes[48..64].copy_from_slice(binding.client_node_id.as_uuid().as_bytes());
+    bytes
+}
+
+fn verify_bind(
+    bytes: &[u8; CONTROL_BIND_BYTES],
+    expected: ControlTlsBinding,
+    kind: u8,
+) -> Result<(), ControlTlsError> {
+    if bytes == &encode_bind(expected, kind) {
+        Ok(())
+    } else {
+        Err(ControlTlsError::UnauthorizedBinding)
+    }
+}
+
+fn validate_timeout(timeout: Duration) -> Result<(), ControlTlsError> {
+    if (Duration::from_millis(100)..=Duration::from_secs(30)).contains(&timeout) {
+        Ok(())
+    } else {
+        Err(ControlTlsError::InvalidTimeout)
+    }
+}
+
+fn require_tls13_alpn(
+    protocol_version: Option<rustls::ProtocolVersion>,
+    alpn_protocol: Option<&[u8]>,
+) -> Result<(), ControlTlsError> {
+    if protocol_version == Some(rustls::ProtocolVersion::TLSv1_3)
+        && alpn_protocol == Some(CONTROL_TLS_ALPN)
+    {
+        Ok(())
+    } else {
+        Err(ControlTlsError::WrongApplicationProtocol)
+    }
+}
+
+fn build_server_config(
+    identity: ControlTlsServerIdentity,
+) -> Result<Arc<ServerConfig>, ControlTlsError> {
+    if identity.certificate_chain_der.is_empty()
+        || identity.private_key_der.is_empty()
+        || identity.client_ca_der.is_empty()
+    {
+        return Err(ControlTlsError::InvalidCredential);
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(identity.client_ca_der))
+        .map_err(|_| ControlTlsError::InvalidCredential)?;
+    let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+        .build()
+        .map_err(|_| ControlTlsError::InvalidCredential)?;
+    let certificates = identity
+        .certificate_chain_der
+        .into_iter()
+        .map(CertificateDer::from)
+        .collect();
+    let key = PrivateKeyDer::try_from(identity.private_key_der)
+        .map_err(|_| ControlTlsError::InvalidCredential)?;
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&TLS13])
+        .map_err(|_| ControlTlsError::InvalidCredential)?
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(certificates, key)
+        .map_err(|_| ControlTlsError::InvalidCredential)?;
+    config.alpn_protocols = vec![CONTROL_TLS_ALPN.to_vec()];
+    config.max_early_data_size = 0;
+    config.send_tls13_tickets = 0;
+    Ok(Arc::new(config))
+}
+
+fn build_client_config(
+    identity: ControlTlsClientIdentity,
+) -> Result<Arc<ClientConfig>, ControlTlsError> {
+    if identity.certificate_chain_der.is_empty()
+        || identity.private_key_der.is_empty()
+        || identity.server_ca_der.is_empty()
+    {
+        return Err(ControlTlsError::InvalidCredential);
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(identity.server_ca_der))
+        .map_err(|_| ControlTlsError::InvalidCredential)?;
+    let certificates = identity
+        .certificate_chain_der
+        .into_iter()
+        .map(CertificateDer::from)
+        .collect();
+    let key = PrivateKeyDer::try_from(identity.private_key_der)
+        .map_err(|_| ControlTlsError::InvalidCredential)?;
+    let mut config = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&TLS13])
+        .map_err(|_| ControlTlsError::InvalidCredential)?
+        .with_root_certificates(roots)
+        .with_client_auth_cert(certificates, key)
+        .map_err(|_| ControlTlsError::InvalidCredential)?;
+    config.alpn_protocols = vec![CONTROL_TLS_ALPN.to_vec()];
+    config.enable_early_data = false;
+    Ok(Arc::new(config))
+}
+
+#[derive(Debug, Error)]
+pub enum ControlTlsError {
+    #[error("control TLS endpoint is invalid")]
+    InvalidEndpoint,
+    #[error("control TLS timeout must be inside 100ms..=30s")]
+    InvalidTimeout,
+    #[error("control TLS binding is invalid")]
+    InvalidBinding,
+    #[error("control TLS credential is invalid")]
+    InvalidCredential,
+    #[error("control TLS I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("control TLS handshake failed: {0}")]
+    Tls(#[from] rustls::Error),
+    #[error("control TLS peer did not negotiate TLS 1.3 and capyio-control/1")]
+    WrongApplicationProtocol,
+    #[error("control TLS Session/Node binding is unauthorized")]
+    UnauthorizedBinding,
+    #[error("control TLS record is empty or exceeds the control-envelope bound")]
+    RecordTooLarge,
+    #[error("control TLS record is not a valid Envelope: {0}")]
+    InvalidEnvelope(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Cursor, net::Ipv4Addr, thread};
+
+    use capyio_control_host::{AdmittedPeerBinding, ControlMessageOutcome, PeerCatalogControlHost};
+    use capyio_protocol::{
+        MIN_PORT_LEASE_TTL_MS, PortLeaseAction, PortLeaseOutcome, decode_port_lease_response,
+        encode_envelope, encode_port_lease_request, new_envelope, v1,
+    };
+    use capyio_runtime::PortLeasePolicy;
+    use capyio_testkit::DemoLab;
+    use rcgen::{
+        BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+        KeyUsagePurpose,
+    };
+
+    use super::*;
+
+    #[test]
+    fn bind_record_is_exact_and_identity_changes_fail_closed() {
+        let binding = binding();
+        let record = encode_bind(binding, BIND_REQUEST);
+        assert_eq!(record.len(), CONTROL_BIND_BYTES);
+        assert_eq!(&record[..10], b"CPYCTRL1\x01\x01");
+        verify_bind(&record, binding, BIND_REQUEST).expect("request binding");
+        assert!(matches!(
+            verify_bind(&record, binding, BIND_ACK),
+            Err(ControlTlsError::UnauthorizedBinding)
+        ));
+        let changed =
+            ControlTlsBinding::new(binding.session_id, binding.server_node_id, NodeId::new())
+                .expect("changed binding");
+        assert!(matches!(
+            verify_bind(&record, changed, BIND_REQUEST),
+            Err(ControlTlsError::UnauthorizedBinding)
+        ));
+    }
+
+    #[test]
+    fn framing_rejects_empty_oversized_and_invalid_envelopes() {
+        assert!(matches!(
+            send_envelope(&mut Vec::new(), &[]),
+            Err(ControlTlsError::RecordTooLarge)
+        ));
+        assert!(matches!(
+            send_envelope(&mut Vec::new(), b"not protobuf"),
+            Err(ControlTlsError::InvalidEnvelope(_))
+        ));
+        let mut empty_frame = Cursor::new(0_u32.to_be_bytes());
+        assert!(matches!(
+            receive_envelope(&mut empty_frame),
+            Err(ControlTlsError::RecordTooLarge)
+        ));
+        let too_large = u32::try_from(MAX_CONTROL_ENVELOPE_BYTES + 1)
+            .expect("control bound fits u32")
+            .to_be_bytes();
+        assert!(matches!(
+            receive_envelope(&mut Cursor::new(too_large)),
+            Err(ControlTlsError::RecordTooLarge)
+        ));
+    }
+
+    #[test]
+    fn mutually_authenticated_channel_binds_nodes_and_exchanges_envelopes() {
+        let (server_identity, client_identity) = test_identities();
+        let binding = binding();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("listener");
+        let address = listener.local_addr().expect("address");
+        let request = envelope(binding.session_id, "client-request");
+        let response = envelope(binding.session_id, "server-response");
+        let expected_request = request.clone();
+        let sent_response = response.clone();
+        let server = AuthenticatedControlServer::from_listener(
+            listener,
+            server_identity,
+            binding,
+            Duration::from_secs(5),
+        )
+        .expect("server");
+        let server_thread = thread::spawn(move || {
+            let mut channel = server.accept().expect("authenticated client");
+            assert_eq!(channel.binding(), binding);
+            assert_eq!(
+                channel.receive_envelope().expect("request"),
+                expected_request
+            );
+            channel
+                .send_envelope(&sent_response)
+                .expect("send response");
+        });
+
+        let mut client = AuthenticatedControlClientChannel::connect(
+            ControlTlsEndpoint {
+                address,
+                io_timeout: Duration::from_secs(5),
+            },
+            "localhost",
+            client_identity,
+            binding,
+        )
+        .expect("authenticated server");
+        assert_eq!(client.binding(), binding);
+        client.send_envelope(&request).expect("send request");
+        assert_eq!(client.receive_envelope().expect("response"), response);
+        server_thread.join().expect("server thread");
+    }
+
+    #[test]
+    fn authenticated_channel_carries_a_session_bound_owner_lease_decision() {
+        let (server_identity, client_identity) = test_identities();
+        let mut lab = DemoLab::new().expect("demo lab");
+        let route_id = lab.routes.phone_microphone_to_windows;
+        let route = lab.runtime.route(route_id).expect("Route").clone();
+        let local_port = route.sink;
+        let peer_node_id = route.source.node_id;
+        lab.runtime
+            .set_local_port_lease_policy(local_port, PortLeasePolicy::Exclusive)
+            .expect("policy");
+        lab.runtime
+            .authorize_route(route_id, None)
+            .expect("authorization");
+        let binding = ControlTlsBinding::new(lab.session_id, local_port.node_id, peer_node_id)
+            .expect("binding");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = AuthenticatedControlServer::from_listener(
+            listener,
+            server_identity,
+            binding,
+            Duration::from_secs(5),
+        )
+        .expect("server");
+        let server_thread = thread::spawn(move || {
+            let mut channel = server.accept().expect("authenticated peer");
+            let request = channel.receive_envelope().expect("lease request");
+            let mut host =
+                PeerCatalogControlHost::new(AdmittedPeerBinding::new(lab.session_id, peer_node_id));
+            let outcome = host
+                .handle_control_message(&mut lab.runtime, &request, 10)
+                .expect("lease decision");
+            let ControlMessageOutcome::Response { bytes, .. } = outcome else {
+                panic!("expected lease response");
+            };
+            channel.send_envelope(&bytes).expect("lease response");
+            lab.runtime.snapshot().port_leases
+        });
+
+        let request = encode_port_lease_request(
+            binding.session_id,
+            route_id,
+            local_port,
+            PortLeaseAction::Acquire,
+            MIN_PORT_LEASE_TTL_MS,
+        )
+        .expect("lease request");
+        let mut client = AuthenticatedControlClientChannel::connect(
+            ControlTlsEndpoint {
+                address,
+                io_timeout: Duration::from_secs(5),
+            },
+            "localhost",
+            client_identity,
+            binding,
+        )
+        .expect("control client");
+        client.send_envelope(&request).expect("send lease request");
+        let response =
+            decode_port_lease_response(&client.receive_envelope().expect("receive lease response"))
+                .expect("decode response");
+        assert_eq!(response.outcome, PortLeaseOutcome::Acquired);
+        let claims = server_thread.join().expect("server thread");
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].route_id, route_id);
+        assert_eq!(claims[0].port, local_port);
+    }
+
+    #[test]
+    fn endpoint_binding_and_credentials_have_closed_validation() {
+        assert!(ControlTlsBinding::new(SessionId::new(), NodeId::new(), NodeId::new()).is_ok());
+        let node = NodeId::new();
+        assert!(matches!(
+            ControlTlsBinding::new(SessionId::new(), node, node),
+            Err(ControlTlsError::InvalidBinding)
+        ));
+        assert!(matches!(
+            ControlTlsEndpoint {
+                address: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 42420)),
+                io_timeout: Duration::from_secs(5),
+            }
+            .validate(),
+            Err(ControlTlsError::InvalidEndpoint)
+        ));
+        assert!(matches!(
+            build_server_config(ControlTlsServerIdentity {
+                certificate_chain_der: Vec::new(),
+                private_key_der: Vec::new(),
+                client_ca_der: Vec::new(),
+            }),
+            Err(ControlTlsError::InvalidCredential)
+        ));
+    }
+
+    fn binding() -> ControlTlsBinding {
+        ControlTlsBinding::new(SessionId::new(), NodeId::new(), NodeId::new()).expect("binding")
+    }
+
+    fn envelope(session_id: SessionId, code: &str) -> Vec<u8> {
+        encode_envelope(&new_envelope(
+            Some(session_id),
+            v1::envelope::Payload::Error(v1::ErrorMessage {
+                code: code.to_owned(),
+                category: "test".to_owned(),
+                retryable: false,
+                detail: String::new(),
+                related_id: String::new(),
+            }),
+        ))
+    }
+
+    fn test_identities() -> (ControlTlsServerIdentity, ControlTlsClientIdentity) {
+        let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("CA params");
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![
+            KeyUsagePurpose::DigitalSignature,
+            KeyUsagePurpose::KeyCertSign,
+            KeyUsagePurpose::CrlSign,
+        ];
+        let ca_key = KeyPair::generate().expect("CA key");
+        let ca_cert = ca_params.self_signed(&ca_key).expect("CA cert");
+        let ca_der = ca_cert.der().to_vec();
+        let issuer = Issuer::new(ca_params, ca_key);
+        let (server_cert, server_key) =
+            leaf(&issuer, "localhost", ExtendedKeyUsagePurpose::ServerAuth);
+        let (client_cert, client_key) = leaf(
+            &issuer,
+            "capyio-client-test",
+            ExtendedKeyUsagePurpose::ClientAuth,
+        );
+        (
+            ControlTlsServerIdentity {
+                certificate_chain_der: vec![server_cert, ca_der.clone()],
+                private_key_der: server_key,
+                client_ca_der: ca_der.clone(),
+            },
+            ControlTlsClientIdentity {
+                certificate_chain_der: vec![client_cert, ca_der.clone()],
+                private_key_der: client_key,
+                server_ca_der: ca_der,
+            },
+        )
+    }
+
+    fn leaf(
+        issuer: &Issuer<'static, KeyPair>,
+        name: &str,
+        usage: ExtendedKeyUsagePurpose,
+    ) -> (Vec<u8>, Vec<u8>) {
+        let mut params = CertificateParams::new(vec![name.to_owned()]).expect("leaf params");
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![usage];
+        let key = KeyPair::generate().expect("leaf key");
+        let cert = params.signed_by(&key, issuer).expect("leaf cert");
+        (cert.der().to_vec(), key.serialize_der())
+    }
+}

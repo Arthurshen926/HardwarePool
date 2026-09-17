@@ -93,14 +93,20 @@ cannot create or authorize a Route, select a policy, start hardware or lease a
 Port owned by another Node. Recent duplicate suppression is shared with catalog
 messages and remains only a bounded host safeguard, not cryptographic replay
 protection. No production socket or authentication handshake is implemented by
-this protocol slice.
+the protocol codec or control-host slice. ADR 1436 adds a separate mTLS 1.3
+transport capable of carrying these Envelopes once paired credentials and an
+exact Session/Node binding are supplied by a platform host.
 
 ## Transport separation
 
 Node control requires ordered reliable delivery, mutual authentication,
 confidentiality/integrity, replay/downgrade defense, bounded messages and
 identity binding before production use. The foundation selects no production
-transport and is unsafe for untrusted networks.
+credential-enrollment mechanism. The generic control transport now supplies
+TLS 1.3, mutual certificate verification, a dedicated ALPN, exact
+Session/server/client Node binding and bounded length-prefixed Envelope I/O.
+Credential enrollment, secure storage, rotation, revocation, reconnect and
+multi-peer listener scheduling remain platform/product work.
 
 High-rate audio/video/sensor data never travels in an Envelope. A Route backend
 selects CapyDataPlane, AdapterManaged, LocalPipeline or ExternalProtocol.

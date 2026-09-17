@@ -137,6 +137,12 @@ One unified dispatch method accepts only complete CatalogSnapshot and
 PortLeaseRequest payloads and returns either catalog admission or an encoded
 lease response. Other Envelope payloads fail closed until their authorization
 semantics are implemented.
+`capyio-control-tls` supplies the next outer boundary: mutually authenticated
+TLS 1.3 with the dedicated `capyio-control/1` ALPN, a fixed Session/server
+Node/client Node binding exchange, 100 ms through 30 second I/O deadlines and
+length-prefixed protocol Envelopes capped at the protocol's 1 MiB ceiling. It
+accepts caller-provided paired credentials but deliberately does not enroll,
+persist or rotate them. See ADR 1436.
 Catalog bytes crossing this seam are independently bounded by both the 1 MiB
 Envelope ceiling and fixed descriptor, metadata and per-string limits before
 Core conversion. These parser bounds constrain host work but do not establish

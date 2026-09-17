@@ -57,6 +57,9 @@ Frontend uses `corepack pnpm typecheck` and `corepack pnpm build`.
   Session; non-local requests and replays fail closed;
 - the unified admitted-host dispatcher routes only CatalogSnapshot and
   PortLeaseRequest and rejects currently unsupported Envelope payloads;
+- the generic control TLS channel requires mutual TLS 1.3 with its dedicated
+  ALPN, exact Session/server/client Node binding, bounded valid Envelopes and
+  carries an owner lease request through the admitted control host end to end;
 - outbound publication keeps selected Source-bearing Capabilities plus all
   Sink/Control-only Capabilities, prunes Adapter ownership, round-trips through
   the bounded Session encoder and rejects unknown, non-Source or Offline
