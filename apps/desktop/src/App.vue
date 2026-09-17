@@ -122,6 +122,11 @@ const peerCapabilities = computed(() => (snapshot.value?.capabilities ?? []).fil
 const androidNode = computed(() => snapshot.value?.backendMode === "android_node");
 const realLocalCapabilities = computed(() => localCapabilities.value.filter((capability) => !capability.simulated));
 const realPeerGroups = computed(() => peerResourceGroups(snapshot.value?.nodes ?? [], snapshot.value?.capabilities ?? []));
+const controlPlane = computed(() => snapshot.value?.controlPlane ?? null);
+const discoveryStatus = computed(() => ({ not_started: "未启动监听", listening: "正在监听", simulated: "模拟" })[controlPlane.value?.discoveryState ?? "not_started"]);
+const pairingStatus = computed(() => ({ not_configured: "未配置凭据存储", ready: "已就绪", simulated: "模拟" })[controlPlane.value?.pairingState ?? "not_configured"]);
+const transportStatus = computed(() => ({ not_connected: "没有认证连接", connected: "已有认证连接", simulated: "模拟" })[controlPlane.value?.transportState ?? "not_connected"]);
+const catalogExchangeStatus = computed(() => ({ not_connected: "未交换目录", active: "正在交换目录", simulated: "模拟" })[controlPlane.value?.catalogExchangeState ?? "not_connected"]);
 const localBindings = computed(() => localResourceBindings(localNode.value?.id ?? null, realLocalCapabilities.value, quickActions.value));
 const visibleActions = computed(() => {
   const boundIds = new Set(Object.values(localBindings.value).map(action => action.id));
@@ -477,13 +482,14 @@ function refreshSnapshot(): void {
         <div>
           <strong>{{ realPeerGroups.length }} 个含资源的远程节点</strong>
           <span>{{ (snapshot?.nodes ?? []).filter(node => !node.local && node.online).length }} 个在线 · {{ (snapshot?.nodes ?? []).filter(node => !node.local && !node.online).length }} 个离线</span>
+          <small>发现：{{ discoveryStatus }} · 配对：{{ pairingStatus }} · {{ transportStatus }}</small>
           <small>{{ catalogUpdatedAt ? `目录刷新于 ${catalogUpdatedAt.toLocaleTimeString()}` : '目录尚未刷新' }}</small>
         </div>
         <button class="ghost-button" type="button" :disabled="catalogRefreshing" @click="refreshCatalog">{{ catalogRefreshing ? '刷新中…' : '刷新已接纳目录' }}</button>
       </section>
       <section v-if="!realPeerGroups.length" class="info-panel empty-state">
         <h2>尚无真实远程资源目录</h2>
-        <p>自动发现、统一配对与目录交换尚未接通。下方保留现有功能入口，需要按各功能完成连接配置。</p>
+        <p>当前应用进程尚未启动发现监听、加载配对凭据或建立认证连接，因此没有可接纳的远程目录。下方保留现有功能入口，需要按各功能完成连接配置。</p>
         <button class="ghost-button" type="button" @click="navigate('settings')">查看连接设置</button>
       </section>
       <CapabilityCatalog v-for="group in realPeerGroups" :key="group.node.id" :catalog-id="`peer-${group.node.id}`" :eyebrow="group.node.online ? '远程设备 · 在线' : '远程设备 · 离线目录'" :title="group.node.displayName" :description="group.node.online ? '资源状态来自已接纳目录；跨设备使用者与独占占用信息尚未提供。' : '保留最后接纳的目录用于诊断；节点离线时不可发起新使用。'" :capabilities="group.capabilities" :busy-id="busyCapabilityId" @toggle="toggleCapability" @inspect="inspectCapability" />
@@ -547,7 +553,14 @@ function refreshSnapshot(): void {
         <p role="status" aria-live="polite">{{ connectionProfileMessage }}</p>
       </form>
       <p>{{ androidAudio ? '本机音频连接在下方设置。' : 'Windows 音频网络参数目前由后台宿主配置，尚不能在此修改。' }}手柄的地址、端口和令牌在手柄详情中设置；摄像头和触控板仍由 Windows 测试入口管理 ADB 转发；显示使用独立连接包。</p>
-      <p>自动发现：尚未接入 · 远程配置授权：尚未接入</p>
+      <h3>控制平面</h3>
+      <dl class="detail-grid">
+        <div><dt>局域网发现</dt><dd>{{ discoveryStatus }} · {{ controlPlane?.discoveredCandidateCount ?? 0 }} 个候选</dd></div>
+        <div><dt>配对目录</dt><dd>{{ pairingStatus }} · {{ controlPlane?.pairedPeerCount ?? 0 }} 个节点</dd></div>
+        <div><dt>认证控制连接</dt><dd>{{ transportStatus }} · {{ controlPlane?.authenticatedConnectionCount ?? 0 }} 个连接</dd></div>
+        <div><dt>能力目录交换</dt><dd>{{ catalogExchangeStatus }}</dd></div>
+      </dl>
+      <p>发现报文、配对记录、双向 TLS 控制传输和端口租约的基础组件已经实现；上述状态只报告当前应用宿主是否实际装配并运行这些组件，不把基础代码完成误报为已建立连接。</p>
       <button class="ghost-button" type="button" @click="navigate('controller')">手柄连接设置</button>
       <button class="ghost-button" type="button" @click="navigate('display')">显示连接设置</button>
     </section>

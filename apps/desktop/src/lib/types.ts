@@ -362,10 +362,23 @@ export interface UiAndroidCameraSettings {
   sources: UiAndroidCameraSource[];
 }
 
+export interface UiControlPlaneStatus {
+  schemaVersion: 1;
+  simulated: boolean;
+  discoveryState: "not_started" | "listening" | "simulated";
+  pairingState: "not_configured" | "ready" | "simulated";
+  transportState: "not_connected" | "connected" | "simulated";
+  catalogExchangeState: "not_connected" | "active" | "simulated";
+  discoveredCandidateCount: number;
+  pairedPeerCount: number;
+  authenticatedConnectionCount: number;
+}
+
 export interface UiSnapshot {
   backendMode: BackendMode;
-  schemaVersion: 4;
+  schemaVersion: 5;
   projectVersion: string;
+  controlPlane: UiControlPlaneStatus;
   nodes: UiNode[];
   capabilities: UiCapability[];
   routes: UiRoute[];

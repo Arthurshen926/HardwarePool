@@ -74,8 +74,17 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
     const encoded = window.CapyIOAndroid?.getSnapshotJson();
     if (!encoded) throw new Error("Android observer bridge is unavailable");
     const snapshot = JSON.parse(encoded) as UiSnapshot;
-    if (snapshot.schemaVersion !== 4
+    if (snapshot.schemaVersion !== 5
       || snapshot.backendMode !== "android_node"
+      || snapshot.controlPlane?.schemaVersion !== 1
+      || typeof snapshot.controlPlane.simulated !== "boolean"
+      || !["not_started", "listening", "simulated"].includes(snapshot.controlPlane.discoveryState)
+      || !["not_configured", "ready", "simulated"].includes(snapshot.controlPlane.pairingState)
+      || !["not_connected", "connected", "simulated"].includes(snapshot.controlPlane.transportState)
+      || !["not_connected", "active", "simulated"].includes(snapshot.controlPlane.catalogExchangeState)
+      || typeof snapshot.controlPlane.discoveredCandidateCount !== "number"
+      || typeof snapshot.controlPlane.pairedPeerCount !== "number"
+      || typeof snapshot.controlPlane.authenticatedConnectionCount !== "number"
       || !Array.isArray(snapshot.nodes)
       || !Array.isArray(snapshot.capabilities)
       || !Array.isArray(snapshot.routes)

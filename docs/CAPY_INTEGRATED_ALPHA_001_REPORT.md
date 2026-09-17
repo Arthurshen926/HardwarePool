@@ -13,7 +13,7 @@ the Controller surface and gamepad projection ownership together. Touchpad and
 camera platform crates remain available without importing either into Core.
 
 The first cross-platform UI integration slice upgrades the Browser Mock and
-Tauri host to `UiSnapshot` schema 4. The same Vue/TypeScript component displays
+Tauri host to `UiSnapshot` schema 5. The same Vue/TypeScript component displays
 the Runtime's local and peer Capability catalogs, including the newly catalogued
 touchpad Source/Sink. Only a local Capability with at least one Source Port can
 be selected for sharing. Peer entries and local Sink-only entries are read-only,

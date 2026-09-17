@@ -325,7 +325,12 @@ public final class AndroidCapabilityModulesContractTest {
                 HardwarePresence.PRESENT).snapshot("test-node");
 
         String json = AndroidUiSnapshotJson.encode(catalog, "16", "0.4.3-dev");
-        check(json.startsWith("{\"backendMode\":\"android_node\",\"schemaVersion\":4,"));
+        check(json.startsWith("{\"backendMode\":\"android_node\",\"schemaVersion\":5,"));
+        check(json.contains("\"controlPlane\":{\"schemaVersion\":1,\"simulated\":false"));
+        check(json.contains("\"discoveryState\":\"not_started\""));
+        check(json.contains("\"pairingState\":\"not_configured\""));
+        check(json.contains("\"transportState\":\"not_connected\""));
+        check(json.contains("\"catalogExchangeState\":\"not_connected\""));
         check(json.contains("\"id\":\"test-node\",\"displayName\":\"CapyIO Android\""));
         check(json.contains("\"capabilityCount\":7"));
         check(occurrences(json, "\"inventorySource\":\"android_node_catalog\"") == 7);
@@ -342,6 +347,7 @@ public final class AndroidCapabilityModulesContractTest {
         String disconnected = AndroidUiSnapshotJson.encodeDisconnected("16", "0.4.3-dev");
         check(disconnected.contains("\"online\":false"));
         check(disconnected.contains("\"capabilities\":[]"));
+        check(disconnected.contains("\"controlPlane\":{\"schemaVersion\":1"));
     }
 
     private static void admitsOnlyLocalAttachedSourceSharingIntent() {

@@ -298,6 +298,7 @@ struct UiSnapshot {
     backend_mode: &'static str,
     schema_version: u8,
     project_version: &'static str,
+    control_plane: UiControlPlaneStatus,
     nodes: Vec<UiNode>,
     capabilities: Vec<UiCapability>,
     routes: Vec<UiRoute>,
@@ -306,6 +307,20 @@ struct UiSnapshot {
     events: Vec<UiEvent>,
     warnings: Vec<String>,
     imu_fixture: UiImuFixture,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UiControlPlaneStatus {
+    schema_version: u8,
+    simulated: bool,
+    discovery_state: &'static str,
+    pairing_state: &'static str,
+    transport_state: &'static str,
+    catalog_exchange_state: &'static str,
+    discovered_candidate_count: usize,
+    paired_peer_count: usize,
+    authenticated_connection_count: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -1316,8 +1331,19 @@ fn to_ui_snapshot(node: &DesktopNodeState, selected: &BTreeSet<CapabilityId>) ->
 
     UiSnapshot {
         backend_mode: "tauri_demo",
-        schema_version: 4,
+        schema_version: 5,
         project_version: env!("CARGO_PKG_VERSION"),
+        control_plane: UiControlPlaneStatus {
+            schema_version: 1,
+            simulated: false,
+            discovery_state: "not_started",
+            pairing_state: "not_configured",
+            transport_state: "not_connected",
+            catalog_exchange_state: "not_connected",
+            discovered_candidate_count: 0,
+            paired_peer_count: 0,
+            authenticated_connection_count: 0,
+        },
         nodes,
         capabilities,
         routes,
@@ -1675,7 +1701,16 @@ mod tests {
         );
 
         let dto = to_ui_snapshot(&node, &selected);
-        assert_eq!(dto.schema_version, 4);
+        assert_eq!(dto.schema_version, 5);
+        assert_eq!(dto.control_plane.schema_version, 1);
+        assert!(!dto.control_plane.simulated);
+        assert_eq!(dto.control_plane.discovery_state, "not_started");
+        assert_eq!(dto.control_plane.pairing_state, "not_configured");
+        assert_eq!(dto.control_plane.transport_state, "not_connected");
+        assert_eq!(dto.control_plane.catalog_exchange_state, "not_connected");
+        assert_eq!(dto.control_plane.discovered_candidate_count, 0);
+        assert_eq!(dto.control_plane.paired_peer_count, 0);
+        assert_eq!(dto.control_plane.authenticated_connection_count, 0);
         assert!(dto.capabilities.iter().any(|capability| {
             capability.local
                 && capability.id == local_source.to_string()

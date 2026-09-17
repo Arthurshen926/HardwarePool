@@ -198,8 +198,11 @@ Runtime. It does not itself create a connection or grant peer trust.
 
 ADR 1400 makes the Vue 3/TypeScript presentation shared across the Windows and
 future Android Tauri shells while keeping each platform's Runtime service,
-permissions, hardware APIs and real-time workers native. `UiSnapshot` schema 4
-projects local and peer Capability catalogs with explicit Port directions. The
+permissions, hardware APIs and real-time workers native. `UiSnapshot` schema 5
+projects local and peer Capability catalogs with explicit Port directions plus
+a schema-v1 control-plane readiness record. The record distinguishes discovery
+listener, pairing store, authenticated connection and catalog exchange state;
+zero or stopped state is not presented as an established connection. The
 UI separates the tasks “share local capabilities” and “use peer capabilities”
 without inventing global sender/receiver Node roles. A local Source checkbox is
 publication intent only; Session trust, Route authorization, permission and
@@ -863,7 +866,7 @@ Android or expose Binder commands to JavaScript.
 ANDROID-A01C2 adds that local host without replacing the proven native audio
 controls. The Activity can reveal the packaged Vue workspace in a WebView and
 return to the native controls with Back. The shared API reports `android_node`,
-projects the service-owned schema-v1 catalog into shared `UiSnapshot` schema 4
+projects the service-owned schema-v1 catalog into shared `UiSnapshot` schema 5
 and does not fabricate a peer catalog or Routes. Later A01D/E slices add only
 closed local lifecycle, state and publication-intent methods. Service state
 notifications refresh the snapshot while platform services continue to own

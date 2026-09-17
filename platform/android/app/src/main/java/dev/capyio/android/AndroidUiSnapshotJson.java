@@ -44,8 +44,9 @@ public final class AndroidUiSnapshotJson {
         StringBuilder json = new StringBuilder(4096);
         json.append('{');
         appendStringField(json, "backendMode", "android_node");
-        json.append(",\"schemaVersion\":4");
+        json.append(",\"schemaVersion\":5");
         appendStringField(json, "projectVersion", requireText(projectVersion, "project version"));
+        appendControlPlane(json);
         json.append(",\"nodes\":[{");
         appendStringField(json, "id", catalog.nodeId());
         appendStringField(json, "displayName", NODE_NAME);
@@ -69,8 +70,9 @@ public final class AndroidUiSnapshotJson {
         StringBuilder json = new StringBuilder(768);
         json.append('{');
         appendStringField(json, "backendMode", "android_node");
-        json.append(",\"schemaVersion\":4");
+        json.append(",\"schemaVersion\":5");
         appendStringField(json, "projectVersion", requireText(projectVersion, "project version"));
+        appendControlPlane(json);
         json.append(",\"nodes\":[{");
         appendStringField(json, "id", "android.pending");
         appendStringField(json, "displayName", NODE_NAME);
@@ -576,6 +578,19 @@ public final class AndroidUiSnapshotJson {
 
     private static void appendEmptyCollections(StringBuilder json) {
         json.append(",\"routes\":[],\"adapters\":[],\"events\":[]");
+    }
+
+    private static void appendControlPlane(StringBuilder json) {
+        json.append(",\"controlPlane\":{")
+                .append("\"schemaVersion\":1")
+                .append(",\"simulated\":false")
+                .append(",\"discoveryState\":\"not_started\"")
+                .append(",\"pairingState\":\"not_configured\"")
+                .append(",\"transportState\":\"not_connected\"")
+                .append(",\"catalogExchangeState\":\"not_connected\"")
+                .append(",\"discoveredCandidateCount\":0")
+                .append(",\"pairedPeerCount\":0")
+                .append(",\"authenticatedConnectionCount\":0}");
     }
 
     private static void appendStringField(StringBuilder json, String name, String value) {

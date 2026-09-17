@@ -11,7 +11,11 @@ components Windows-only.
   Kotlin/service boundary; Android hardware APIs do not belong in Vue code or
   the shared Rust command file.
 
-`UiSnapshot` schema 4 includes local and peer Capability catalogs. The current
+`UiSnapshot` schema 5 includes local and peer Capability catalogs plus a
+schema-v1 control-plane readiness record shared by Windows, Android and Browser
+Mock hosts. Discovery, pairing, authenticated connection and catalog exchange
+are reported independently so a compiled foundation is not mistaken for a live
+connection. The current
 Tauri and browser catalogs are fixtures and are visibly labeled as such. A
 local Source selection is process-local publication intent, not permission,
 Session authorization, Route start or proof of physical hardware discovery.

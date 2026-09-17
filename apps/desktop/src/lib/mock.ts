@@ -130,8 +130,19 @@ function initialCapabilities(): UiCapability[] {
 function initialSnapshot(): UiSnapshot {
   return {
     backendMode: "browser_mock",
-    schemaVersion: 4,
+    schemaVersion: 5,
     projectVersion: "0.1.0",
+    controlPlane: {
+      schemaVersion: 1,
+      simulated: true,
+      discoveryState: "simulated",
+      pairingState: "simulated",
+      transportState: "simulated",
+      catalogExchangeState: "simulated",
+      discoveredCandidateCount: 1,
+      pairedPeerCount: 1,
+      authenticatedConnectionCount: 1,
+    },
     nodes: [
       { id: WINDOWS_ID, displayName: WINDOWS, platform: "windows", platformVersion: "Windows fixture", online: true, local: true, capabilityCount: 7 },
       { id: PHONE_ID, displayName: PHONE, platform: "android", platformVersion: "Android fixture", online: true, local: false, capabilityCount: 7 },
