@@ -26,6 +26,12 @@ the ingress cannot retain the previous local Node identity.
 
 ## Consequences
 
+The ingress clock is owned by the control-plane state and survives listener
+restarts. Expiry runs after each receive, including under continuous traffic.
+Completed workers are reaped before retry. Settings and remote-resource pages
+refresh their snapshot every two seconds with one outstanding catalog request.
+This is receive-only discovery; no end-to-end pairing claim follows from it.
+
 - Windows now has a real discovery receive lifecycle reflected by the shared
   UI, without blocking Runtime operations.
 - Interface enumeration/default selection, node advertisement, Android

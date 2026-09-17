@@ -113,6 +113,7 @@ const busyCapabilityId = ref<string | null>(null);
 const catalogRefreshing = ref(false);
 const catalogUpdatedAt = ref<Date | null>(null);
 let livePoll: ReturnType<typeof setInterval> | null = null;
+let catalogPoll: ReturnType<typeof setInterval> | null = null;
 
 const localNode = computed(() => snapshot.value?.nodes.find((node) => node.local));
 const recentEvents = computed(() => [...(snapshot.value?.events ?? [])].reverse());
@@ -451,11 +452,15 @@ function normalizeError(error: unknown): string {
 
 onMounted(() => {
   void load();
+  catalogPoll = setInterval(() => {
+    if (!loading.value && !discoveryBusy.value && (view.value === 'settings' || view.value === 'remote')) void refreshCatalog();
+  }, 2000);
   livePoll = setInterval(() => { void refreshLiveImu(); void refreshGamepad(); void refreshTouchpad(); void refreshAndroidAudio(); void refreshAndroidCamera(); void refreshQuickActions(); }, 500);
   window.addEventListener("capyio-native-state", refreshSnapshot);
 });
 onUnmounted(() => {
   if (livePoll) clearInterval(livePoll);
+  if (catalogPoll) clearInterval(catalogPoll);
   window.removeEventListener("capyio-native-state", refreshSnapshot);
 });
 
@@ -512,7 +517,7 @@ function refreshSnapshot(): void {
       </section>
       <section v-if="!realPeerGroups.length" class="info-panel empty-state">
         <h2>尚无真实远程资源目录</h2>
-        <p>当前应用进程尚未启动发现监听、加载配对凭据或建立认证连接，因此没有可接纳的远程目录。下方保留现有功能入口，需要按各功能完成连接配置。</p>
+        <p>{{ controlPlane?.discoveryState === 'listening' ? '正在监听附近设备。发现候选不代表已连接；首次配对和统一目录交换仍待接入。' : '尚未建立统一设备连接。可在设置中查看发现状态，或使用下方已有功能连接入口。' }}</p>
         <button class="ghost-button" type="button" @click="navigate('settings')">查看连接设置</button>
       </section>
       <CapabilityCatalog v-for="group in realPeerGroups" :key="group.node.id" :catalog-id="`peer-${group.node.id}`" :eyebrow="group.node.online ? '远程设备 · 在线' : '远程设备 · 离线目录'" :title="group.node.displayName" :description="group.node.online ? '资源状态来自已接纳目录；跨设备使用者与独占占用信息尚未提供。' : '保留最后接纳的目录用于诊断；节点离线时不可发起新使用。'" :capabilities="group.capabilities" :busy-id="busyCapabilityId" @toggle="toggleCapability" @inspect="inspectCapability" />
@@ -576,14 +581,14 @@ function refreshSnapshot(): void {
         <p role="status" aria-live="polite">{{ connectionProfileMessage }}</p>
       </form>
       <p>{{ androidAudio ? '本机音频连接在下方设置。' : 'Windows 音频网络参数目前由后台宿主配置，尚不能在此修改。' }}手柄的地址、端口和令牌在手柄详情中设置；摄像头和触控板仍由 Windows 测试入口管理 ADB 转发；显示使用独立连接包。</p>
-      <h3>控制平面</h3>
+      <h3>设备连接状态</h3>
       <dl class="detail-grid">
         <div><dt>局域网发现</dt><dd>{{ discoveryStatus }} · {{ controlPlane?.discoveredCandidateCount ?? 0 }} 个候选</dd></div>
         <div><dt>配对目录</dt><dd>{{ pairingStatus }} · {{ controlPlane?.pairedPeerCount ?? 0 }} 个节点</dd></div>
         <div><dt>认证控制连接</dt><dd>{{ transportStatus }} · {{ controlPlane?.authenticatedConnectionCount ?? 0 }} 个连接</dd></div>
         <div><dt>能力目录交换</dt><dd>{{ catalogExchangeStatus }}</dd></div>
       </dl>
-      <form v-if="!androidNode" class="connection-profile-form" @submit.prevent="startDiscoveryListener">
+      <form v-if="snapshot?.backendMode === 'tauri_demo'" class="connection-profile-form" @submit.prevent="startDiscoveryListener">
         <label>发现监听使用的本机 IPv4 网卡地址
           <input v-model="discoveryInterfaceIpv4" required maxlength="15" inputmode="decimal" autocomplete="off" placeholder="例如 192.168.1.10" :disabled="controlPlane?.discoveryState === 'listening' || discoveryBusy">
         </label>
@@ -593,7 +598,7 @@ function refreshSnapshot(): void {
         </div>
         <p role="status" aria-live="polite">{{ discoveryMessage || '当前先显式选择本机网卡；自动枚举与默认选择仍待接入。' }}</p>
       </form>
-      <p>发现报文、配对记录、双向 TLS 控制传输和端口租约的基础组件已经实现；上述状态只报告当前应用宿主是否实际装配并运行这些组件，不把基础代码完成误报为已建立连接。</p>
+      <p>当前仍需按功能配置连接。统一配对尚不可用；保存首选地址或启动发现不会自动开始共享硬件。</p>
       <button class="ghost-button" type="button" @click="navigate('controller')">手柄连接设置</button>
       <button class="ghost-button" type="button" @click="navigate('display')">显示连接设置</button>
     </section>

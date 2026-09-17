@@ -110,6 +110,7 @@ struct DesktopNodeState {
 /// and authenticated connections will update this owner in later slices; the
 /// UI only receives its bounded observation snapshot.
 struct DesktopControlPlaneState {
+    clock: Instant,
     discovery_ingress: DiscoveryIngress,
     paired_peers: PairedPeerDirectory,
     discovery_listening: bool,
@@ -121,6 +122,7 @@ struct DesktopControlPlaneState {
 impl DesktopControlPlaneState {
     fn new(local_node_id: capyio_core::NodeId) -> Result<Self, String> {
         Ok(Self {
+            clock: Instant::now(),
             discovery_ingress: DiscoveryIngress::new(local_node_id)
                 .map_err(|error| error.to_string())?,
             paired_peers: PairedPeerDirectory::new(local_node_id)
@@ -536,6 +538,13 @@ fn start_discovery(
         .discovery_controller
         .lock()
         .map_err(|_| "discovery controller lock poisoned")?;
+    if controller
+        .as_ref()
+        .is_some_and(|item| item.worker.is_finished())
+        && let Some(finished) = controller.take()
+    {
+        let _ = finished.worker.join();
+    }
     if controller.is_some() {
         return Err("discovery listener is already running".to_owned());
     }
@@ -552,23 +561,22 @@ fn start_discovery(
     let worker_result = thread::Builder::new()
         .name("capyio-discovery".to_owned())
         .spawn(move || {
-            let started = Instant::now();
             while !worker_stop.load(Ordering::Acquire) {
-                let now_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                match socket.receive() {
-                    Ok(DiscoveryReceive::Idle) => {
-                        if let Ok(mut control_plane) = worker_control_plane.lock() {
-                            control_plane.discovery_ingress.expire(now_ms);
-                        }
-                    }
+                let received = socket.receive();
+                let Ok(mut control_plane) = worker_control_plane.lock() else {
+                    break;
+                };
+                let now_ms =
+                    u64::try_from(control_plane.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+                control_plane.discovery_ingress.expire(now_ms);
+                match received {
+                    Ok(DiscoveryReceive::Idle) => {}
                     Ok(DiscoveryReceive::Datagram(datagram)) => {
-                        if let Ok(mut control_plane) = worker_control_plane.lock() {
-                            let _ = control_plane.discovery_ingress.ingest(
-                                datagram.source.ip(),
-                                datagram.payload(),
-                                now_ms,
-                            );
-                        }
+                        let _ = control_plane.discovery_ingress.ingest(
+                            datagram.source.ip(),
+                            datagram.payload(),
+                            now_ms,
+                        );
                     }
                     Err(_) => break,
                 }
