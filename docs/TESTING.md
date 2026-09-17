@@ -63,6 +63,8 @@ Frontend uses `corepack pnpm typecheck` and `corepack pnpm build`.
 - the bounded post-pairing directory classifies exact fresh discovery matches,
   rejects unpaired/expired/revoked candidates, prevents silent re-pairing and
   stores only an opaque secure-storage handle plus peer certificate fingerprint;
+- paired-directory schema-1 JSON round-trips deterministically while rejecting
+  oversize input, unknown fields, unsupported schema and duplicate identities;
 - discovery ingress counts malformed frames against its fixed per-window rate
   budget, rejects backward time and admits only exact records;
 - the explicit UDP host fixes private-scope multicast address, dynamic/private

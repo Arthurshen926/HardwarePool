@@ -3,10 +3,11 @@
 //! Bounded post-pairing records. This crate never stores private keys and does
 //! not turn an unauthenticated discovery packet into authority.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, str::FromStr};
 
 use capyio_core::NodeId;
 use capyio_discovery::{DISCOVERY_CANDIDATE_TTL_MS, DiscoveryCandidate};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -14,6 +15,8 @@ pub const MAX_PAIRED_PEERS: usize = 64;
 pub const MAX_PEER_DISPLAY_NAME_BYTES: usize = 128;
 pub const MAX_SERVER_NAME_BYTES: usize = 253;
 pub const MAX_CREDENTIAL_HANDLE_BYTES: usize = 256;
+pub const MAX_PAIRED_DIRECTORY_JSON_BYTES: usize = 65_536;
+pub const PAIRED_DIRECTORY_SCHEMA_VERSION: u8 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CertificateFingerprint([u8; 32]);
@@ -194,6 +197,135 @@ impl PairedPeerDirectory {
     pub fn peers(&self) -> impl ExactSizeIterator<Item = &PairedPeerRecord> {
         self.peers.values()
     }
+
+    pub fn encode_json(&self) -> Result<Vec<u8>, PairingError> {
+        let document = PairedDirectoryDocument {
+            schema_version: PAIRED_DIRECTORY_SCHEMA_VERSION,
+            peers: self
+                .peers
+                .values()
+                .map(PairedPeerDocument::from_record)
+                .collect(),
+        };
+        let encoded =
+            serde_json::to_vec(&document).map_err(|_| PairingError::InvalidDirectoryJson)?;
+        if encoded.len() > MAX_PAIRED_DIRECTORY_JSON_BYTES {
+            return Err(PairingError::DirectoryTooLarge);
+        }
+        Ok(encoded)
+    }
+
+    pub fn decode_json(local_node_id: NodeId, encoded: &[u8]) -> Result<Self, PairingError> {
+        if encoded.len() > MAX_PAIRED_DIRECTORY_JSON_BYTES {
+            return Err(PairingError::DirectoryTooLarge);
+        }
+        let document: PairedDirectoryDocument =
+            serde_json::from_slice(encoded).map_err(|_| PairingError::InvalidDirectoryJson)?;
+        if document.schema_version != PAIRED_DIRECTORY_SCHEMA_VERSION {
+            return Err(PairingError::UnsupportedDirectorySchema);
+        }
+        if document.peers.len() > MAX_PAIRED_PEERS {
+            return Err(PairingError::CapacityReached);
+        }
+        let mut directory = Self::new(local_node_id)?;
+        for peer in document.peers {
+            let node_id =
+                NodeId::from_str(&peer.node_id).map_err(|_| PairingError::InvalidNodeId)?;
+            let fingerprint = decode_fingerprint(&peer.peer_certificate_sha256)?;
+            let mut record = PairedPeerRecord::new(
+                node_id,
+                peer.display_name,
+                peer.server_name,
+                CredentialHandle::new(peer.credential_handle)?,
+                fingerprint,
+                peer.paired_at_ms,
+            )?;
+            if let StoredPairingState::Revoked { revoked_at_ms } = peer.pairing {
+                if revoked_at_ms < record.paired_at_ms {
+                    return Err(PairingError::InvalidRevocationTime);
+                }
+                record.state = PairingState::Revoked { revoked_at_ms };
+            }
+            directory.add(record)?;
+        }
+        Ok(directory)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PairedDirectoryDocument {
+    schema_version: u8,
+    peers: Vec<PairedPeerDocument>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PairedPeerDocument {
+    node_id: String,
+    display_name: String,
+    server_name: String,
+    credential_handle: String,
+    peer_certificate_sha256: String,
+    paired_at_ms: u64,
+    pairing: StoredPairingState,
+}
+
+impl PairedPeerDocument {
+    fn from_record(record: &PairedPeerRecord) -> Self {
+        Self {
+            node_id: record.node_id.to_string(),
+            display_name: record.display_name.clone(),
+            server_name: record.server_name.clone(),
+            credential_handle: record.credential_handle.as_str().to_owned(),
+            peer_certificate_sha256: encode_fingerprint(record.peer_certificate_sha256),
+            paired_at_ms: record.paired_at_ms,
+            pairing: match record.state {
+                PairingState::Active => StoredPairingState::Active,
+                PairingState::Revoked { revoked_at_ms } => {
+                    StoredPairingState::Revoked { revoked_at_ms }
+                }
+            },
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+enum StoredPairingState {
+    Active,
+    Revoked { revoked_at_ms: u64 },
+}
+
+fn encode_fingerprint(fingerprint: CertificateFingerprint) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let bytes = fingerprint.as_bytes();
+    let mut encoded = String::with_capacity(64);
+    for byte in bytes {
+        encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+        encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    encoded
+}
+
+fn decode_fingerprint(value: &str) -> Result<CertificateFingerprint, PairingError> {
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(PairingError::InvalidCertificateFingerprint);
+    }
+    let mut decoded = [0_u8; 32];
+    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+        decoded[index] = (decode_hex(pair[0])? << 4) | decode_hex(pair[1])?;
+    }
+    CertificateFingerprint::new(decoded)
+}
+
+fn decode_hex(value: u8) -> Result<u8, PairingError> {
+    match value {
+        b'0'..=b'9' => Ok(value - b'0'),
+        b'a'..=b'f' => Ok(value - b'a' + 10),
+        b'A'..=b'F' => Ok(value - b'A' + 10),
+        _ => Err(PairingError::InvalidCertificateFingerprint),
+    }
 }
 
 fn validate_display_name(value: &str) -> Result<(), PairingError> {
@@ -243,6 +375,12 @@ pub enum PairingError {
     UnknownPeer(NodeId),
     #[error("revocation time predates pairing")]
     InvalidRevocationTime,
+    #[error("paired-peer directory JSON exceeds the size limit")]
+    DirectoryTooLarge,
+    #[error("paired-peer directory JSON is invalid")]
+    InvalidDirectoryJson,
+    #[error("paired-peer directory schema version is unsupported")]
+    UnsupportedDirectorySchema,
 }
 
 #[cfg(test)]
@@ -347,6 +485,78 @@ mod tests {
             directory.revoke(first, 0),
             Err(PairingError::InvalidRevocationTime)
         );
+    }
+
+    #[test]
+    fn non_secret_directory_round_trips_deterministically() {
+        let local = NodeId::new();
+        let first = NodeId::new();
+        let second = NodeId::new();
+        let mut directory = PairedPeerDirectory::new(local).expect("directory");
+        directory.add(record(first, 10)).expect("first peer");
+        directory.add(record(second, 20)).expect("second peer");
+        directory.revoke(second, 30).expect("revoke second");
+
+        let encoded = directory.encode_json().expect("encode");
+        let text = std::str::from_utf8(&encoded).expect("UTF-8");
+        assert!(text.contains("\"schemaVersion\":1"));
+        assert!(text.contains("\"credentialHandle\":\"os-keystore:peer-1\""));
+        assert!(!text.contains("certificate"));
+        assert!(!text.contains("private"));
+
+        let decoded = PairedPeerDirectory::decode_json(local, &encoded).expect("decode");
+        assert_eq!(decoded.peers().len(), 2);
+        assert!(matches!(
+            decoded
+                .peers()
+                .find(|peer| peer.node_id == second)
+                .expect("second")
+                .state,
+            PairingState::Revoked { revoked_at_ms: 30 }
+        ));
+        assert_eq!(decoded.encode_json().expect("re-encode"), encoded);
+    }
+
+    #[test]
+    fn directory_decode_fails_closed_on_schema_shape_size_and_duplicates() {
+        let local = NodeId::new();
+        assert_eq!(
+            PairedPeerDirectory::decode_json(local, br#"{"schemaVersion":2,"peers":[]}"#)
+                .expect_err("schema"),
+            PairingError::UnsupportedDirectorySchema
+        );
+        assert_eq!(
+            PairedPeerDirectory::decode_json(
+                local,
+                br#"{"schemaVersion":1,"peers":[],"privateKey":"bad"}"#,
+            )
+            .expect_err("unknown field"),
+            PairingError::InvalidDirectoryJson
+        );
+        assert_eq!(
+            PairedPeerDirectory::decode_json(
+                local,
+                &vec![b' '; MAX_PAIRED_DIRECTORY_JSON_BYTES + 1],
+            )
+            .expect_err("oversize"),
+            PairingError::DirectoryTooLarge
+        );
+
+        let peer = NodeId::new();
+        let mut directory = PairedPeerDirectory::new(local).expect("directory");
+        directory.add(record(peer, 1)).expect("peer");
+        let one = String::from_utf8(directory.encode_json().expect("encode")).expect("UTF-8");
+        let peer_object = one
+            .split_once("\"peers\":[")
+            .expect("peers prefix")
+            .1
+            .strip_suffix("]}")
+            .expect("peers suffix");
+        let duplicate = format!("{{\"schemaVersion\":1,\"peers\":[{peer_object},{peer_object}]}}");
+        assert!(matches!(
+            PairedPeerDirectory::decode_json(local, duplicate.as_bytes()),
+            Err(PairingError::DuplicatePeer(id)) if id == peer
+        ));
     }
 
     fn record(node_id: NodeId, paired_at_ms: u64) -> PairedPeerRecord {

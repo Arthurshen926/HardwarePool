@@ -1027,6 +1027,12 @@ unpaired, stale and revoked candidates cannot. This classification is still
 not authentication: a forged discovery Node ID must fail the subsequent mTLS
 certificate and Session/Node binding.
 
+ADR 1441 permits persistence only of the bounded non-secret paired-peer
+directory. The schema contains certificate fingerprints and opaque credential
+handles, not certificate DER, trust roots, private keys or pairing codes.
+Unknown fields, duplicate identities and malformed state fail closed. Copying
+the JSON cannot substitute for access to the referenced platform credential.
+
 ```text
 requesting_node
 providing_node

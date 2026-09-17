@@ -11,4 +11,6 @@ publish = false
 capyio-core = { path = "../capyio-core" }
 capyio-discovery = { path = "../capyio-discovery" }
 sha2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true

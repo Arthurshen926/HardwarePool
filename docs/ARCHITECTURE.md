@@ -128,6 +128,11 @@ unpaired, expired and revoked candidates remain non-connectable. Private keys
 never enter this directory, and even a matched candidate must still complete
 the ADR 1436 mTLS binding. See ADR 1437.
 
+The paired-peer directory has a deterministic schema-1, 64-KiB persistence
+contract containing only non-secret metadata and opaque OS credential handles.
+Platform hosts still own atomic storage and secure credential access; ordinary
+JSON never carries key material. See ADR 1441.
+
 On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
 dedicated virtual-speaker Broker, privileged cross-session render mapping and
 child lifecycle. ADR 0034 gives ordinary CapyIO Desktop a bounded local
