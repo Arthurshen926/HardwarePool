@@ -1,6 +1,6 @@
 use capyio_core::{
-    AdapterHealth, AdapterInstanceId, AdapterState, NodeId, ProblemId, RouteId, RouteState,
-    SessionId, SessionState,
+    AdapterHealth, AdapterInstanceId, AdapterState, NodeId, PortRef, ProblemId, RouteId,
+    RouteState, SessionId, SessionState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +47,11 @@ pub enum RuntimeEventKind {
     RouteChanged {
         route_id: RouteId,
         state: RouteState,
+    },
+    PortLeaseChanged {
+        port: PortRef,
+        route_id: RouteId,
+        active: bool,
     },
     ProblemReported {
         problem_id: ProblemId,

@@ -227,3 +227,28 @@ Android APK SHA-256:
 The Windows package is `target/integrated-test/20260917-161415-6074/`;
 desktop executable SHA-256:
 `62059337AC3A8D70FA497B20FF548973A8BE63EF4A899119797A52AE92F92182`.
+
+## Iteration 7 — owner-authoritative occupancy foundation
+
+ADR 1434 adds explicit Runtime Port leases. Local Ports may be exclusive or
+bounded-shared; claims bind exact Port, Route, Ready Session and finite expiry.
+Configured Ports reject Route start without a claim. Stop, Offline, catalog
+invalidation and peer loss release Route-scoped claims; expiry moves the Route
+Offline and advances its epoch. Storage is capped at 512 policies and 1,024
+claims.
+
+The desktop diagnostic snapshot now carries exact local lease claims. Resource
+details display these separately from active Route counts and continue to state
+that remote/global occupancy is unknown. Android schema-4 snapshots omit the
+optional field until the Android Runtime host owns real Route leases. No remote
+lease request or permission UI is implied by this iteration.
+
+Iteration-7 verification passed: full non-desktop workspace tests, workspace
+check and warnings-denied Clippy, eight Runtime unit tests, 19 testkit tests,
+82 desktop library tests (72 passed, ten physical tests ignored), shared Vue
+build, Android `capyioCheck` and both APK composition checks. No APK installation
+or physical lease exchange occurred. Android APK SHA-256:
+`495CB37145D7A9CEA0DF2C10277D85A73FB681DBE36650A81A0F96AF073755B3`.
+Windows package: `target/integrated-test/20260917-163139-2414/`; desktop
+executable SHA-256:
+`6A2B4F3C43133D7199F8F18A754792C41FFC6CAC1809244916138FC841D03BCD`.

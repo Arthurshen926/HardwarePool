@@ -54,6 +54,7 @@ const selectedCatalogCapability = computed(() => (snapshot.value?.capabilities ?
 const selectedCatalogNode = computed(() => (snapshot.value?.nodes ?? []).find(node => node.id === selectedCatalogCapability.value?.nodeId));
 const selectedCatalogRoutes = computed(() => (snapshot.value?.routes ?? []).filter(route => route.sourceCapabilityId === selectedCatalogCapability.value?.id || route.sinkCapabilityId === selectedCatalogCapability.value?.id));
 const selectedCatalogActiveRoutes = computed(() => selectedCatalogRoutes.value.filter(route => route.active));
+const selectedCatalogLeases = computed(() => (snapshot.value?.portLeases ?? []).filter(lease => lease.capabilityId === selectedCatalogCapability.value?.id));
 const pageTitle = computed(() => ({ local: "本机共享", remote: "远程资源", settings: "设置", quick: selectedAction.value ? actionPresentation(selectedAction.value).title : "资源操作", capability: selectedCatalogCapability.value?.displayName ?? "资源详情", workspace: "开发诊断", controller: "手柄与体感", touchpad: "触控板", display: "显示共享", imu: "兼容 IMU 接入", "audio-settings": "音频连接设置" })[view.value]);
 const isPrimaryView = computed(() => isHomeView(view.value));
 async function navigate(next: PrimaryView, actionId: string | null = selectedActionId.value): Promise<void> {
@@ -499,13 +500,19 @@ function refreshSnapshot(): void {
       <dl class="detail-grid">
         <div><dt>节点状态</dt><dd>{{ selectedCatalogNode?.online ? '在线' : '离线或未确认' }}</dd></div>
         <div><dt>使用状态</dt><dd>{{ selectedCatalogCapability.availability === 'busy' ? '宿主报告忙碌' : selectedCatalogCapability.availability === 'available' ? '目录报告可用' : '当前不可直接使用' }}</dd></div>
-        <div><dt>本节点已知使用状态</dt><dd>{{ selectedCatalogActiveRoutes.length ? `${selectedCatalogActiveRoutes.length} 条活动 Route；其他节点的完整占用仍未知` : '没有活动 Route；这不等于全局空闲' }}</dd></div>
+        <div><dt>本节点已知使用状态</dt><dd>{{ selectedCatalogLeases.length ? `${selectedCatalogLeases.length} 个所有者权威租约` : selectedCatalogActiveRoutes.length ? `${selectedCatalogActiveRoutes.length} 条活动 Route；没有可见租约` : '没有活动 Route；远程资源不等于全局空闲' }}</dd></div>
         <div><dt>远程授权</dt><dd>{{ selectedCatalogCapability.local ? '由本机启动流程确认' : '尚无可执行的远程授权与 Route 控制入口' }}</dd></div>
       </dl>
       <template v-if="selectedCatalogRoutes.length">
         <h3>本节点已知 Route</h3>
         <ul class="route-usage-list">
           <li v-for="route in selectedCatalogRoutes" :key="route.id"><strong>{{ route.title }}</strong><span>{{ route.state }} · {{ route.authorization }}</span></li>
+        </ul>
+      </template>
+      <template v-if="selectedCatalogLeases.length">
+        <h3>本机端口租约</h3>
+        <ul class="route-usage-list">
+          <li v-for="lease in selectedCatalogLeases" :key="`${lease.portId}:${lease.routeId}`"><strong>Route {{ lease.routeId.slice(0, 8) }}</strong><span>到期 {{ lease.expiresAtMs }} ms</span></li>
         </ul>
       </template>
       <h3>端口与方向</h3>

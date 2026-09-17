@@ -301,10 +301,22 @@ struct UiSnapshot {
     nodes: Vec<UiNode>,
     capabilities: Vec<UiCapability>,
     routes: Vec<UiRoute>,
+    port_leases: Vec<UiPortLease>,
     adapters: Vec<UiAdapter>,
     events: Vec<UiEvent>,
     warnings: Vec<String>,
     imu_fixture: UiImuFixture,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UiPortLease {
+    node_id: String,
+    capability_id: String,
+    port_id: String,
+    route_id: String,
+    session_id: String,
+    expires_at_ms: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -1289,6 +1301,18 @@ fn to_ui_snapshot(node: &DesktopNodeState, selected: &BTreeSet<CapabilityId>) ->
             summary: format!("{:?}", event.kind),
         })
         .collect();
+    let port_leases = snapshot
+        .port_leases
+        .iter()
+        .map(|lease| UiPortLease {
+            node_id: lease.port.node_id.to_string(),
+            capability_id: lease.port.capability_id.to_string(),
+            port_id: lease.port.port_id.to_string(),
+            route_id: lease.route_id.to_string(),
+            session_id: lease.session_id.to_string(),
+            expires_at_ms: lease.expires_at_ms,
+        })
+        .collect();
 
     UiSnapshot {
         backend_mode: "tauri_demo",
@@ -1297,6 +1321,7 @@ fn to_ui_snapshot(node: &DesktopNodeState, selected: &BTreeSet<CapabilityId>) ->
         nodes,
         capabilities,
         routes,
+        port_leases,
         adapters,
         events,
         warnings: vec![

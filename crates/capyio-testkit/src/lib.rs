@@ -593,7 +593,7 @@ mod tests {
         CapabilityId, CoreError, Problem, ProblemCategory, ProblemId, ProblemSeverity, RouteState,
         SessionState,
     };
-    use capyio_runtime::RuntimeEventKind;
+    use capyio_runtime::{PortLeasePolicy, RuntimeEventKind};
 
     use super::*;
 
@@ -780,6 +780,65 @@ mod tests {
                 RouteState::Active
             );
         }
+    }
+
+    #[test]
+    fn owner_authoritative_port_lease_gates_start_and_expires_route() {
+        let mut lab = DemoLab::new().expect("demo lab");
+        let route_id = lab.routes.phone_microphone_to_windows;
+        let route = lab.runtime.route(route_id).expect("Route");
+        let local_sink = route.sink;
+        let selected_format = route.compatible_formats.first().cloned();
+        let selected_qos = route
+            .compatible_qos_modes
+            .first()
+            .expect("compatible QoS")
+            .clone();
+        assert_eq!(local_sink.node_id, parse_id(WINDOWS_NODE_ID));
+        lab.runtime
+            .set_local_port_lease_policy(local_sink, PortLeasePolicy::Exclusive)
+            .expect("local exclusive policy");
+
+        assert!(matches!(
+            lab.runtime.acquire_route_port_lease(route_id, local_sink, 90, 1),
+            Err(RuntimeError::LeaseAuthorizationRequired(id)) if id == route_id
+        ));
+        lab.runtime
+            .authorize_route(route_id, Some(100))
+            .expect("authorize Route");
+        assert!(matches!(
+            lab.runtime.acquire_route_port_lease(route_id, local_sink, 101, 1),
+            Err(RuntimeError::LeaseExceedsAuthorization { route_id: id }) if id == route_id
+        ));
+        lab.runtime
+            .prepare_route(route_id, selected_format, selected_qos, 1)
+            .expect("prepare Route");
+        assert!(matches!(
+            lab.runtime.begin_route_start(route_id, 1),
+            Err(RuntimeError::LeaseClaimRequired { route_id: id, port })
+                if id == route_id && port == local_sink
+        ));
+        lab.runtime
+            .acquire_route_port_lease(route_id, local_sink, 90, 1)
+            .expect("lease local Sink");
+        lab.runtime
+            .begin_route_start(route_id, 1)
+            .expect("lease permits start");
+        lab.runtime
+            .activate_route(route_id)
+            .expect("activate Route");
+        assert_eq!(lab.runtime.snapshot().port_leases.len(), 1);
+
+        assert_eq!(lab.runtime.expire_port_leases(90), 1);
+        assert!(lab.runtime.snapshot().port_leases.is_empty());
+        assert_eq!(
+            lab.runtime.route(route_id).expect("Route").state,
+            RouteState::Offline
+        );
+        assert!(lab.runtime.snapshot().events.iter().any(|event| matches!(
+            event.kind,
+            RuntimeEventKind::PortLeaseChanged { route_id: id, active: false, .. } if id == route_id
+        )));
     }
 
     #[test]

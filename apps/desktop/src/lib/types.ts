@@ -369,10 +369,20 @@ export interface UiSnapshot {
   nodes: UiNode[];
   capabilities: UiCapability[];
   routes: UiRoute[];
+  portLeases?: UiPortLease[];
   adapters: UiAdapter[];
   events: UiEvent[];
   warnings: string[];
   imuFixture: UiImuFixture | null;
+}
+
+export interface UiPortLease {
+  nodeId: string;
+  capabilityId: string;
+  portId: string;
+  routeId: string;
+  sessionId: string;
+  expiresAtMs: number;
 }
 
 export interface UiDiagnostics {

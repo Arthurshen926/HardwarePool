@@ -990,6 +990,12 @@ is a form suggestion rather than identity evidence. Native per-feature settings
 remain authoritative; saving or clearing the profile causes no network or
 hardware operation.
 
+ADR 1434 makes Port lease authority local to the Node that owns the Port. A
+claim is not inferred from catalog/UI state: it binds an already-authorized
+Route and Ready Session, has a finite expiry and cannot outlive finite Route
+authorization. Expiry invalidates the Route epoch. Lease requests still require
+an authenticated control transport and a separately authorized remote command.
+
 ```text
 requesting_node
 providing_node

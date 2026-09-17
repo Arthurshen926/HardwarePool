@@ -77,6 +77,9 @@ Protobuf, codecs, drivers or concrete network transport.
 - sequences commands, operation completions and events;
 - owns Route/Adapter lifecycle orchestration;
 - applies bounded retention;
+- owns explicit local Port lease policies and claims; configured Ports require
+  a current Route/Session-bound claim before start, and expiry offlines only the
+  affected Route;
 - exposes snapshots to UI/CLI/management API.
 
 Asynchronous Adapter callbacks complete Route work through staged Runtime

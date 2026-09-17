@@ -8,9 +8,9 @@ use capyio_core::{
 };
 
 use crate::{
-    HostOperation, HostOperationCompletion, OperationId, OperationRecord, OperationRegistry,
-    OperationStatus, OperationUpdate, RuntimeError, RuntimeEvent, RuntimeEventKind,
-    RuntimeSnapshot,
+    HostOperation, HostOperationCompletion, LeaseClaimOutcome, OperationId, OperationRecord,
+    OperationRegistry, OperationStatus, OperationUpdate, PortLeaseClaim, PortLeasePolicy,
+    PortLeaseRegistry, RuntimeError, RuntimeEvent, RuntimeEventKind, RuntimeSnapshot,
 };
 
 const MAX_RETAINED_EVENTS: usize = 256;
@@ -22,6 +22,7 @@ pub struct NodeRuntime {
     peers: BTreeMap<NodeId, NodeDescriptor>,
     sessions: BTreeMap<SessionId, Session>,
     routes: BTreeMap<RouteId, Route>,
+    port_leases: PortLeaseRegistry,
     operations: OperationRegistry,
     problems: VecDeque<Problem>,
     events: VecDeque<RuntimeEvent>,
@@ -32,11 +33,13 @@ impl NodeRuntime {
     pub fn new(mut local_node: NodeDescriptor) -> Result<Self, RuntimeError> {
         local_node.online_state = OnlineState::Online;
         local_node.validate()?;
+        let local_node_id = local_node.id;
         Ok(Self {
             local_node,
             peers: BTreeMap::new(),
             sessions: BTreeMap::new(),
             routes: BTreeMap::new(),
+            port_leases: PortLeaseRegistry::new(local_node_id),
             operations: OperationRegistry::default(),
             problems: VecDeque::new(),
             events: VecDeque::new(),
@@ -267,6 +270,9 @@ impl NodeRuntime {
         }
         let state = route.state;
         self.emit(RuntimeEventKind::RouteChanged { route_id, state });
+        if !active {
+            self.release_route_leases(route_id);
+        }
         Ok(())
     }
 
@@ -285,6 +291,105 @@ impl NodeRuntime {
         };
         self.emit(RuntimeEventKind::RouteChanged { route_id, state });
         Ok(())
+    }
+
+    pub fn set_local_port_lease_policy(
+        &mut self,
+        port: PortRef,
+        policy: PortLeasePolicy,
+    ) -> Result<(), RuntimeError> {
+        if port.node_id != self.local_node.id {
+            return Err(crate::PortLeaseError::NotLocalPort(port).into());
+        }
+        self.resolve_route_endpoint(port)?;
+        self.port_leases.set_policy(port, policy)?;
+        Ok(())
+    }
+
+    pub fn acquire_route_port_lease(
+        &mut self,
+        route_id: RouteId,
+        port: PortRef,
+        expires_at_ms: u64,
+        now_ms: u64,
+    ) -> Result<LeaseClaimOutcome, RuntimeError> {
+        let route = self
+            .routes
+            .get(&route_id)
+            .ok_or(RuntimeError::UnknownRoute(route_id))?;
+        if port.node_id != self.local_node.id || (route.source != port && route.sink != port) {
+            return Err(RuntimeError::LeasePortNotOnRoute { route_id, port });
+        }
+        let session = self
+            .sessions
+            .get(&route.session_id)
+            .ok_or(RuntimeError::UnknownSession(route.session_id))?;
+        if session.state != SessionState::Ready {
+            return Err(RuntimeError::LeaseAuthorizationRequired(route_id));
+        }
+        match route.authorization {
+            AuthorizationState::Authorized {
+                expires_at_ms: Some(authorization_expiry),
+            } => {
+                if authorization_expiry <= now_ms {
+                    return Err(RuntimeError::LeaseAuthorizationRequired(route_id));
+                }
+                if expires_at_ms > authorization_expiry {
+                    return Err(RuntimeError::LeaseExceedsAuthorization { route_id });
+                }
+            }
+            AuthorizationState::Authorized {
+                expires_at_ms: None,
+            } => {}
+            _ => return Err(RuntimeError::LeaseAuthorizationRequired(route_id)),
+        }
+        let outcome = self.port_leases.claim(
+            PortLeaseClaim {
+                port,
+                route_id,
+                session_id: route.session_id,
+                expires_at_ms,
+            },
+            now_ms,
+        )?;
+        self.emit(RuntimeEventKind::PortLeaseChanged {
+            port,
+            route_id,
+            active: true,
+        });
+        Ok(outcome)
+    }
+
+    pub fn expire_port_leases(&mut self, now_ms: u64) -> usize {
+        let expired = self
+            .port_leases
+            .claims()
+            .filter(|claim| claim.expires_at_ms <= now_ms)
+            .copied()
+            .collect::<Vec<_>>();
+        let count = self.port_leases.expire(now_ms);
+        for claim in expired {
+            self.emit(RuntimeEventKind::PortLeaseChanged {
+                port: claim.port,
+                route_id: claim.route_id,
+                active: false,
+            });
+            if let Some(route) = self.routes.get_mut(&claim.route_id)
+                && !matches!(
+                    route.state,
+                    RouteState::Stopped | RouteState::Failed | RouteState::Offline
+                )
+            {
+                route
+                    .mark_offline()
+                    .expect("eligible Route can become Offline");
+                self.emit(RuntimeEventKind::RouteChanged {
+                    route_id: claim.route_id,
+                    state: RouteState::Offline,
+                });
+            }
+        }
+        count
     }
 
     pub fn prepare_route(
@@ -313,6 +418,7 @@ impl NodeRuntime {
         now_ms: u64,
     ) -> Result<(), RuntimeError> {
         self.reconcile_route_before_activation(route_id)?;
+        self.require_route_leases(route_id, now_ms)?;
         let route = self
             .routes
             .get_mut(&route_id)
@@ -361,6 +467,7 @@ impl NodeRuntime {
             route_id,
             state: RouteState::Stopped,
         });
+        self.release_route_leases(route_id);
         Ok(())
     }
 
@@ -400,6 +507,7 @@ impl NodeRuntime {
             route_id,
             state: RouteState::Offline,
         });
+        self.release_route_leases(route_id);
         Ok(())
     }
 
@@ -462,6 +570,7 @@ impl NodeRuntime {
                     route_id,
                     state: RouteState::Offline,
                 });
+                self.release_route_leases(route_id);
             }
         }
         self.emit(RuntimeEventKind::PeerOnlineChanged { peer_id, online });
@@ -607,6 +716,7 @@ impl NodeRuntime {
             peers: self.peers.values().cloned().collect(),
             sessions: self.sessions.values().cloned().collect(),
             routes: self.routes.values().cloned().collect(),
+            port_leases: self.port_leases.claims().copied().collect(),
             operations: self.operations.records().cloned().collect(),
             problems: self.problems.iter().cloned().collect(),
             events: self.events.iter().cloned().collect(),
@@ -826,7 +936,41 @@ impl NodeRuntime {
             route_id,
             state: RouteState::Offline,
         });
+        self.release_route_leases(route_id);
         Ok(())
+    }
+
+    fn require_route_leases(&self, route_id: RouteId, now_ms: u64) -> Result<(), RuntimeError> {
+        let route = self
+            .routes
+            .get(&route_id)
+            .ok_or(RuntimeError::UnknownRoute(route_id))?;
+        for port in [route.source, route.sink] {
+            if port.node_id == self.local_node.id
+                && self.port_leases.policy(port).is_some()
+                && !self.port_leases.has_current_claim(port, route_id, now_ms)
+            {
+                return Err(RuntimeError::LeaseClaimRequired { route_id, port });
+            }
+        }
+        Ok(())
+    }
+
+    fn release_route_leases(&mut self, route_id: RouteId) {
+        let released = self
+            .port_leases
+            .claims()
+            .filter(|claim| claim.route_id == route_id)
+            .copied()
+            .collect::<Vec<_>>();
+        self.port_leases.release_route(route_id);
+        for claim in released {
+            self.emit(RuntimeEventKind::PortLeaseChanged {
+                port: claim.port,
+                route_id,
+                active: false,
+            });
+        }
     }
 
     fn node(&self, id: NodeId) -> Result<&NodeDescriptor, RuntimeError> {

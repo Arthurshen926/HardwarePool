@@ -48,6 +48,12 @@ features without authoritative native settings. It stores no port, token,
 credential or grant and performs no connection. This improves current onboarding
 without representing the preference as discovery or peer identity.
 
+ADR 1434 establishes owner-authoritative Port occupancy beneath the shared UI.
+It supports independent resource leases, explicit exclusive/bounded-shared
+policy, Route/Session/authorization binding and expiry-driven invalidation. The
+wire command and remote configuration grant remain pending authenticated control
+transport; the UI exposes only claims present in its local Runtime snapshot.
+
 ## Software checkpoint — 2026-09-17
 
 ### Native display connection-bundle import — 0.5.11

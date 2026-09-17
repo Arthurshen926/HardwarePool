@@ -105,6 +105,16 @@ does not own a magical duplex stream and does not authorize every Port. Two
 opposite Routes may reference one Session while keeping separate authorization,
 format, QoS, state, statistics and failure.
 
+## Port lease
+
+A Port lease is owner-authoritative, Route-scoped usage state, separate from
+catalog availability and Route authorization. An explicitly configured local
+Port may be exclusive or shared up to a fixed Route count. Claims bind Port,
+Route, Session and finite expiry; they cannot exceed Route authorization. A
+configured Port cannot start a Route without a current claim. Stop, Offline,
+catalog invalidation, peer loss or expiry releases only affected claims. A Node
+cannot authoritatively report leases owned by another Node.
+
 ## Problem
 
 A Problem is a structured diagnostic with stable code, category, severity,
