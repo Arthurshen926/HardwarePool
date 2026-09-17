@@ -31,6 +31,15 @@ Source integration is local; existing display worktree changes are preserved.
 6. Produce reproducible test packages with dependency/source/license manifests,
    automated regression and explicit remaining physical acceptance items.
 
+### Discovery contract checkpoint — 2026-09-18
+
+ADR 1432 adds the dependency-free, fixed-size candidate announcement needed by
+slice 5. It is deliberately transport-free and unauthenticated: no platform
+socket, multicast policy, UI candidate list, pairing, control transport or
+catalog exchange is claimed. Four unit tests and warnings-denied Clippy pass.
+The next slice is a bounded foreground platform host that expires candidates
+and never promotes them to peers before authenticated admission.
+
 ## Software checkpoint — 2026-09-17
 
 ### Native display connection-bundle import — 0.5.11

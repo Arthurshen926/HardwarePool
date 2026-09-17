@@ -978,6 +978,12 @@ licenses/notices, SBOM/signing before release and no secrets in untrusted builds
 
 ## Authorization tuple
 
+LAN discovery candidates are unauthenticated hints. ADR 1432 deliberately
+excludes names, catalogs, credentials and IP addresses from its fixed record;
+the receiver obtains an address from packet metadata and must authenticate the
+subsequent control connection. A candidate Node ID or nonce grants no peer,
+Session, Capability or Route authority and must never be rendered as paired.
+
 ```text
 requesting_node
 providing_node

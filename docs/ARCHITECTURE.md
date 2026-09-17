@@ -89,6 +89,15 @@ retry always starts with a later epoch.
 Platform and child-process callbacks return typed completions through opaque
 operation IDs; they never mutate Core state from arbitrary threads.
 
+### Discovery candidate boundary
+
+`capyio-discovery` defines an exact fixed-size candidate announcement but opens
+no socket. A decoded Node ID, source-derived address, proposed control port and
+per-process nonce are untrusted hints only. They never register a peer, open a
+Session, admit a catalog or authorize a Route. Platform hosts own future network
+interface, rate, expiry and transport policy; authenticated control admission
+remains the mandatory boundary before Runtime catalog mutation. See ADR 1432.
+
 On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
 dedicated virtual-speaker Broker, privileged cross-session render mapping and
 child lifecycle. ADR 0034 gives ordinary CapyIO Desktop a bounded local
