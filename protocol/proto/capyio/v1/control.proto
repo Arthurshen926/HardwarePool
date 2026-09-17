@@ -64,6 +64,37 @@ message RouteStatus {
   RouteDescriptor route = 1;
 }
 
+enum PortLeaseAction {
+  PORT_LEASE_ACTION_UNSPECIFIED = 0;
+  PORT_LEASE_ACTION_ACQUIRE = 1;
+  PORT_LEASE_ACTION_RENEW = 2;
+  PORT_LEASE_ACTION_RELEASE = 3;
+}
+
+message PortLeaseRequest {
+  string route_id = 1;
+  PortRef port = 2;
+  PortLeaseAction action = 3;
+  uint64 requested_ttl_ms = 4;
+}
+
+enum PortLeaseOutcome {
+  PORT_LEASE_OUTCOME_UNSPECIFIED = 0;
+  PORT_LEASE_OUTCOME_ACQUIRED = 1;
+  PORT_LEASE_OUTCOME_RENEWED = 2;
+  PORT_LEASE_OUTCOME_RELEASED = 3;
+  PORT_LEASE_OUTCOME_CONFLICT = 4;
+  PORT_LEASE_OUTCOME_DENIED = 5;
+}
+
+message PortLeaseResponse {
+  string request_message_id = 1;
+  string route_id = 2;
+  PortRef port = 3;
+  PortLeaseOutcome outcome = 4;
+  optional uint64 expires_at_ms = 5;
+}
+
 message ErrorMessage {
   string code = 1;
   string category = 2;
@@ -89,9 +120,11 @@ message Envelope {
     RouteCommand route_command = 42;
     RouteStatus route_status = 43;
     ProblemDescriptor problem = 44;
+    PortLeaseRequest port_lease_request = 45;
+    PortLeaseResponse port_lease_response = 46;
   }
 
   reserved 11, 14 to 19;
   reserved 21 to 40;
-  reserved 45 to 60;
+  reserved 47 to 60;
 }

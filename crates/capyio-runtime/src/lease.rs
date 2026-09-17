@@ -139,6 +139,30 @@ impl PortLeaseRegistry {
         before - self.claims.values().map(BTreeMap::len).sum::<usize>()
     }
 
+    pub fn release(
+        &mut self,
+        port: PortRef,
+        route_id: RouteId,
+        session_id: SessionId,
+    ) -> Result<bool, PortLeaseError> {
+        let Some(existing) = self
+            .claims
+            .get(&port)
+            .and_then(|claims| claims.get(&route_id))
+        else {
+            return Ok(false);
+        };
+        if existing.session_id != session_id {
+            return Err(PortLeaseError::RouteSessionMismatch);
+        }
+        let claims = self.claims.get_mut(&port).expect("existing claim map");
+        claims.remove(&route_id);
+        if claims.is_empty() {
+            self.claims.remove(&port);
+        }
+        Ok(true)
+    }
+
     #[must_use]
     pub fn policy(&self, port: PortRef) -> Option<PortLeasePolicy> {
         self.policies.get(&port).copied()
@@ -154,6 +178,13 @@ impl PortLeaseRegistry {
 
     pub fn claims(&self) -> impl Iterator<Item = &PortLeaseClaim> {
         self.claims.values().flat_map(|claims| claims.values())
+    }
+
+    #[must_use]
+    pub fn claim_for(&self, port: PortRef, route_id: RouteId) -> Option<&PortLeaseClaim> {
+        self.claims
+            .get(&port)
+            .and_then(|claims| claims.get(&route_id))
     }
 }
 
@@ -260,6 +291,29 @@ mod tests {
         assert_eq!(leases.release_route(first), 1);
         assert_eq!(leases.claims().count(), 1);
         assert_eq!(leases.release_route(first), 0);
+    }
+
+    #[test]
+    fn exact_release_requires_the_claim_session() {
+        let node_id = NodeId::new();
+        let port = test_port(node_id);
+        let route_id = RouteId::new();
+        let session_id = SessionId::new();
+        let mut leases = PortLeaseRegistry::new(node_id);
+        leases
+            .set_policy(port, PortLeasePolicy::Exclusive)
+            .expect("policy");
+        leases
+            .claim(claim(port, route_id, session_id, 20), 10)
+            .expect("claim");
+
+        assert_eq!(
+            leases.release(port, route_id, SessionId::new()),
+            Err(PortLeaseError::RouteSessionMismatch)
+        );
+        assert!(leases.claim_for(port, route_id).is_some());
+        assert_eq!(leases.release(port, route_id, session_id), Ok(true));
+        assert_eq!(leases.release(port, route_id, session_id), Ok(false));
     }
 
     #[test]

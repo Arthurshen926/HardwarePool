@@ -7,10 +7,13 @@ use std::collections::{BTreeSet, VecDeque};
 
 use capyio_core::{
     Availability, CapabilityId, CoreError, MessageId, NodeDescriptor, NodeId, PortDirection,
-    SessionId,
+    SessionId, SessionState,
 };
-use capyio_protocol::{ProtocolError, decode_catalog_snapshot, encode_catalog_snapshot};
-use capyio_runtime::{NodeRuntime, RuntimeError};
+use capyio_protocol::{
+    PortLeaseAction, PortLeaseOutcome, ProtocolError, decode_catalog_snapshot,
+    decode_port_lease_request, encode_catalog_snapshot, encode_port_lease_response,
+};
+use capyio_runtime::{LeaseClaimOutcome, NodeRuntime, PortLeaseError, RuntimeError};
 use thiserror::Error;
 
 /// Fixed duplicate-retention bound for one admitted control connection.
@@ -89,9 +92,9 @@ impl AdmittedPeerBinding {
     }
 }
 
-/// Applies decoded catalog messages to Runtime while retaining a bounded set
-/// of recent IDs for accidental duplicate suppression. A production transport
-/// still requires cryptographic replay protection outside this object.
+/// Applies decoded peer control messages to Runtime while retaining a bounded
+/// set of recent IDs for accidental duplicate suppression. A production
+/// transport still requires cryptographic replay protection outside this object.
 #[derive(Clone, Debug)]
 pub struct PeerCatalogControlHost {
     binding: AdmittedPeerBinding,
@@ -130,11 +133,129 @@ impl PeerCatalogControlHost {
         }
 
         runtime.accept_peer_catalog(catalog.session_id, catalog.node)?;
-        self.recent_message_ids.push_back(catalog.message_id);
-        while self.recent_message_ids.len() > MAX_RECENT_CONTROL_MESSAGE_IDS {
-            self.recent_message_ids.pop_front();
-        }
+        self.remember_message(catalog.message_id);
         Ok(catalog.message_id)
+    }
+
+    /// Handles one owner-authoritative Port lease request. The caller must
+    /// supply monotonically non-decreasing host time and an authenticated
+    /// connection represented by this host's fixed binding.
+    pub fn handle_port_lease_request(
+        &mut self,
+        runtime: &mut NodeRuntime,
+        bytes: &[u8],
+        now_ms: u64,
+    ) -> Result<Vec<u8>, ControlHostError> {
+        let request = decode_port_lease_request(bytes)?;
+        if request.session_id != self.binding.session_id {
+            return Err(ControlHostError::SessionMismatch {
+                expected: self.binding.session_id,
+                actual: request.session_id,
+            });
+        }
+        if self.recent_message_ids.contains(&request.message_id) {
+            return Err(ControlHostError::DuplicateMessage(request.message_id));
+        }
+
+        let session = runtime.session(self.binding.session_id)?;
+        if session.remote_node_id != self.binding.peer_node_id {
+            return Err(ControlHostError::PeerMismatch {
+                expected: self.binding.peer_node_id,
+                actual: session.remote_node_id,
+            });
+        }
+        if session.state != SessionState::Ready {
+            return Err(ControlHostError::SessionNotReady(self.binding.session_id));
+        }
+        let route = runtime.route(request.route_id)?;
+        if route.session_id != self.binding.session_id {
+            return Err(ControlHostError::RouteSessionMismatch {
+                route_id: request.route_id,
+                expected: self.binding.session_id,
+                actual: route.session_id,
+            });
+        }
+
+        let expires_at_ms = match request.action {
+            PortLeaseAction::Acquire | PortLeaseAction::Renew => {
+                now_ms.checked_add(request.requested_ttl_ms)
+            }
+            PortLeaseAction::Release => None,
+        };
+        let (outcome, response_expiry) = if request.port.node_id != session.local_node_id
+            || expires_at_ms.is_none() && !matches!(request.action, PortLeaseAction::Release)
+        {
+            (PortLeaseOutcome::Denied, None)
+        } else {
+            match request.action {
+                PortLeaseAction::Acquire => {
+                    let expiry = expires_at_ms.expect("checked non-release expiry");
+                    match runtime.acquire_route_port_lease(
+                        request.route_id,
+                        request.port,
+                        expiry,
+                        now_ms,
+                    ) {
+                        Ok(LeaseClaimOutcome::Acquired) => {
+                            (PortLeaseOutcome::Acquired, Some(expiry))
+                        }
+                        Ok(LeaseClaimOutcome::Refreshed) => {
+                            (PortLeaseOutcome::Renewed, Some(expiry))
+                        }
+                        Err(RuntimeError::Lease(PortLeaseError::Conflict(_))) => {
+                            (PortLeaseOutcome::Conflict, None)
+                        }
+                        Err(_) => (PortLeaseOutcome::Denied, None),
+                    }
+                }
+                PortLeaseAction::Renew => {
+                    let expiry = expires_at_ms.expect("checked non-release expiry");
+                    let has_current_claim = runtime
+                        .route_port_lease_claim(request.route_id, request.port)
+                        .is_some_and(|claim| {
+                            claim.session_id == self.binding.session_id
+                                && claim.expires_at_ms > now_ms
+                        });
+                    if !has_current_claim {
+                        (PortLeaseOutcome::Denied, None)
+                    } else {
+                        match runtime.acquire_route_port_lease(
+                            request.route_id,
+                            request.port,
+                            expiry,
+                            now_ms,
+                        ) {
+                            Ok(LeaseClaimOutcome::Refreshed) => {
+                                (PortLeaseOutcome::Renewed, Some(expiry))
+                            }
+                            Ok(LeaseClaimOutcome::Acquired) | Err(_) => {
+                                (PortLeaseOutcome::Denied, None)
+                            }
+                        }
+                    }
+                }
+                PortLeaseAction::Release => {
+                    match runtime.release_route_port_lease(
+                        request.route_id,
+                        request.port,
+                        self.binding.session_id,
+                    ) {
+                        Ok(true) => (PortLeaseOutcome::Released, None),
+                        Ok(false) | Err(_) => (PortLeaseOutcome::Denied, None),
+                    }
+                }
+            }
+        };
+        let response = encode_port_lease_response(
+            self.binding.session_id,
+            request.message_id,
+            request.route_id,
+            request.port,
+            outcome,
+            response_expiry,
+        )?;
+        self.remember_message(request.message_id);
+        Ok(response)
     }
 
     /// Projects and encodes the local catalog on this host's already-admitted
@@ -156,6 +277,13 @@ impl PeerCatalogControlHost {
     pub fn retained_message_count(&self) -> usize {
         self.recent_message_ids.len()
     }
+
+    fn remember_message(&mut self, message_id: MessageId) {
+        self.recent_message_ids.push_back(message_id);
+        while self.recent_message_ids.len() > MAX_RECENT_CONTROL_MESSAGE_IDS {
+            self.recent_message_ids.pop_front();
+        }
+    }
 }
 
 #[derive(Debug, Error)]
@@ -173,6 +301,14 @@ pub enum ControlHostError {
     PeerMismatch { expected: NodeId, actual: NodeId },
     #[error("recent control message {0} is a duplicate")]
     DuplicateMessage(MessageId),
+    #[error("control Session {0} is not ready")]
+    SessionNotReady(SessionId),
+    #[error("Route {route_id} belongs to Session {actual}, not admitted Session {expected}")]
+    RouteSessionMismatch {
+        route_id: capyio_core::RouteId,
+        expected: SessionId,
+        actual: SessionId,
+    },
 }
 
 #[derive(Debug, Error)]
@@ -191,7 +327,11 @@ pub enum PublicationError {
 
 #[cfg(test)]
 mod tests {
-    use capyio_protocol::{decode_catalog_snapshot, encode_envelope, new_envelope, v1};
+    use capyio_protocol::{
+        MIN_PORT_LEASE_TTL_MS, decode_catalog_snapshot, decode_port_lease_response,
+        encode_envelope, encode_port_lease_request, new_envelope, v1,
+    };
+    use capyio_runtime::PortLeasePolicy;
     use capyio_testkit::{ANDROID_NODE_ID, DemoLab, android_node, windows_node};
 
     use super::*;
@@ -445,5 +585,107 @@ mod tests {
         ));
         assert_eq!(lab.runtime.snapshot(), before);
         assert_eq!(host.retained_message_count(), 0);
+    }
+
+    #[test]
+    fn admitted_peer_can_acquire_renew_and_release_only_its_bound_route_lease() {
+        let mut lab = DemoLab::new().expect("demo lab");
+        let route_id = lab.routes.phone_microphone_to_windows;
+        let local_port = lab.runtime.route(route_id).expect("Route").sink;
+        lab.runtime
+            .set_local_port_lease_policy(local_port, PortLeasePolicy::Exclusive)
+            .expect("policy");
+        lab.runtime
+            .authorize_route(route_id, None)
+            .expect("authorize Route");
+        let mut host = host_for(&lab);
+
+        let acquire = encode_port_lease_request(
+            lab.session_id,
+            route_id,
+            local_port,
+            PortLeaseAction::Acquire,
+            MIN_PORT_LEASE_TTL_MS,
+        )
+        .expect("acquire request");
+        let acquired = decode_port_lease_response(
+            &host
+                .handle_port_lease_request(&mut lab.runtime, &acquire, 10)
+                .expect("acquire response"),
+        )
+        .expect("decode acquired");
+        assert_eq!(acquired.outcome, PortLeaseOutcome::Acquired);
+        assert_eq!(acquired.expires_at_ms, Some(10 + MIN_PORT_LEASE_TTL_MS));
+
+        let renew = encode_port_lease_request(
+            lab.session_id,
+            route_id,
+            local_port,
+            PortLeaseAction::Renew,
+            MIN_PORT_LEASE_TTL_MS,
+        )
+        .expect("renew request");
+        let renewed = decode_port_lease_response(
+            &host
+                .handle_port_lease_request(&mut lab.runtime, &renew, 20)
+                .expect("renew response"),
+        )
+        .expect("decode renewed");
+        assert_eq!(renewed.outcome, PortLeaseOutcome::Renewed);
+        assert_eq!(renewed.expires_at_ms, Some(20 + MIN_PORT_LEASE_TTL_MS));
+
+        let release = encode_port_lease_request(
+            lab.session_id,
+            route_id,
+            local_port,
+            PortLeaseAction::Release,
+            0,
+        )
+        .expect("release request");
+        let released = decode_port_lease_response(
+            &host
+                .handle_port_lease_request(&mut lab.runtime, &release, 30)
+                .expect("release response"),
+        )
+        .expect("decode released");
+        assert_eq!(released.outcome, PortLeaseOutcome::Released);
+        assert!(
+            lab.runtime
+                .route_port_lease_claim(route_id, local_port)
+                .is_none()
+        );
+        assert_eq!(host.retained_message_count(), 3);
+    }
+
+    #[test]
+    fn lease_request_replay_and_non_local_port_fail_closed() {
+        let mut lab = DemoLab::new().expect("demo lab");
+        let route_id = lab.routes.phone_microphone_to_windows;
+        let route = lab.runtime.route(route_id).expect("Route").clone();
+        lab.runtime
+            .authorize_route(route_id, None)
+            .expect("authorize Route");
+        let mut host = host_for(&lab);
+        let request = encode_port_lease_request(
+            lab.session_id,
+            route_id,
+            route.source,
+            PortLeaseAction::Acquire,
+            MIN_PORT_LEASE_TTL_MS,
+        )
+        .expect("remote Port request");
+
+        let denied = decode_port_lease_response(
+            &host
+                .handle_port_lease_request(&mut lab.runtime, &request, 10)
+                .expect("bounded denial"),
+        )
+        .expect("decode denial");
+        assert_eq!(denied.outcome, PortLeaseOutcome::Denied);
+        assert!(matches!(
+            host.handle_port_lease_request(&mut lab.runtime, &request, 11),
+            Err(ControlHostError::DuplicateMessage(_))
+        ));
+        assert!(lab.runtime.snapshot().port_leases.is_empty());
     }
 }

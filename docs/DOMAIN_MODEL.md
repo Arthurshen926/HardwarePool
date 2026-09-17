@@ -115,6 +115,12 @@ configured Port cannot start a Route without a current claim. Stop, Offline,
 catalog invalidation, peer loss or expiry releases only affected claims. A Node
 cannot authoritatively report leases owned by another Node.
 
+An authenticated peer may request acquire, renew or release over the control
+protocol, but that request is not authorization or policy. It is accepted only
+on the Route's existing Ready Session and only by the Runtime that owns the
+named Port. Lease duration is relative and bounded; the owner computes expiry
+with its own clock.
+
 ## Problem
 
 A Problem is a structured diagnostic with stable code, category, severity,

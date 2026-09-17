@@ -126,10 +126,13 @@ use explicit conversions.
 
 `capyio-control-host` is the transport-agnostic seam between an already
 admitted peer connection, `capyio-protocol` decoding and `NodeRuntime` state.
-It binds one exact Session/peer tuple, applies only complete CatalogSnapshot
-messages and retains at most 256 recent message IDs for accidental duplicate
-suppression. Platform hosts still own authentication, cryptographic replay
-protection, deadlines, framing I/O and reconnect.
+It binds one exact Session/peer tuple, applies complete CatalogSnapshot messages
+and owner-local Port lease commands, and retains at most 256 recent message IDs
+across both for accidental duplicate suppression. Lease handling additionally
+requires a Ready Runtime Session, an existing Route on that Session, a local
+Port endpoint, prior Route authorization and an owner-selected policy. Platform
+hosts still own authentication, cryptographic replay protection, deadlines,
+framing I/O and reconnect.
 Catalog bytes crossing this seam are independently bounded by both the 1 MiB
 Envelope ceiling and fixed descriptor, metadata and per-string limits before
 Core conversion. These parser bounds constrain host work but do not establish

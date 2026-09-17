@@ -15,7 +15,8 @@ implementation. Minor evolution appends optional fields. Removed field numbers
 are reserved forever within v1. Profile and Adapter-control versions negotiate
 independently.
 
-Initial envelope constants remain `1.0`; the pre-alpha package rename from
+Envelope constants are now `1.1`; minor 1 appends owner-authoritative Port
+lease request/response payloads. The pre-alpha package rename from
 `hardwarepool.v1` to `capyio.v1` is intentionally breaking and recorded in ADR
 0009/0011. No released external consumer exists.
 
@@ -74,6 +75,25 @@ Runtime/Adapter-control seam. Adding them to the Node-to-Node envelope is later
 protocol work and must append fields/messages rather than reusing numbers.
 
 One Route is one direction. Duplex behavior uses multiple Routes.
+
+## Port lease control
+
+Protocol v1.1 appends `PortLeaseRequest` and `PortLeaseResponse`. A request
+names one existing Route and one exact local PortRef and selects acquire, renew
+or release. Acquire/renew carry a relative TTL from 1 second through 5 minutes;
+release carries zero. The owner derives the absolute expiry from its own clock.
+Responses correlate the original Message ID and expose only acquired, renewed,
+released, conflict or denied plus an expiry for successful acquire/renew.
+
+The shared control host accepts these messages only on its fixed admitted
+Session/peer binding. The Runtime Session must be Ready, the Route must belong
+to that Session and the requested Port must be owned locally. Existing Route
+authorization and owner-configured lease policy remain mandatory. The request
+cannot create or authorize a Route, select a policy, start hardware or lease a
+Port owned by another Node. Recent duplicate suppression is shared with catalog
+messages and remains only a bounded host safeguard, not cryptographic replay
+protection. No production socket or authentication handshake is implemented by
+this protocol slice.
 
 ## Transport separation
 

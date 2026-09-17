@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use capyio_core::{MessageId, NodeDescriptor, SessionId};
+use capyio_core::{MessageId, NodeDescriptor, PortRef, RouteId, SessionId};
 use prost::Message;
 
 use crate::{PROTOCOL_MAJOR, PROTOCOL_MINOR, ProtocolError, v1};
@@ -22,6 +22,45 @@ pub const MAX_CATALOG_PROTOCOL_VERSIONS: usize = 16;
 /// Maximum UTF-8 byte length of one catalog string field.
 pub const MAX_CATALOG_STRING_BYTES: usize = 2 * 1024;
 const MAX_CATALOG_ENUM_LIST_ENTRIES: usize = 16;
+pub const MIN_PORT_LEASE_TTL_MS: u64 = 1_000;
+pub const MAX_PORT_LEASE_TTL_MS: u64 = 5 * 60 * 1_000;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PortLeaseAction {
+    Acquire,
+    Renew,
+    Release,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PortLeaseOutcome {
+    Acquired,
+    Renewed,
+    Released,
+    Conflict,
+    Denied,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ValidatedPortLeaseRequest {
+    pub message_id: MessageId,
+    pub session_id: SessionId,
+    pub route_id: RouteId,
+    pub port: PortRef,
+    pub action: PortLeaseAction,
+    pub requested_ttl_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ValidatedPortLeaseResponse {
+    pub message_id: MessageId,
+    pub session_id: SessionId,
+    pub request_message_id: MessageId,
+    pub route_id: RouteId,
+    pub port: PortRef,
+    pub outcome: PortLeaseOutcome,
+    pub expires_at_ms: Option<u64>,
+}
 
 /// A structurally and semantically validated catalog control message. Peer
 /// authentication and replay admission remain transport/host responsibilities.
@@ -115,6 +154,207 @@ pub fn decode_catalog_snapshot(bytes: &[u8]) -> Result<ValidatedCatalogSnapshot,
         session_id,
         node,
     })
+}
+
+pub fn encode_port_lease_request(
+    session_id: SessionId,
+    route_id: RouteId,
+    port: PortRef,
+    action: PortLeaseAction,
+    requested_ttl_ms: u64,
+) -> Result<Vec<u8>, ProtocolError> {
+    validate_lease_ttl(action, requested_ttl_ms)?;
+    let envelope = new_envelope(
+        Some(session_id),
+        v1::envelope::Payload::PortLeaseRequest(v1::PortLeaseRequest {
+            route_id: route_id.to_string(),
+            port: Some((&port).into()),
+            action: lease_action_to_wire(action),
+            requested_ttl_ms,
+        }),
+    );
+    encode_envelope_checked(&envelope)
+}
+
+pub fn decode_port_lease_request(bytes: &[u8]) -> Result<ValidatedPortLeaseRequest, ProtocolError> {
+    let envelope = decode_envelope(bytes)?;
+    let (message_id, session_id) = parse_bound_envelope_ids(&envelope)?;
+    let request = match envelope.payload {
+        Some(v1::envelope::Payload::PortLeaseRequest(request)) => request,
+        _ => {
+            return Err(ProtocolError::UnexpectedPayload {
+                expected: "port_lease_request",
+            });
+        }
+    };
+    let route_id = parse_id("port_lease_request.route_id", &request.route_id)?;
+    let port = request
+        .port
+        .ok_or(ProtocolError::MissingField("port_lease_request.port"))?
+        .try_into()?;
+    let action = lease_action_from_wire(request.action)?;
+    validate_lease_ttl(action, request.requested_ttl_ms)?;
+    Ok(ValidatedPortLeaseRequest {
+        message_id,
+        session_id,
+        route_id,
+        port,
+        action,
+        requested_ttl_ms: request.requested_ttl_ms,
+    })
+}
+
+pub fn encode_port_lease_response(
+    session_id: SessionId,
+    request_message_id: MessageId,
+    route_id: RouteId,
+    port: PortRef,
+    outcome: PortLeaseOutcome,
+    expires_at_ms: Option<u64>,
+) -> Result<Vec<u8>, ProtocolError> {
+    validate_lease_response(outcome, expires_at_ms)?;
+    let envelope = new_envelope(
+        Some(session_id),
+        v1::envelope::Payload::PortLeaseResponse(v1::PortLeaseResponse {
+            request_message_id: request_message_id.to_string(),
+            route_id: route_id.to_string(),
+            port: Some((&port).into()),
+            outcome: lease_outcome_to_wire(outcome),
+            expires_at_ms,
+        }),
+    );
+    encode_envelope_checked(&envelope)
+}
+
+pub fn decode_port_lease_response(
+    bytes: &[u8],
+) -> Result<ValidatedPortLeaseResponse, ProtocolError> {
+    let envelope = decode_envelope(bytes)?;
+    let (message_id, session_id) = parse_bound_envelope_ids(&envelope)?;
+    let response = match envelope.payload {
+        Some(v1::envelope::Payload::PortLeaseResponse(response)) => response,
+        _ => {
+            return Err(ProtocolError::UnexpectedPayload {
+                expected: "port_lease_response",
+            });
+        }
+    };
+    let request_message_id = parse_id(
+        "port_lease_response.request_message_id",
+        &response.request_message_id,
+    )?;
+    let route_id = parse_id("port_lease_response.route_id", &response.route_id)?;
+    let port = response
+        .port
+        .ok_or(ProtocolError::MissingField("port_lease_response.port"))?
+        .try_into()?;
+    let outcome = lease_outcome_from_wire(response.outcome)?;
+    validate_lease_response(outcome, response.expires_at_ms)?;
+    Ok(ValidatedPortLeaseResponse {
+        message_id,
+        session_id,
+        request_message_id,
+        route_id,
+        port,
+        outcome,
+        expires_at_ms: response.expires_at_ms,
+    })
+}
+
+fn parse_bound_envelope_ids(
+    envelope: &v1::Envelope,
+) -> Result<(MessageId, SessionId), ProtocolError> {
+    let message_id = parse_id("envelope.message_id", &envelope.message_id)?;
+    if envelope.session_id.is_empty() {
+        return Err(ProtocolError::MissingField("envelope.session_id"));
+    }
+    let session_id = parse_id("envelope.session_id", &envelope.session_id)?;
+    Ok((message_id, session_id))
+}
+
+fn parse_id<T: FromStr>(field: &'static str, value: &str) -> Result<T, ProtocolError> {
+    T::from_str(value).map_err(|_| ProtocolError::InvalidId {
+        field,
+        value: value.to_owned(),
+    })
+}
+
+fn validate_lease_ttl(action: PortLeaseAction, ttl_ms: u64) -> Result<(), ProtocolError> {
+    match action {
+        PortLeaseAction::Release if ttl_ms == 0 => Ok(()),
+        PortLeaseAction::Release => {
+            Err(ProtocolError::InvalidPortLease("release TTL must be zero"))
+        }
+        PortLeaseAction::Acquire | PortLeaseAction::Renew
+            if (MIN_PORT_LEASE_TTL_MS..=MAX_PORT_LEASE_TTL_MS).contains(&ttl_ms) =>
+        {
+            Ok(())
+        }
+        PortLeaseAction::Acquire | PortLeaseAction::Renew => Err(ProtocolError::InvalidPortLease(
+            "acquire/renew TTL is outside the supported range",
+        )),
+    }
+}
+
+fn validate_lease_response(
+    outcome: PortLeaseOutcome,
+    expires_at_ms: Option<u64>,
+) -> Result<(), ProtocolError> {
+    let requires_expiry = matches!(
+        outcome,
+        PortLeaseOutcome::Acquired | PortLeaseOutcome::Renewed
+    );
+    if requires_expiry == expires_at_ms.is_some() {
+        Ok(())
+    } else {
+        Err(ProtocolError::InvalidPortLease(
+            "response expiry does not match outcome",
+        ))
+    }
+}
+
+fn lease_action_to_wire(action: PortLeaseAction) -> i32 {
+    match action {
+        PortLeaseAction::Acquire => v1::PortLeaseAction::Acquire as i32,
+        PortLeaseAction::Renew => v1::PortLeaseAction::Renew as i32,
+        PortLeaseAction::Release => v1::PortLeaseAction::Release as i32,
+    }
+}
+
+fn lease_action_from_wire(value: i32) -> Result<PortLeaseAction, ProtocolError> {
+    match v1::PortLeaseAction::try_from(value) {
+        Ok(v1::PortLeaseAction::Acquire) => Ok(PortLeaseAction::Acquire),
+        Ok(v1::PortLeaseAction::Renew) => Ok(PortLeaseAction::Renew),
+        Ok(v1::PortLeaseAction::Release) => Ok(PortLeaseAction::Release),
+        _ => Err(ProtocolError::InvalidEnum {
+            field: "port_lease_request.action",
+            value,
+        }),
+    }
+}
+
+fn lease_outcome_to_wire(outcome: PortLeaseOutcome) -> i32 {
+    match outcome {
+        PortLeaseOutcome::Acquired => v1::PortLeaseOutcome::Acquired as i32,
+        PortLeaseOutcome::Renewed => v1::PortLeaseOutcome::Renewed as i32,
+        PortLeaseOutcome::Released => v1::PortLeaseOutcome::Released as i32,
+        PortLeaseOutcome::Conflict => v1::PortLeaseOutcome::Conflict as i32,
+        PortLeaseOutcome::Denied => v1::PortLeaseOutcome::Denied as i32,
+    }
+}
+
+fn lease_outcome_from_wire(value: i32) -> Result<PortLeaseOutcome, ProtocolError> {
+    match v1::PortLeaseOutcome::try_from(value) {
+        Ok(v1::PortLeaseOutcome::Acquired) => Ok(PortLeaseOutcome::Acquired),
+        Ok(v1::PortLeaseOutcome::Renewed) => Ok(PortLeaseOutcome::Renewed),
+        Ok(v1::PortLeaseOutcome::Released) => Ok(PortLeaseOutcome::Released),
+        Ok(v1::PortLeaseOutcome::Conflict) => Ok(PortLeaseOutcome::Conflict),
+        Ok(v1::PortLeaseOutcome::Denied) => Ok(PortLeaseOutcome::Denied),
+        _ => Err(ProtocolError::InvalidEnum {
+            field: "port_lease_response.outcome",
+            value,
+        }),
+    }
 }
 
 fn validate_catalog_bounds(node: &v1::NodeDescriptor) -> Result<(), ProtocolError> {
@@ -293,6 +533,8 @@ pub fn new_envelope(session_id: Option<SessionId>, payload: v1::envelope::Payloa
 
 #[cfg(test)]
 mod tests {
+    use capyio_core::{CapabilityId, NodeId, PortId, RouteId};
+
     use super::*;
 
     fn error_payload() -> v1::envelope::Payload {
@@ -334,6 +576,85 @@ mod tests {
         assert!(matches!(
             decode_envelope(&bytes),
             Err(ProtocolError::MessageTooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn lease_request_and_response_round_trip_with_exact_correlation() {
+        let session_id = SessionId::new();
+        let route_id = RouteId::new();
+        let port = PortRef {
+            node_id: NodeId::new(),
+            capability_id: CapabilityId::new(),
+            port_id: PortId::new(),
+        };
+        let request_bytes = encode_port_lease_request(
+            session_id,
+            route_id,
+            port,
+            PortLeaseAction::Acquire,
+            MIN_PORT_LEASE_TTL_MS,
+        )
+        .expect("encode request");
+        let request = decode_port_lease_request(&request_bytes).expect("decode request");
+        assert_eq!(request.session_id, session_id);
+        assert_eq!(request.route_id, route_id);
+        assert_eq!(request.port, port);
+
+        let response_bytes = encode_port_lease_response(
+            session_id,
+            request.message_id,
+            route_id,
+            port,
+            PortLeaseOutcome::Acquired,
+            Some(10_000),
+        )
+        .expect("encode response");
+        let response = decode_port_lease_response(&response_bytes).expect("decode response");
+        assert_eq!(response.request_message_id, request.message_id);
+        assert_eq!(response.outcome, PortLeaseOutcome::Acquired);
+        assert_eq!(response.expires_at_ms, Some(10_000));
+    }
+
+    #[test]
+    fn lease_ttl_and_response_shape_fail_closed() {
+        let session_id = SessionId::new();
+        let route_id = RouteId::new();
+        let port = PortRef {
+            node_id: NodeId::new(),
+            capability_id: CapabilityId::new(),
+            port_id: PortId::new(),
+        };
+        assert!(matches!(
+            encode_port_lease_request(
+                session_id,
+                route_id,
+                port,
+                PortLeaseAction::Acquire,
+                MAX_PORT_LEASE_TTL_MS + 1,
+            ),
+            Err(ProtocolError::InvalidPortLease(_))
+        ));
+        assert!(matches!(
+            encode_port_lease_request(
+                session_id,
+                route_id,
+                port,
+                PortLeaseAction::Release,
+                MIN_PORT_LEASE_TTL_MS,
+            ),
+            Err(ProtocolError::InvalidPortLease(_))
+        ));
+        assert!(matches!(
+            encode_port_lease_response(
+                session_id,
+                MessageId::new(),
+                route_id,
+                port,
+                PortLeaseOutcome::Denied,
+                Some(10_000),
+            ),
+            Err(ProtocolError::InvalidPortLease(_))
         ));
     }
 }

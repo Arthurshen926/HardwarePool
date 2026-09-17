@@ -360,6 +360,46 @@ impl NodeRuntime {
         Ok(outcome)
     }
 
+    #[must_use]
+    pub fn route_port_lease_claim(
+        &self,
+        route_id: RouteId,
+        port: PortRef,
+    ) -> Option<&PortLeaseClaim> {
+        self.port_leases.claim_for(port, route_id)
+    }
+
+    pub fn release_route_port_lease(
+        &mut self,
+        route_id: RouteId,
+        port: PortRef,
+        session_id: SessionId,
+    ) -> Result<bool, RuntimeError> {
+        let route = self
+            .routes
+            .get(&route_id)
+            .ok_or(RuntimeError::UnknownRoute(route_id))?;
+        if route.session_id != session_id {
+            return Err(RuntimeError::LeaseSessionMismatch {
+                route_id,
+                expected: route.session_id,
+                actual: session_id,
+            });
+        }
+        if port.node_id != self.local_node.id || (route.source != port && route.sink != port) {
+            return Err(RuntimeError::LeasePortNotOnRoute { route_id, port });
+        }
+        let released = self.port_leases.release(port, route_id, session_id)?;
+        if released {
+            self.emit(RuntimeEventKind::PortLeaseChanged {
+                port,
+                route_id,
+                active: false,
+            });
+        }
+        Ok(released)
+    }
+
     pub fn expire_port_leases(&mut self, now_ms: u64) -> usize {
         let expired = self
             .port_leases

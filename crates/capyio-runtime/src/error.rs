@@ -49,6 +49,12 @@ pub enum RuntimeError {
     LeaseAuthorizationRequired(RouteId),
     #[error("Route {route_id} lease expiry exceeds its authorization")]
     LeaseExceedsAuthorization { route_id: RouteId },
+    #[error("Route {route_id} lease Session mismatch: expected {expected}, got {actual}")]
+    LeaseSessionMismatch {
+        route_id: RouteId,
+        expected: SessionId,
+        actual: SessionId,
+    },
     #[error("Route {route_id} has no current claim for Port {port:?}")]
     LeaseClaimRequired { route_id: RouteId, port: PortRef },
     #[error(transparent)]

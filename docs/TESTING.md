@@ -51,6 +51,10 @@ Frontend uses `corepack pnpm typecheck` and `corepack pnpm build`.
 - the shared control host composes decoder and Runtime admission, rejects
   mismatched Session/peer and recent duplicate IDs before mutation, does not
   consume an ID after Runtime rejection and bounds retention to 256;
+- Port lease control round-trips exact Session/Route/Port identity and response
+  correlation, rejects invalid TTL/response shapes, and the admitted host can
+  acquire, renew and release only an owner-local Port on its bound Ready
+  Session; non-local requests and replays fail closed;
 - outbound publication keeps selected Source-bearing Capabilities plus all
   Sink/Control-only Capabilities, prunes Adapter ownership, round-trips through
   the bounded Session encoder and rejects unknown, non-Source or Offline

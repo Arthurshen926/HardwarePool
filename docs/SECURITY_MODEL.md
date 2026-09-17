@@ -993,8 +993,12 @@ hardware operation.
 ADR 1434 makes Port lease authority local to the Node that owns the Port. A
 claim is not inferred from catalog/UI state: it binds an already-authorized
 Route and Ready Session, has a finite expiry and cannot outlive finite Route
-authorization. Expiry invalidates the Route epoch. Lease requests still require
-an authenticated control transport and a separately authorized remote command.
+authorization. Expiry invalidates the Route epoch. ADR 1435 adds the bounded
+remote command shape and a transport-agnostic admitted-host handler, but not a
+socket or authenticator. The host binds the request to one exact Ready Session,
+peer, Route and owner-local Port; malformed, cross-Session, non-local and replayed
+requests fail closed. A production caller must still establish the authenticated
+control binding and cryptographic replay protection before invoking it.
 
 ```text
 requesting_node
