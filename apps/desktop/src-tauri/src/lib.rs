@@ -21,6 +21,8 @@ use capyio_data_plane::{
     BoundedFanout, BoundedJsonlRecorder, ImuSampleV1, NumericImuPanel, RecorderOutcome,
     parse_imu_fixture_jsonl,
 };
+use capyio_discovery::DiscoveryCandidateSet;
+use capyio_pairing::PairedPeerDirectory;
 use capyio_runtime::NodeRuntime;
 use capyio_sensor_server_adapter::{
     AssembleOutcome, SensorKind, SensorServerConnectionConfig, SensorServerEndpoint,
@@ -99,15 +101,45 @@ struct DesktopNodeState {
     runtime: NodeRuntime,
     bootstrap_session_id: SessionId,
     demo_routes: DemoRoutes,
+    control_plane: DesktopControlPlaneState,
+}
+
+/// Host-owned control-plane inventory. Socket listeners, OS credential loading
+/// and authenticated connections will update this owner in later slices; the
+/// UI only receives its bounded observation snapshot.
+struct DesktopControlPlaneState {
+    discovery_candidates: DiscoveryCandidateSet,
+    paired_peers: PairedPeerDirectory,
+    discovery_listening: bool,
+    credential_store_ready: bool,
+    authenticated_connection_count: usize,
+    catalog_exchange_active: bool,
+}
+
+impl DesktopControlPlaneState {
+    fn new(local_node_id: capyio_core::NodeId) -> Result<Self, String> {
+        Ok(Self {
+            discovery_candidates: DiscoveryCandidateSet::new(local_node_id)
+                .map_err(|error| error.to_string())?,
+            paired_peers: PairedPeerDirectory::new(local_node_id)
+                .map_err(|error| error.to_string())?,
+            discovery_listening: false,
+            credential_store_ready: false,
+            authenticated_connection_count: 0,
+            catalog_exchange_active: false,
+        })
+    }
 }
 
 impl DesktopNodeState {
     fn demo() -> Result<Self, String> {
         let lab = DemoLab::new().map_err(|error| error.to_string())?;
+        let control_plane = DesktopControlPlaneState::new(lab.runtime.snapshot().local_node.id)?;
         Ok(Self {
             runtime: lab.runtime,
             bootstrap_session_id: lab.session_id,
             demo_routes: lab.routes,
+            control_plane,
         })
     }
 
@@ -1336,13 +1368,29 @@ fn to_ui_snapshot(node: &DesktopNodeState, selected: &BTreeSet<CapabilityId>) ->
         control_plane: UiControlPlaneStatus {
             schema_version: 1,
             simulated: false,
-            discovery_state: "not_started",
-            pairing_state: "not_configured",
-            transport_state: "not_connected",
-            catalog_exchange_state: "not_connected",
-            discovered_candidate_count: 0,
-            paired_peer_count: 0,
-            authenticated_connection_count: 0,
+            discovery_state: if node.control_plane.discovery_listening {
+                "listening"
+            } else {
+                "not_started"
+            },
+            pairing_state: if node.control_plane.credential_store_ready {
+                "ready"
+            } else {
+                "not_configured"
+            },
+            transport_state: if node.control_plane.authenticated_connection_count > 0 {
+                "connected"
+            } else {
+                "not_connected"
+            },
+            catalog_exchange_state: if node.control_plane.catalog_exchange_active {
+                "active"
+            } else {
+                "not_connected"
+            },
+            discovered_candidate_count: node.control_plane.discovery_candidates.candidates().len(),
+            paired_peer_count: node.control_plane.paired_peers.peers().len(),
+            authenticated_connection_count: node.control_plane.authenticated_connection_count,
         },
         nodes,
         capabilities,
@@ -1746,6 +1794,51 @@ mod tests {
             );
             assert_ne!(route.authorization, "unknown");
         }
+    }
+
+    #[test]
+    fn desktop_control_plane_snapshot_comes_from_host_owned_state() {
+        use capyio_discovery::DiscoveryAnnouncement;
+        use capyio_pairing::{CertificateFingerprint, CredentialHandle, PairedPeerRecord};
+
+        let mut node = DesktopNodeState::demo().expect("demo Runtime bootstrap");
+        let peer_id = capyio_core::NodeId::new();
+        node.control_plane
+            .discovery_candidates
+            .observe(
+                Ipv4Addr::new(192, 168, 1, 20).into(),
+                DiscoveryAnnouncement::new(peer_id, 42_420, 7).expect("announcement"),
+                100,
+            )
+            .expect("candidate");
+        node.control_plane
+            .paired_peers
+            .add(
+                PairedPeerRecord::new(
+                    peer_id,
+                    "Test peer",
+                    "peer.capyio.test",
+                    CredentialHandle::new("os-keystore:test-peer").expect("handle"),
+                    CertificateFingerprint::from_certificate_der(b"test certificate")
+                        .expect("fingerprint"),
+                    90,
+                )
+                .expect("peer record"),
+            )
+            .expect("paired peer");
+        node.control_plane.discovery_listening = true;
+        node.control_plane.credential_store_ready = true;
+        node.control_plane.authenticated_connection_count = 1;
+        node.control_plane.catalog_exchange_active = true;
+
+        let dto = to_ui_snapshot(&node, &BTreeSet::new());
+        assert_eq!(dto.control_plane.discovery_state, "listening");
+        assert_eq!(dto.control_plane.pairing_state, "ready");
+        assert_eq!(dto.control_plane.transport_state, "connected");
+        assert_eq!(dto.control_plane.catalog_exchange_state, "active");
+        assert_eq!(dto.control_plane.discovered_candidate_count, 1);
+        assert_eq!(dto.control_plane.paired_peer_count, 1);
+        assert_eq!(dto.control_plane.authenticated_connection_count, 1);
     }
 
     #[test]

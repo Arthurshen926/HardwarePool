@@ -23,5 +23,10 @@ The Tauri host validates that intent with the shared control-host publication
 projection before committing it, so the eventual outbound Catalog uses the same
 eligibility policy. No control transport is opened by the checkbox.
 
+The Windows host compiles and owns the bounded discovery-candidate and paired-
+peer directories alongside its `NodeRuntime`. They currently begin empty with
+the listener and credential store stopped, so the UI reports real zero state
+rather than a hard-coded claim that discovery is active.
+
 See `docs/adr/1400-share-vue-tauri-ui-across-platform-hosts.md` and
 `docs/plans/active/ANDROID-A01-unified-node-and-ui.md`.

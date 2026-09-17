@@ -22,10 +22,12 @@ capyio-audio-share-adapter = { path = "../../../adapters/audio-share" }
 capyio-control-host = { path = "../../../crates/capyio-control-host" }
 capyio-core = { path = "../../../crates/capyio-core" }
 capyio-data-plane = { path = "../../../crates/capyio-data-plane" }
+capyio-discovery = { path = "../../../crates/capyio-discovery" }
 capyio-dsu-adapter = { path = "../../../adapters/dsu" }
 capyio-input = { path = "../../../crates/capyio-input" }
 capyio-micyou-adapter = { path = "../../../adapters/micyou" }
 capyio-micyou-host-config = { path = "../../../platform/windows/micyou-host-config" }
+capyio-pairing = { path = "../../../crates/capyio-pairing" }
 capyio-runtime = { path = "../../../crates/capyio-runtime" }
 capyio-sensor-server-adapter = { path = "../../../adapters/sensor-server" }
 capyio-testkit = { path = "../../../crates/capyio-testkit" }

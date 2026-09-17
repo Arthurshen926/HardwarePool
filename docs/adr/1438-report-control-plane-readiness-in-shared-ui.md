@@ -32,4 +32,9 @@ infer availability or authorization from a Node being online.
 - Completing a foundation crate cannot be presented as a live application
   connection.
 - Later host integration may replace the static zero states with bounded owner
-  snapshots without changing the initial control-plane DTO schema.
+snapshots without changing the initial control-plane DTO schema.
+
+The first Windows integration stores the bounded discovery and paired-peer
+directories inside the process-owned Node state and projects their actual
+counts. This intentionally stops before socket ownership or credential-store
+access.

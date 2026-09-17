@@ -210,6 +210,12 @@ worker lifecycle remain distinct host-owned operations. The current Tauri
 catalog is fixture-backed and must remain labeled simulated until an Adapter
 has actually enumerated the host.
 
+The Windows `DesktopNodeState` now owns a `DiscoveryCandidateSet` and
+`PairedPeerDirectory` bound to the same local Node ID as its Runtime. Resetting
+the demo replaces that complete ownership unit. `UiSnapshot` counts and states
+are derived from this process-owned inventory; no discovery socket, OS
+credential load or authenticated connection is started by constructing it.
+
 Before a local catalog is encoded for an admitted Session, the shared control
 host applies that publication intent as a complete-Capability projection.
 Capabilities containing any Source Port are retained only when selected;
