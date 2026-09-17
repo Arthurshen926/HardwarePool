@@ -1,5 +1,11 @@
 # CapyIO Testing Strategy
 
+ADR 1444 control TLS regression tests cover terminal truncated/malformed input,
+partial-write timeout, untouched-channel local rejection and a real loopback
+mTLS failure followed by successful exchange on a fresh authenticated channel.
+Run `cargo test -p capyio-control-tls`. This is transport evidence, not Android/
+Windows application pairing, automatic reconnect or Route epoch acceptance.
+
 ADR 1443 adds read-only Windows interface inventory and shared UI selection
 tests. Run `cargo test -p capyio-desktop network_interfaces` and
 `node --test scripts/discovery_interfaces_ui.test.mjs`. These cover bounded

@@ -192,6 +192,12 @@ and terminal desynchronization policy above.
 
 ## Error behavior
 
+An authenticated control channel becomes terminal after any received-frame or
+transport I/O failure. Its socket is shut down and later operations return
+`ChannelFailed`; partial traffic cannot be resumed or resent on that stream.
+Local outbound validation errors occur before I/O and leave a healthy channel
+usable. Reconnect and command reconciliation remain host-owned (ADR 1444).
+
 Zero/unknown enums, invalid UUIDs, missing semantic fields, unsupported Profile
 majors and incompatible Route endpoints return typed errors. Unknown optional
 Protobuf fields remain forward-compatible. Human messages are not parsed.

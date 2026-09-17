@@ -5,7 +5,7 @@
 
 use std::{
     io::{Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::Arc,
     time::Duration,
 };
@@ -100,12 +100,12 @@ pub struct AuthenticatedControlServer {
 }
 
 pub struct AuthenticatedControlServerChannel {
-    stream: StreamOwned<ServerConnection, TcpStream>,
+    stream: FramedControl<StreamOwned<ServerConnection, TcpStream>>,
     binding: ControlTlsBinding,
 }
 
 pub struct AuthenticatedControlClientChannel {
-    stream: StreamOwned<ClientConnection, TcpStream>,
+    stream: FramedControl<StreamOwned<ClientConnection, TcpStream>>,
     binding: ControlTlsBinding,
 }
 
@@ -153,7 +153,7 @@ impl AuthenticatedControlServer {
         stream.write_all(&encode_bind(self.expected, BIND_ACK))?;
         stream.flush()?;
         Ok(AuthenticatedControlServerChannel {
-            stream,
+            stream: FramedControl::new(stream),
             binding: self.expected,
         })
     }
@@ -185,7 +185,7 @@ impl AuthenticatedControlClientChannel {
         require_tls13_alpn(stream.conn.protocol_version(), stream.conn.alpn_protocol())?;
         verify_bind(&acknowledgement, expected, BIND_ACK)?;
         Ok(Self {
-            stream,
+            stream: FramedControl::new(stream),
             binding: expected,
         })
     }
@@ -196,11 +196,19 @@ impl AuthenticatedControlClientChannel {
     }
 
     pub fn send_envelope(&mut self, bytes: &[u8]) -> Result<(), ControlTlsError> {
-        send_envelope(&mut self.stream, bytes)
+        let result = self.stream.send(bytes);
+        if self.stream.failed {
+            let _ = self.stream.io.sock.shutdown(Shutdown::Both);
+        }
+        result
     }
 
     pub fn receive_envelope(&mut self) -> Result<Vec<u8>, ControlTlsError> {
-        receive_envelope(&mut self.stream)
+        let result = self.stream.receive();
+        if self.stream.failed {
+            let _ = self.stream.io.sock.shutdown(Shutdown::Both);
+        }
+        result
     }
 }
 
@@ -211,11 +219,52 @@ impl AuthenticatedControlServerChannel {
     }
 
     pub fn send_envelope(&mut self, bytes: &[u8]) -> Result<(), ControlTlsError> {
-        send_envelope(&mut self.stream, bytes)
+        let result = self.stream.send(bytes);
+        if self.stream.failed {
+            let _ = self.stream.io.sock.shutdown(Shutdown::Both);
+        }
+        result
     }
 
     pub fn receive_envelope(&mut self) -> Result<Vec<u8>, ControlTlsError> {
-        receive_envelope(&mut self.stream)
+        let result = self.stream.receive();
+        if self.stream.failed {
+            let _ = self.stream.io.sock.shutdown(Shutdown::Both);
+        }
+        result
+    }
+}
+
+/// Any failure after touching the wire is terminal: partial I/O cannot be
+/// retried without losing frame boundaries or duplicating a control command.
+struct FramedControl<S> {
+    io: S,
+    failed: bool,
+}
+
+impl<S: Read + Write> FramedControl<S> {
+    fn new(io: S) -> Self {
+        Self { io, failed: false }
+    }
+
+    fn send(&mut self, bytes: &[u8]) -> Result<(), ControlTlsError> {
+        if self.failed {
+            return Err(ControlTlsError::ChannelFailed);
+        }
+        // A local validation error writes nothing and does not poison a peer.
+        validate_envelope_bytes(bytes)?;
+        let result = send_envelope(&mut self.io, bytes);
+        self.failed = result.is_err();
+        result
+    }
+
+    fn receive(&mut self) -> Result<Vec<u8>, ControlTlsError> {
+        if self.failed {
+            return Err(ControlTlsError::ChannelFailed);
+        }
+        let result = receive_envelope(&mut self.io);
+        self.failed = result.is_err();
+        result
     }
 }
 
@@ -365,6 +414,8 @@ fn build_client_config(
 
 #[derive(Debug, Error)]
 pub enum ControlTlsError {
+    #[error("control TLS channel failed; a fresh authenticated connection is required")]
+    ChannelFailed,
     #[error("control TLS endpoint is invalid")]
     InvalidEndpoint,
     #[error("control TLS timeout must be inside 100ms..=30s")]
@@ -492,6 +543,151 @@ mod tests {
         client.send_envelope(&request).expect("send request");
         assert_eq!(client.receive_envelope().expect("response"), response);
         server_thread.join().expect("server thread");
+    }
+
+    #[test]
+    fn truncated_and_malformed_frames_permanently_fail_the_channel() {
+        for bytes in [
+            vec![0, 0],
+            vec![0, 0, 0, 5, 1, 2],
+            vec![0, 0, 0, 0],
+            vec![0, 0, 0, 1, 0xff],
+        ] {
+            let mut channel = FramedControl::new(Cursor::new(bytes));
+            assert!(channel.receive().is_err());
+            let position = channel.io.position();
+            assert!(matches!(
+                channel.receive(),
+                Err(ControlTlsError::ChannelFailed)
+            ));
+            assert!(matches!(
+                channel.send(&envelope(SessionId::new(), "retry")),
+                Err(ControlTlsError::ChannelFailed)
+            ));
+            assert_eq!(
+                channel.io.position(),
+                position,
+                "failed channel must not touch I/O"
+            );
+        }
+    }
+
+    #[test]
+    fn rejected_local_envelope_does_not_poison_an_untouched_channel() {
+        let mut channel = FramedControl::new(Cursor::new(Vec::new()));
+        assert!(matches!(
+            channel.send(b"bad protobuf"),
+            Err(ControlTlsError::InvalidEnvelope(_))
+        ));
+        assert!(!channel.failed);
+        assert_eq!(channel.io.position(), 0);
+        let bytes = envelope(SessionId::new(), "valid");
+        channel.send(&bytes).expect("corrected local input");
+        channel.io.set_position(0);
+        assert_eq!(channel.receive().unwrap(), bytes);
+    }
+
+    #[test]
+    fn partial_write_timeout_is_terminal_and_never_resends() {
+        struct PartialWriter {
+            calls: usize,
+            written: usize,
+        }
+        impl Read for PartialWriter {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                panic!("must not read failed channel")
+            }
+        }
+        impl Write for PartialWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.calls += 1;
+                if self.calls == 1 {
+                    self.written += bytes.len();
+                    Ok(bytes.len())
+                } else {
+                    Err(std::io::ErrorKind::TimedOut.into())
+                }
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                panic!("write failed before flush")
+            }
+        }
+        let mut channel = FramedControl::new(PartialWriter {
+            calls: 0,
+            written: 0,
+        });
+        let bytes = envelope(SessionId::new(), "request");
+        assert!(matches!(channel.send(&bytes), Err(ControlTlsError::Io(_))));
+        assert_eq!(channel.io.written, 4, "only length prefix was written");
+        let calls = channel.io.calls;
+        assert!(matches!(
+            channel.send(&bytes),
+            Err(ControlTlsError::ChannelFailed)
+        ));
+        assert!(matches!(
+            channel.receive(),
+            Err(ControlTlsError::ChannelFailed)
+        ));
+        assert_eq!(channel.io.calls, calls);
+    }
+
+    #[test]
+    fn tls_framing_failure_requires_a_new_authenticated_connection() {
+        let (server_identity, client_identity) = test_identities();
+        let binding = binding();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = AuthenticatedControlServer::from_listener(
+            listener,
+            server_identity,
+            binding,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let server_thread = thread::spawn(move || {
+            let mut first = server.accept().unwrap();
+            // An authenticated but malformed peer must not desynchronize the reader.
+            first.stream.io.write_all(&0_u32.to_be_bytes()).unwrap();
+            first.stream.io.flush().unwrap();
+            drop(first);
+            let mut second = server.accept().unwrap();
+            let request = second.receive_envelope().unwrap();
+            second.send_envelope(&request).unwrap();
+        });
+        let endpoint = ControlTlsEndpoint {
+            address,
+            io_timeout: Duration::from_secs(5),
+        };
+        let mut first = AuthenticatedControlClientChannel::connect(
+            endpoint,
+            "localhost",
+            client_identity.clone(),
+            binding,
+        )
+        .unwrap();
+        assert!(matches!(
+            first.receive_envelope(),
+            Err(ControlTlsError::RecordTooLarge)
+        ));
+        assert!(matches!(
+            first.receive_envelope(),
+            Err(ControlTlsError::ChannelFailed)
+        ));
+        let request = envelope(binding.session_id, "fresh-connection");
+        assert!(matches!(
+            first.send_envelope(&request),
+            Err(ControlTlsError::ChannelFailed)
+        ));
+        let mut second = AuthenticatedControlClientChannel::connect(
+            endpoint,
+            "localhost",
+            client_identity,
+            binding,
+        )
+        .unwrap();
+        second.send_envelope(&request).unwrap();
+        assert_eq!(second.receive_envelope().unwrap(), request);
+        server_thread.join().unwrap();
     }
 
     #[test]
