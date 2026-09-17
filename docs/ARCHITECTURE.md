@@ -133,6 +133,10 @@ requires a Ready Runtime Session, an existing Route on that Session, a local
 Port endpoint, prior Route authorization and an owner-selected policy. Platform
 hosts still own authentication, cryptographic replay protection, deadlines,
 framing I/O and reconnect.
+One unified dispatch method accepts only complete CatalogSnapshot and
+PortLeaseRequest payloads and returns either catalog admission or an encoded
+lease response. Other Envelope payloads fail closed until their authorization
+semantics are implemented.
 Catalog bytes crossing this seam are independently bounded by both the 1 MiB
 Envelope ceiling and fixed descriptor, metadata and per-string limits before
 Core conversion. These parser bounds constrain host work but do not establish

@@ -55,6 +55,8 @@ Frontend uses `corepack pnpm typecheck` and `corepack pnpm build`.
   correlation, rejects invalid TTL/response shapes, and the admitted host can
   acquire, renew and release only an owner-local Port on its bound Ready
   Session; non-local requests and replays fail closed;
+- the unified admitted-host dispatcher routes only CatalogSnapshot and
+  PortLeaseRequest and rejects currently unsupported Envelope payloads;
 - outbound publication keeps selected Source-bearing Capabilities plus all
   Sink/Control-only Capabilities, prunes Adapter ownership, round-trips through
   the bounded Session encoder and rejects unknown, non-Source or Offline

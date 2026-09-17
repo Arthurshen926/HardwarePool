@@ -10,8 +10,8 @@ use capyio_core::{
     SessionId, SessionState,
 };
 use capyio_protocol::{
-    PortLeaseAction, PortLeaseOutcome, ProtocolError, decode_catalog_snapshot,
-    decode_port_lease_request, encode_catalog_snapshot, encode_port_lease_response,
+    PortLeaseAction, PortLeaseOutcome, ProtocolError, decode_catalog_snapshot, decode_envelope,
+    decode_port_lease_request, encode_catalog_snapshot, encode_port_lease_response, v1,
 };
 use capyio_runtime::{LeaseClaimOutcome, NodeRuntime, PortLeaseError, RuntimeError};
 use thiserror::Error;
@@ -101,12 +101,50 @@ pub struct PeerCatalogControlHost {
     recent_message_ids: VecDeque<MessageId>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ControlMessageOutcome {
+    CatalogAdmitted {
+        message_id: MessageId,
+    },
+    Response {
+        request_message_id: MessageId,
+        bytes: Vec<u8>,
+    },
+}
+
 impl PeerCatalogControlHost {
     #[must_use]
     pub const fn new(binding: AdmittedPeerBinding) -> Self {
         Self {
             binding,
             recent_message_ids: VecDeque::new(),
+        }
+    }
+
+    /// Dispatches one complete control envelope after transport framing and
+    /// authentication. Continuous data and unsupported control payloads are
+    /// never accepted through this boundary.
+    pub fn handle_control_message(
+        &mut self,
+        runtime: &mut NodeRuntime,
+        bytes: &[u8],
+        now_ms: u64,
+    ) -> Result<ControlMessageOutcome, ControlHostError> {
+        let envelope = decode_envelope(bytes)?;
+        match envelope.payload {
+            Some(v1::envelope::Payload::CatalogSnapshot(_)) => {
+                let message_id = self.admit_catalog(runtime, bytes)?;
+                Ok(ControlMessageOutcome::CatalogAdmitted { message_id })
+            }
+            Some(v1::envelope::Payload::PortLeaseRequest(_)) => {
+                let request = decode_port_lease_request(bytes)?;
+                let response = self.handle_port_lease_request(runtime, bytes, now_ms)?;
+                Ok(ControlMessageOutcome::Response {
+                    request_message_id: request.message_id,
+                    bytes: response,
+                })
+            }
+            _ => Err(ControlHostError::UnsupportedInboundPayload),
         }
     }
 
@@ -309,6 +347,8 @@ pub enum ControlHostError {
         expected: SessionId,
         actual: SessionId,
     },
+    #[error("control payload is not accepted by the admitted peer host")]
+    UnsupportedInboundPayload,
 }
 
 #[derive(Debug, Error)]
@@ -687,5 +727,58 @@ mod tests {
             Err(ControlHostError::DuplicateMessage(_))
         ));
         assert!(lab.runtime.snapshot().port_leases.is_empty());
+    }
+
+    #[test]
+    fn unified_dispatch_accepts_only_catalog_and_lease_requests() {
+        let mut lab = DemoLab::new().expect("demo lab");
+        let mut host = host_for(&lab);
+        let catalog = catalog_bytes(lab.session_id, &android_node());
+        assert!(matches!(
+            host.handle_control_message(&mut lab.runtime, &catalog, 0),
+            Ok(ControlMessageOutcome::CatalogAdmitted { .. })
+        ));
+
+        let route_id = lab.routes.phone_microphone_to_windows;
+        let local_port = lab.runtime.route(route_id).expect("Route").sink;
+        lab.runtime
+            .set_local_port_lease_policy(local_port, PortLeasePolicy::Exclusive)
+            .expect("policy");
+        lab.runtime
+            .authorize_route(route_id, None)
+            .expect("authorize Route");
+        let lease = encode_port_lease_request(
+            lab.session_id,
+            route_id,
+            local_port,
+            PortLeaseAction::Acquire,
+            MIN_PORT_LEASE_TTL_MS,
+        )
+        .expect("lease request");
+        let outcome = host
+            .handle_control_message(&mut lab.runtime, &lease, 10)
+            .expect("lease dispatch");
+        let ControlMessageOutcome::Response {
+            request_message_id,
+            bytes,
+        } = outcome
+        else {
+            panic!("expected response");
+        };
+        let response = decode_port_lease_response(&bytes).expect("lease response");
+        assert_eq!(response.request_message_id, request_message_id);
+        assert_eq!(response.outcome, PortLeaseOutcome::Acquired);
+
+        let unsupported = new_envelope(
+            Some(lab.session_id),
+            v1::envelope::Payload::RouteCommand(v1::RouteCommand {
+                route_id: route_id.to_string(),
+                action: v1::RouteCommandAction::Start as i32,
+            }),
+        );
+        assert!(matches!(
+            host.handle_control_message(&mut lab.runtime, &encode_envelope(&unsupported), 20),
+            Err(ControlHostError::UnsupportedInboundPayload)
+        ));
     }
 }
