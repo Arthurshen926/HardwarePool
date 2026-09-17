@@ -36,9 +36,11 @@ Source integration is local; existing display worktree changes are preserved.
 ADR 1432 adds the dependency-free, fixed-size candidate announcement needed by
 slice 5. It is deliberately transport-free and unauthenticated: no platform
 socket, multicast policy, UI candidate list, pairing, control transport or
-catalog exchange is claimed. Four unit tests and warnings-denied Clippy pass.
-The next slice is a bounded foreground platform host that expires candidates
-and never promotes them to peers before authenticated admission.
+catalog exchange is claimed. The pure cache caps 64 entries for 15 seconds,
+derives addresses from packet metadata, rejects self/invalid sources and handles
+stale or restarted advertisers. Seven unit tests and warnings-denied Clippy
+pass. The next slice is a foreground platform socket host that uses this
+contract and never promotes candidates to peers before authenticated admission.
 
 ## Software checkpoint — 2026-09-17
 

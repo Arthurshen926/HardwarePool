@@ -95,8 +95,10 @@ operation IDs; they never mutate Core state from arbitrary threads.
 no socket. A decoded Node ID, source-derived address, proposed control port and
 per-process nonce are untrusted hints only. They never register a peer, open a
 Session, admit a catalog or authorize a Route. Platform hosts own future network
-interface, rate, expiry and transport policy; authenticated control admission
-remains the mandatory boundary before Runtime catalog mutation. See ADR 1432.
+interface, rate and transport policy. The shared pure cache already enforces a
+64-candidate/15-second bound, source-address policy, self-filtering and stale
+observation handling. Authenticated control admission remains the mandatory
+boundary before Runtime catalog mutation. See ADR 1432.
 
 On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
 dedicated virtual-speaker Broker, privileged cross-session render mapping and

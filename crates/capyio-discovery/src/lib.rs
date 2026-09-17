@@ -4,6 +4,11 @@
 //! grants no trust: a decoded record is only a hint for a later authenticated
 //! connection attempt.
 
+use std::{
+    collections::BTreeMap,
+    net::{IpAddr, SocketAddr},
+};
+
 use capyio_core::NodeId;
 use thiserror::Error;
 use uuid::Uuid;
@@ -11,6 +16,8 @@ use uuid::Uuid;
 pub const DISCOVERY_RECORD_BYTES: usize = 32;
 pub const DISCOVERY_VERSION: u8 = 1;
 const MAGIC: [u8; 4] = *b"CPYD";
+pub const MAX_DISCOVERY_CANDIDATES: usize = 64;
+pub const DISCOVERY_CANDIDATE_TTL_MS: u64 = 15_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DiscoveryAnnouncement {
@@ -99,6 +106,105 @@ pub enum DiscoveryError {
     InvalidControlPort,
     #[error("discovery instance nonce must be non-zero")]
     InvalidInstanceNonce,
+    #[error("local discovery announcements are ignored")]
+    SelfAnnouncement,
+    #[error("discovery packet source must be a non-loopback unicast address")]
+    InvalidSourceAddress,
+    #[error("discovery candidate capacity is reached")]
+    CandidateCapacityReached,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DiscoveryCandidate {
+    pub node_id: NodeId,
+    pub endpoint: SocketAddr,
+    pub instance_nonce: u64,
+    pub last_seen_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ObserveOutcome {
+    Added,
+    Refreshed,
+    Restarted,
+    IgnoredStale,
+}
+
+/// Bounded candidate memory for a platform-owned discovery listener. Time is
+/// caller supplied to keep this contract deterministic and runtime agnostic.
+#[derive(Clone, Debug)]
+pub struct DiscoveryCandidateSet {
+    local_node_id: NodeId,
+    candidates: BTreeMap<NodeId, DiscoveryCandidate>,
+}
+
+impl DiscoveryCandidateSet {
+    pub fn new(local_node_id: NodeId) -> Result<Self, DiscoveryError> {
+        if local_node_id.as_uuid().is_nil() {
+            return Err(DiscoveryError::NilNodeId);
+        }
+        Ok(Self {
+            local_node_id,
+            candidates: BTreeMap::new(),
+        })
+    }
+
+    pub fn observe(
+        &mut self,
+        source_ip: IpAddr,
+        announcement: DiscoveryAnnouncement,
+        observed_at_ms: u64,
+    ) -> Result<ObserveOutcome, DiscoveryError> {
+        if announcement.node_id == self.local_node_id {
+            return Err(DiscoveryError::SelfAnnouncement);
+        }
+        if source_ip.is_unspecified() || source_ip.is_loopback() || source_ip.is_multicast() {
+            return Err(DiscoveryError::InvalidSourceAddress);
+        }
+        let endpoint = SocketAddr::new(source_ip, announcement.control_port);
+        if let Some(existing) = self.candidates.get_mut(&announcement.node_id) {
+            if observed_at_ms < existing.last_seen_ms {
+                return Ok(ObserveOutcome::IgnoredStale);
+            }
+            let outcome = if existing.instance_nonce == announcement.instance_nonce {
+                ObserveOutcome::Refreshed
+            } else {
+                ObserveOutcome::Restarted
+            };
+            *existing = DiscoveryCandidate {
+                node_id: announcement.node_id,
+                endpoint,
+                instance_nonce: announcement.instance_nonce,
+                last_seen_ms: observed_at_ms,
+            };
+            return Ok(outcome);
+        }
+        if self.candidates.len() >= MAX_DISCOVERY_CANDIDATES {
+            return Err(DiscoveryError::CandidateCapacityReached);
+        }
+        self.candidates.insert(
+            announcement.node_id,
+            DiscoveryCandidate {
+                node_id: announcement.node_id,
+                endpoint,
+                instance_nonce: announcement.instance_nonce,
+                last_seen_ms: observed_at_ms,
+            },
+        );
+        Ok(ObserveOutcome::Added)
+    }
+
+    pub fn expire(&mut self, now_ms: u64) -> usize {
+        let before = self.candidates.len();
+        self.candidates.retain(|_, candidate| {
+            now_ms.saturating_sub(candidate.last_seen_ms) <= DISCOVERY_CANDIDATE_TTL_MS
+        });
+        before - self.candidates.len()
+    }
+
+    pub fn candidates(&self) -> impl ExactSizeIterator<Item = &DiscoveryCandidate> {
+        self.candidates.values()
+    }
 }
 
 #[cfg(test)]
@@ -191,5 +297,99 @@ mod tests {
             DiscoveryAnnouncement::decode(&invalid),
             Err(DiscoveryError::InvalidInstanceNonce)
         );
+    }
+
+    #[test]
+    fn candidate_set_uses_packet_source_and_tracks_refresh_or_restart() {
+        let local = NodeId::new();
+        let remote = NodeId::new();
+        let mut set = DiscoveryCandidateSet::new(local).expect("candidate set");
+        let first = DiscoveryAnnouncement::new(remote, 42420, 1).expect("announcement");
+        assert_eq!(
+            set.observe("192.168.1.4".parse().expect("IP"), first, 100),
+            Ok(ObserveOutcome::Added)
+        );
+        assert_eq!(set.candidates().len(), 1);
+        assert_eq!(
+            set.candidates()
+                .next()
+                .expect("candidate")
+                .endpoint
+                .to_string(),
+            "192.168.1.4:42420"
+        );
+        assert_eq!(
+            set.observe("100.64.0.9".parse().expect("IP"), first, 101),
+            Ok(ObserveOutcome::Refreshed)
+        );
+        let restarted = DiscoveryAnnouncement::new(remote, 42421, 2).expect("announcement");
+        assert_eq!(
+            set.observe("100.64.0.9".parse().expect("IP"), restarted, 102),
+            Ok(ObserveOutcome::Restarted)
+        );
+        assert_eq!(
+            set.candidates().next().expect("candidate").endpoint.port(),
+            42421
+        );
+    }
+
+    #[test]
+    fn candidate_set_rejects_self_invalid_sources_and_stale_updates() {
+        let local = NodeId::new();
+        let remote = NodeId::new();
+        let mut set = DiscoveryCandidateSet::new(local).expect("candidate set");
+        let self_record = DiscoveryAnnouncement::new(local, 1, 1).expect("announcement");
+        assert_eq!(
+            set.observe("192.168.1.2".parse().expect("IP"), self_record, 1),
+            Err(DiscoveryError::SelfAnnouncement)
+        );
+        let remote_record = DiscoveryAnnouncement::new(remote, 1, 1).expect("announcement");
+        for source in ["0.0.0.0", "127.0.0.1", "224.0.0.1", "::", "::1", "ff02::1"] {
+            assert_eq!(
+                set.observe(source.parse().expect("IP"), remote_record, 1),
+                Err(DiscoveryError::InvalidSourceAddress)
+            );
+        }
+        assert_eq!(
+            set.observe("10.0.0.2".parse().expect("IP"), remote_record, 10),
+            Ok(ObserveOutcome::Added)
+        );
+        let stale = DiscoveryAnnouncement::new(remote, 2, 2).expect("announcement");
+        assert_eq!(
+            set.observe("10.0.0.3".parse().expect("IP"), stale, 9),
+            Ok(ObserveOutcome::IgnoredStale)
+        );
+        assert_eq!(
+            set.candidates()
+                .next()
+                .expect("candidate")
+                .endpoint
+                .to_string(),
+            "10.0.0.2:1"
+        );
+    }
+
+    #[test]
+    fn candidate_set_is_bounded_and_explicitly_expires() {
+        let mut set = DiscoveryCandidateSet::new(NodeId::new()).expect("candidate set");
+        for index in 0..MAX_DISCOVERY_CANDIDATES {
+            let record = DiscoveryAnnouncement::new(NodeId::new(), 1, index as u64 + 1)
+                .expect("announcement");
+            assert_eq!(
+                set.observe("10.0.0.2".parse().expect("IP"), record, 100),
+                Ok(ObserveOutcome::Added)
+            );
+        }
+        let overflow = DiscoveryAnnouncement::new(NodeId::new(), 1, 99).expect("announcement");
+        assert_eq!(
+            set.observe("10.0.0.2".parse().expect("IP"), overflow, 100),
+            Err(DiscoveryError::CandidateCapacityReached)
+        );
+        assert_eq!(set.expire(100 + DISCOVERY_CANDIDATE_TTL_MS), 0);
+        assert_eq!(
+            set.expire(101 + DISCOVERY_CANDIDATE_TTL_MS),
+            MAX_DISCOVERY_CANDIDATES
+        );
+        assert_eq!(set.candidates().len(), 0);
     }
 }

@@ -24,6 +24,12 @@ distinguishes process restarts; it is not authentication or replay protection.
 This slice opens no socket, chooses no multicast group/UDP port, changes no
 Android permission and performs no background work.
 
+The same pure contract retains at most 64 candidates for 15 seconds using a
+caller-supplied monotonic timestamp. It derives the endpoint IP from packet
+metadata, rejects unspecified/loopback/multicast sources and the local Node ID,
+ignores older observations, and distinguishes refresh from a changed process
+nonce. Capacity fails closed rather than silently evicting another candidate.
+
 ## Consequences
 
 Windows and Android can later share one candidate format without placing
@@ -32,6 +38,7 @@ bounded rate/retention/expiry, self-filtering and interface policy. Production
 use additionally requires authenticated encrypted control transport, pairing,
 replay/downgrade defense and explicit catalog/Route authorization.
 
-Four unit tests cover exact round trip, framing/version/flags and invalid
-identity/port/nonce rejection. Warnings-denied Clippy passes without adding an
-external dependency.
+Seven unit tests cover exact round trip, framing/version/flags, invalid
+identity/port/nonce rejection, source policy, restart/stale observations and
+capacity/expiry. Warnings-denied Clippy passes without adding an external
+dependency.
