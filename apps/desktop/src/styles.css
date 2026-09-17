@@ -1097,6 +1097,12 @@ button:disabled {
 .catalog-toolbar > div { display: grid; gap: 0.2rem; }
 .catalog-toolbar span, .catalog-toolbar small { color: var(--muted); }
 
+.connection-profile-form { display: grid; gap: 0.7rem; max-width: 42rem; margin: 1rem 0; }
+.connection-profile-form label { display: grid; gap: 0.35rem; }
+.connection-profile-form input { min-width: 0; padding: 0.65rem; font: inherit; }
+.connection-profile-form > div { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+.connection-profile-form p { min-height: 1.4em; margin: 0; }
+
 .route-usage-list { display: grid; gap: 0.5rem; padding: 0; list-style: none; }
 .route-usage-list li { display: flex; justify-content: space-between; gap: 1rem; padding: 0.65rem 0; border-bottom: 1px solid var(--line); }
 .route-usage-list span { color: var(--muted); }

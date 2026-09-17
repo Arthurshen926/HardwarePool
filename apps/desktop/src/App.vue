@@ -11,10 +11,15 @@ import QuickActionCard from "./components/QuickActionCard.vue";
 import StatusPill from "./components/StatusPill.vue";
 import TouchpadSurface from "./components/TouchpadSurface.vue";
 import { createCapyIOApi } from "./lib/api";
+import { clearConnectionProfile, readConnectionProfile, saveConnectionProfile } from "./lib/connection-profile";
 import { actionPresentation, backResourceNavigation, createResourceNavigation, initialResourceView, isHomeView, localResourceBindings, moveResourceNavigation, peerResourceGroups, resourceActions, type ResourceView } from "./lib/resource-navigation";
 import type { DsuProjectionMode, GamepadControlUpdate, QuickActionOperation, TouchpadControlUpdate, UiAndroidAudioCapability, UiAndroidAudioState, UiAndroidCameraSettings, UiAudioEndpointCatalog, UiCapability, UiGamepadState, UiLiveImu, UiQuickAction, UiRoute, UiSnapshot, UiTouchpadState, WindowsControllerKind } from "./lib/types";
 
 const api = createCapyIOApi();
+let initialPreferredPeerHost = "";
+let initialConnectionProfileMessage = "";
+try { initialPreferredPeerHost = readConnectionProfile(window.localStorage)?.preferredPeerIpv4 ?? ""; }
+catch { initialConnectionProfileMessage = "已保存的首选对端地址无效，请重新填写。"; }
 const diagnostics = ref<import("./lib/types").UiDiagnostics | null>(null);
 const diagnosticsError = ref("");
 async function refreshDiagnostics() {
@@ -88,7 +93,10 @@ const gamepadDsuPort = ref(26760);
 const gamepadDsuMode = ref<DsuProjectionMode>("motion_only");
 const gamepadDsuBusy = ref(false);
 const gamepadAndroidPort = ref(31580);
-const gamepadAndroidHost = ref("");
+const preferredPeerHost = ref(initialPreferredPeerHost);
+const lastSavedPreferredPeerHost = ref(initialPreferredPeerHost);
+const connectionProfileMessage = ref(initialConnectionProfileMessage);
+const gamepadAndroidHost = ref(initialPreferredPeerHost);
 const gamepadAndroidToken = ref("");
 const gamepadAndroidBusy = ref(false);
 const gamepadWindowsBusy = ref(false);
@@ -362,6 +370,28 @@ async function configureAndroidController(): Promise<void> {
   finally { gamepadAndroidBusy.value = false; }
 }
 
+function savePreferredPeer(): void {
+  connectionProfileMessage.value = "";
+  try {
+    const previous = lastSavedPreferredPeerHost.value;
+    const profile = saveConnectionProfile(window.localStorage, preferredPeerHost.value);
+    preferredPeerHost.value = profile.preferredPeerIpv4;
+    if (!gamepadAndroidHost.value || gamepadAndroidHost.value === previous) gamepadAndroidHost.value = profile.preferredPeerIpv4;
+    lastSavedPreferredPeerHost.value = profile.preferredPeerIpv4;
+    connectionProfileMessage.value = "首选地址已保存在本机，并用于尚未单独保存地址的功能表单。";
+  } catch (error) { connectionProfileMessage.value = normalizeError(error); }
+}
+
+function clearPreferredPeer(): void {
+  connectionProfileMessage.value = "";
+  try {
+    clearConnectionProfile(window.localStorage);
+    preferredPeerHost.value = "";
+    lastSavedPreferredPeerHost.value = "";
+    connectionProfileMessage.value = "已清除本机首选地址；各功能原先保存的配置没有改变。";
+  } catch (error) { connectionProfileMessage.value = normalizeError(error); }
+}
+
 async function refreshWindowsGamepadPreflight(): Promise<void> {
   gamepadWindowsBusy.value = true;
   errorMessage.value = "";
@@ -501,7 +531,14 @@ function refreshSnapshot(): void {
     </template>
     <section v-if="view === 'settings'" class="info-panel">
       <h2>网络与连接</h2>
-      <p>当前各功能仍使用独立连接配置，尚不支持一次配对后自动配置全部功能。</p>
+      <p>首选对端地址可复用于尚未单独保存地址的功能。端口、token 和显示凭据仍按功能隔离；保存地址不建立连接、配对或授权。</p>
+      <form class="connection-profile-form" @submit.prevent="savePreferredPeer">
+        <label>首选对端私有或覆盖网络 IPv4
+          <input v-model="preferredPeerHost" required maxlength="15" inputmode="decimal" autocomplete="off" placeholder="例如 192.168.1.20">
+        </label>
+        <div><button class="primary-button" type="submit">保存首选地址</button><button class="ghost-button" type="button" @click="clearPreferredPeer">清除</button></div>
+        <p role="status" aria-live="polite">{{ connectionProfileMessage }}</p>
+      </form>
       <p>{{ androidAudio ? '本机音频连接在下方设置。' : 'Windows 音频网络参数目前由后台宿主配置，尚不能在此修改。' }}手柄的地址、端口和令牌在手柄详情中设置；摄像头和触控板仍由 Windows 测试入口管理 ADB 转发；显示使用独立连接包。</p>
       <p>自动发现：尚未接入 · 远程配置授权：尚未接入</p>
       <button class="ghost-button" type="button" @click="navigate('controller')">手柄连接设置</button>
@@ -643,7 +680,7 @@ function refreshSnapshot(): void {
       <p v-if="androidCamera.problemCode" class="error-banner" role="status">{{ androidCamera.problemCode }}</p>
     </section>
 
-    <AndroidAudioConnection v-if="(view === 'settings' || view === 'audio-settings') && androidAudio" :key="view" :api="api" :state="androidAudio" :initial-direction="view === 'audio-settings' && selectedActionId === 'capyio.quick-action.android-speaker' ? 'speaker' : 'microphone'" :expanded="view === 'audio-settings'" />
+    <AndroidAudioConnection v-if="(view === 'settings' || view === 'audio-settings') && androidAudio" :key="view" :api="api" :state="androidAudio" :suggested-host="preferredPeerHost" :initial-direction="view === 'audio-settings' && selectedActionId === 'capyio.quick-action.android-speaker' ? 'speaker' : 'microphone'" :expanded="view === 'audio-settings'" />
     <DisplayReceiverPanel v-if="view === 'display'" :api="api" />
 
     <section v-if="view === 'controller' && gamepad" class="info-panel gamepad-lab gamepad-lab--primary" aria-labelledby="gamepad-lab-title">

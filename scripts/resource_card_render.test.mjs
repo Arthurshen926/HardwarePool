@@ -31,10 +31,11 @@ test('resource cards retain independent publication control and hide operations 
     assert.match(selected, /已选为共享资源/);
     const { default: AudioConnection } = await server.ssrLoadModule('/src/components/AndroidAudioConnection.vue');
     const audioState = { microphone: { state: 'stopped' }, speaker: { state: 'active' } };
-    const audioHtml = await renderToString(createSSRApp(AudioConnection, { api: {}, state: audioState, initialDirection: 'speaker', expanded: true }));
+    const audioHtml = await renderToString(createSSRApp(AudioConnection, { api: {}, state: audioState, suggestedHost: '100.64.0.9', initialDirection: 'speaker', expanded: true }));
     assert.match(audioHtml, /<details[^>]* open/);
     assert.match(audioHtml, /<option value="speaker"[^>]* selected>/);
     assert.match(audioHtml, /value="40000"/);
+    assert.match(audioHtml, /value="100.64.0.9"/);
     assert.match(audioHtml, /请先停止当前选择的音频功能/);
     assert.match(audioHtml, /尚未读取配置/);
   } finally {

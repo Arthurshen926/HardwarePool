@@ -204,3 +204,26 @@ The Windows package is `target/integrated-test/20260917-155753-8230/`; its
 desktop executable SHA-256 is
 `2CB4D252A6BA89BB4C20F7CF7BFEE9DF5ACE6B9403C8A4F00B6F70CCD734C32E`.
 No APK installation, physical media run or discovery traffic occurred.
+
+## Iteration 6 — one preferred address, isolated feature authority
+
+Settings now accepts one canonical private/overlay IPv4 as a local preferred
+peer. It pre-fills Android audio only when that direction has no native saved
+peer, and pre-fills the Android controller target without storing its token.
+Changing the preference does not overwrite a separately edited controller
+target. Clear removes only the UI preference; native audio, controller tokens,
+ports, display credentials and running hardware remain untouched.
+
+The strict versioned profile rejects public, loopback, noncanonical, oversized
+and unknown-field input. It is explicitly labeled as neither pairing nor a
+connection. ADR 1433 records this interim trusted-network boundary. Automatic
+candidate discovery and authenticated configuration exchange remain separate.
+
+Iteration-6 verification passed: all 14 focused UI/profile tests, shared Vue
+typecheck/build, documentation validation, Android `capyioCheck` and both APK
+composition checks. No APK installation or physical network test occurred.
+Android APK SHA-256:
+`E410D28F6A1F6C1E20D82A8A768EC30636CEECD1694688C050112DF604EE23E4`.
+The Windows package is `target/integrated-test/20260917-161415-6074/`;
+desktop executable SHA-256:
+`62059337AC3A8D70FA497B20FF548973A8BE63EF4A899119797A52AE92F92182`.

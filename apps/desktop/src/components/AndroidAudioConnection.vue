@@ -2,9 +2,9 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import type { CapyIOApi, UiAndroidAudioState, UiAndroidAudioPeerSettings } from "../lib/types";
 
-const props = defineProps<{ api: CapyIOApi; state: UiAndroidAudioState; initialDirection?: "microphone" | "speaker"; expanded?: boolean }>();
+const props = withDefaults(defineProps<{ api: CapyIOApi; state: UiAndroidAudioState; initialDirection?: "microphone" | "speaker"; expanded?: boolean; suggestedHost?: string }>(), { suggestedHost: "" });
 const direction = ref<"microphone" | "speaker">(props.initialDirection ?? "microphone");
-const host = ref("");
+const host = ref(props.suggestedHost);
 const localPort = ref(direction.value === "microphone" ? 40010 : 40000);
 const peerPort = ref(direction.value === "microphone" ? 40011 : 40001);
 const confirmed = ref(false);
@@ -22,7 +22,7 @@ async function readSaved(): Promise<boolean> {
   loaded.value = false;
   readError.value = "";
   savedSettings.value = null;
-  host.value = "";
+  host.value = props.suggestedHost;
   localPort.value = direction.value === "microphone" ? 40010 : 40000;
   peerPort.value = direction.value === "microphone" ? 40011 : 40001;
   confirmed.value = false;
@@ -47,6 +47,9 @@ async function readSaved(): Promise<boolean> {
 watch(direction, () => {
   message.value = "";
   void readSaved();
+});
+watch(() => props.suggestedHost, (next) => {
+  if (!savedSettings.value?.savedPeer && !confirmed.value) host.value = next;
 });
 onMounted(() => { void readSaved(); });
 onUnmounted(() => { readGeneration++; });

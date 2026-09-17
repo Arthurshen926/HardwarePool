@@ -984,6 +984,12 @@ the receiver obtains an address from packet metadata and must authenticate the
 subsequent control connection. A candidate Node ID or nonce grants no peer,
 Session, Capability or Route authority and must never be rendered as paired.
 
+The shared UI preferred-peer profile from ADR 1433 contains only one canonical
+private/overlay IPv4. It never stores tokens, credentials, ports or grants and
+is a form suggestion rather than identity evidence. Native per-feature settings
+remain authoritative; saving or clearing the profile causes no network or
+hardware operation.
+
 ```text
 requesting_node
 providing_node

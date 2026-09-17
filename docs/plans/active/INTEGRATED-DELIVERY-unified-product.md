@@ -42,6 +42,12 @@ stale or restarted advertisers. Seven unit tests and warnings-denied Clippy
 pass. The next slice is a foreground platform socket host that uses this
 contract and never promotes candidates to peers before authenticated admission.
 
+ADR 1433 additionally removes repeated entry of the common trusted-network IP:
+the shared UI stores one strict local preference and uses it only to pre-fill
+features without authoritative native settings. It stores no port, token,
+credential or grant and performs no connection. This improves current onboarding
+without representing the preference as discovery or peer identity.
+
 ## Software checkpoint — 2026-09-17
 
 ### Native display connection-bundle import — 0.5.11
