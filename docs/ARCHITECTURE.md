@@ -103,6 +103,13 @@ interface, rate and transport policy. The shared pure cache already enforces a
 observation handling. Authenticated control admission remains the mandatory
 boundary before Runtime catalog mutation. See ADR 1432.
 
+`capyio-pairing` classifies each fresh discovery candidate against a bounded
+post-pairing directory. Exact active Node matches yield only a control endpoint,
+TLS server name, certificate fingerprint and opaque platform credential handle;
+unpaired, expired and revoked candidates remain non-connectable. Private keys
+never enter this directory, and even a matched candidate must still complete
+the ADR 1436 mTLS binding. See ADR 1437.
+
 On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
 dedicated virtual-speaker Broker, privileged cross-session render mapping and
 child lifecycle. ADR 0034 gives ordinary CapyIO Desktop a bounded local

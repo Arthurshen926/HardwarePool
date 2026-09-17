@@ -105,6 +105,12 @@ does not own a magical duplex stream and does not authorize every Port. Two
 opposite Routes may reference one Session while keeping separate authorization,
 format, QoS, state, statistics and failure.
 
+A paired peer record is pre-Session trust metadata, not a Session or Capability
+grant. It binds one peer Node ID to a TLS server name, certificate fingerprint
+and opaque platform secure-storage handle. Discovery may locate that Node, but
+only mTLS authentication and the exact Session/Node binding can admit control.
+Revocation prevents a discovery candidate from becoming connectable.
+
 ## Port lease
 
 A Port lease is owner-authoritative, Route-scoped usage state, separate from

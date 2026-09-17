@@ -582,6 +582,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "capyio-pairing"
+version = "0.1.0"
+dependencies = [
+ "capyio-core",
+ "capyio-discovery",
+ "sha2",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "capyio-process-presence"
 version = "0.1.0"
 dependencies = [

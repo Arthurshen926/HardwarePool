@@ -60,6 +60,9 @@ Frontend uses `corepack pnpm typecheck` and `corepack pnpm build`.
 - the generic control TLS channel requires mutual TLS 1.3 with its dedicated
   ALPN, exact Session/server/client Node binding, bounded valid Envelopes and
   carries an owner lease request through the admitted control host end to end;
+- the bounded post-pairing directory classifies exact fresh discovery matches,
+  rejects unpaired/expired/revoked candidates, prevents silent re-pairing and
+  stores only an opaque secure-storage handle plus peer certificate fingerprint;
 - outbound publication keeps selected Source-bearing Capabilities plus all
   Sink/Control-only Capabilities, prunes Adapter ownership, round-trips through
   the bounded Session encoder and rejects unknown, non-Source or Offline

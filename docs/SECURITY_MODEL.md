@@ -38,7 +38,9 @@ they are not pairing, authentication, encryption or replay-safe production
 authority. Neither saving a setting nor successful media reception establishes
 trusted peer identity. Public-network audio remains outside this lab contract.
 
-> Status: pre-alpha threat model. Production pairing/cryptography are absent.
+> Status: pre-alpha threat model. A generic mTLS control boundary and bounded
+> post-pairing records exist; production enrollment, secure platform storage,
+> rotation, revocation propagation and recovery are not complete.
 
 ## Protected assets
 
@@ -1006,6 +1008,15 @@ fixed Session/server/client Node binding, bounded deadlines and a 1 MiB frame
 ceiling. Its CA inputs must represent the already-paired expected peer; a broad
 ambient trust store is not an authorization policy. The crate does not create,
 store, rotate or revoke credentials and therefore does not complete pairing.
+
+ADR 1437 separates discovery hints from post-pairing trust metadata. The
+directory retains at most 64 peers and stores only Node identity, bounded UI
+label, TLS server name, SHA-256 peer-certificate fingerprint and an opaque
+platform credential handle. It contains no private key or trust-root bytes.
+Only a fresh exact Node match in Active state produces a connection candidate;
+unpaired, stale and revoked candidates cannot. This classification is still
+not authentication: a forged discovery Node ID must fail the subsequent mTLS
+certificate and Session/Node binding.
 
 ```text
 requesting_node
