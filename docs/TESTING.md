@@ -1,5 +1,11 @@
 # CapyIO Testing Strategy
 
+ADR 1445 uses real loopback mTLS connections with synthetic catalogs to test
+bidirectional publication-filtered catalog exchange and Runtime admission,
+deselection updates, peer loss between receive/apply, cross-link work rejection
+and explicit close. Run `cargo test -p capyio-control-link`. These are host
+composition tests, not physical Android/Windows application connection evidence.
+
 ADR 1444 control TLS regression tests cover terminal truncated/malformed input,
 partial-write timeout, untouched-channel local rejection and a real loopback
 mTLS failure followed by successful exchange on a fresh authenticated channel.

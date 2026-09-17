@@ -1,0 +1,324 @@
+use capyio_control_host::project_publication_catalog;
+use capyio_control_link::{CatalogControlLink, CatalogLinkError};
+use capyio_control_tls::{
+    AuthenticatedControlClientChannel, AuthenticatedControlServer, ControlTlsBinding,
+    ControlTlsClientIdentity, ControlTlsEndpoint, ControlTlsServerIdentity,
+};
+use capyio_core::{NodeDescriptor, SessionId};
+use capyio_runtime::NodeRuntime;
+use capyio_testkit::{android_node, windows_node};
+use rcgen::{
+    BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose,
+};
+use std::{
+    collections::BTreeSet,
+    net::{Ipv4Addr, TcpListener},
+    thread,
+    time::Duration,
+};
+
+fn runtime(local: NodeDescriptor, peer: NodeDescriptor, session: SessionId) -> NodeRuntime {
+    let mut runtime = NodeRuntime::new(local).unwrap();
+    let peer_id = peer.id;
+    runtime.register_peer(peer, true).unwrap();
+    runtime.open_session_with_id(session, peer_id).unwrap();
+    runtime
+}
+
+fn connected_pair() -> (
+    CatalogControlLink,
+    CatalogControlLink,
+    NodeRuntime,
+    NodeRuntime,
+) {
+    let (server, client, windows, android) = connected_raw_pair();
+    (
+        server,
+        CatalogControlLink::from_dialed(client),
+        windows,
+        android,
+    )
+}
+
+fn connected_raw_pair() -> (
+    CatalogControlLink,
+    AuthenticatedControlClientChannel,
+    NodeRuntime,
+    NodeRuntime,
+) {
+    let windows = windows_node();
+    let android = android_node();
+    let session = SessionId::new();
+    let binding = ControlTlsBinding::new(session, windows.id, android.id).unwrap();
+    let (server_identity, client_identity) = identities();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = AuthenticatedControlServer::from_listener(
+        listener,
+        server_identity,
+        binding,
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let worker = thread::spawn(move || CatalogControlLink::from_accepted(server.accept().unwrap()));
+    let client = AuthenticatedControlClientChannel::connect(
+        ControlTlsEndpoint {
+            address,
+            io_timeout: Duration::from_secs(2),
+        },
+        "localhost",
+        client_identity,
+        binding,
+    )
+    .unwrap();
+    (
+        worker.join().unwrap(),
+        client,
+        runtime(windows.clone(), android.clone(), session),
+        runtime(android, windows, session),
+    )
+}
+
+#[test]
+fn authenticated_wrong_session_or_node_catalog_closes_without_runtime_mutation() {
+    for wrong_session in [false, true] {
+        let (mut receiver, mut sender, windows, android) = connected_raw_pair();
+        let before = windows.snapshot();
+        let session = if wrong_session {
+            SessionId::new()
+        } else {
+            sender.binding().session_id
+        };
+        let descriptor = if wrong_session {
+            android.snapshot().local_node
+        } else {
+            windows.snapshot().local_node
+        };
+        let bytes = capyio_protocol::encode_catalog_snapshot(session, &descriptor).unwrap();
+        sender.send_envelope(&bytes).unwrap();
+        assert!(matches!(
+            receiver.receive_catalog(),
+            Err(CatalogLinkError::InvalidPeerCatalog)
+        ));
+        assert!(receiver.is_closed());
+        assert_eq!(
+            windows.snapshot().peers[0].capabilities,
+            before.peers[0].capabilities
+        );
+    }
+}
+
+#[test]
+fn duplicate_catalog_is_rejected_without_reapplying_it() {
+    let (mut receiver, mut sender, mut windows, android) = connected_raw_pair();
+    let bytes = capyio_protocol::encode_catalog_snapshot(
+        sender.binding().session_id,
+        &android.snapshot().local_node,
+    )
+    .unwrap();
+    sender.send_envelope(&bytes).unwrap();
+    let incoming = receiver.receive_catalog().unwrap();
+    receiver.apply_catalog(&mut windows, incoming).unwrap();
+    let before = windows.snapshot();
+    sender.send_envelope(&bytes).unwrap();
+    let repeated = receiver.receive_catalog().unwrap();
+    assert!(matches!(
+        receiver.apply_catalog(&mut windows, repeated),
+        Err(CatalogLinkError::Admission(_))
+    ));
+    assert_eq!(windows.snapshot().events.len(), before.events.len());
+    assert!(receiver.is_closed());
+}
+
+#[test]
+fn both_nodes_exchange_selected_catalogs_over_real_mtls_without_starting_routes() {
+    let (mut windows_link, mut android_link, mut windows, mut android) = connected_pair();
+    let selected = BTreeSet::new();
+    let windows_expected =
+        project_publication_catalog(&windows.snapshot().local_node, &selected).unwrap();
+    let android_expected =
+        project_publication_catalog(&android.snapshot().local_node, &selected).unwrap();
+    let outbound = android_link.prepare_catalog(&android, &selected).unwrap();
+    let worker = thread::spawn(move || {
+        let incoming = windows_link.receive_catalog().unwrap();
+        windows_link.apply_catalog(&mut windows, incoming).unwrap();
+        let outbound = windows_link.prepare_catalog(&windows, &selected).unwrap();
+        windows_link.send_catalog(outbound).unwrap();
+        windows
+    });
+    android_link.send_catalog(outbound).unwrap();
+    let incoming = android_link.receive_catalog().unwrap();
+    android_link.apply_catalog(&mut android, incoming).unwrap();
+    let windows = worker.join().unwrap();
+    assert_eq!(
+        windows.snapshot().peers[0].capabilities,
+        android_expected.capabilities
+    );
+    assert_eq!(
+        android.snapshot().peers[0].capabilities,
+        windows_expected.capabilities
+    );
+    assert!(windows.snapshot().routes.is_empty());
+    assert!(android.snapshot().routes.is_empty());
+    assert!(windows.snapshot().port_leases.is_empty());
+    assert!(android.snapshot().port_leases.is_empty());
+}
+
+#[test]
+fn peer_loss_between_receive_and_apply_preserves_catalog_and_closes_link() {
+    let (mut windows_link, mut android_link, mut windows, android) = connected_pair();
+    let before = windows.snapshot().peers[0].capabilities.clone();
+    android_link
+        .send_catalog(
+            android_link
+                .prepare_catalog(&android, &BTreeSet::new())
+                .unwrap(),
+        )
+        .unwrap();
+    let incoming = windows_link.receive_catalog().unwrap();
+    windows
+        .set_peer_online(android.snapshot().local_node.id, false)
+        .unwrap();
+    assert!(matches!(
+        windows_link.apply_catalog(&mut windows, incoming),
+        Err(CatalogLinkError::SessionNotReady)
+    ));
+    assert_eq!(windows.snapshot().peers[0].capabilities, before);
+    assert!(windows_link.is_closed());
+}
+
+#[test]
+fn wrong_runtime_and_unknown_selection_are_rejected_before_network_io() {
+    let (windows_link, _android_link, windows, android) = connected_pair();
+    assert!(matches!(
+        windows_link.prepare_catalog(&android, &BTreeSet::new()),
+        Err(CatalogLinkError::BindingMismatch)
+    ));
+    assert!(matches!(
+        windows_link.prepare_catalog(
+            &windows,
+            &BTreeSet::from([capyio_core::CapabilityId::new()])
+        ),
+        Err(CatalogLinkError::Publication(_))
+    ));
+    assert!(!windows_link.is_closed());
+}
+
+#[test]
+fn explicit_close_rejects_pending_catalog_and_further_receives() {
+    let (mut windows_link, _android_link, windows, _) = connected_pair();
+    let pending = windows_link
+        .prepare_catalog(&windows, &BTreeSet::new())
+        .unwrap();
+    windows_link.close();
+    windows_link.close();
+    assert!(matches!(
+        windows_link.send_catalog(pending),
+        Err(CatalogLinkError::Closed)
+    ));
+    assert!(matches!(
+        windows_link.receive_catalog(),
+        Err(CatalogLinkError::Closed)
+    ));
+}
+
+#[test]
+fn publication_changes_replace_the_remote_catalog_on_the_same_authenticated_link() {
+    let (mut windows_link, mut android_link, mut windows, android) = connected_pair();
+    let local = android.snapshot().local_node;
+    let source = local
+        .capabilities
+        .values()
+        .find(|capability| {
+            capability
+                .ports
+                .values()
+                .any(|port| port.direction == capyio_core::PortDirection::Source)
+        })
+        .unwrap()
+        .id;
+    for selected in [BTreeSet::from([source]), BTreeSet::new()] {
+        let expected = project_publication_catalog(&local, &selected).unwrap();
+        let outbound = android_link.prepare_catalog(&android, &selected).unwrap();
+        android_link.send_catalog(outbound).unwrap();
+        let incoming = windows_link.receive_catalog().unwrap();
+        windows_link.apply_catalog(&mut windows, incoming).unwrap();
+        assert_eq!(
+            windows.snapshot().peers[0].capabilities,
+            expected.capabilities
+        );
+        assert_eq!(
+            windows.snapshot().peers[0]
+                .capabilities
+                .contains_key(&source),
+            selected.contains(&source)
+        );
+        assert!(windows.snapshot().routes.is_empty());
+    }
+}
+
+#[test]
+fn prepared_and_received_records_cannot_cross_connections() {
+    let (mut first, mut sender, mut runtime, sender_runtime) = connected_pair();
+    let (mut second, _other_sender, other_runtime, _) = connected_pair();
+    let outbound = first.prepare_catalog(&runtime, &BTreeSet::new()).unwrap();
+    assert!(matches!(
+        second.send_catalog(outbound),
+        Err(CatalogLinkError::BindingMismatch)
+    ));
+    sender
+        .send_catalog(
+            sender
+                .prepare_catalog(&sender_runtime, &BTreeSet::new())
+                .unwrap(),
+        )
+        .unwrap();
+    let incoming = first.receive_catalog().unwrap();
+    assert!(matches!(
+        second.apply_catalog(&mut runtime, incoming),
+        Err(CatalogLinkError::BindingMismatch)
+    ));
+    assert!(
+        second
+            .prepare_catalog(&other_runtime, &BTreeSet::new())
+            .is_ok()
+    );
+}
+
+fn identities() -> (ControlTlsServerIdentity, ControlTlsClientIdentity) {
+    let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::CrlSign,
+    ];
+    let key = KeyPair::generate().unwrap();
+    let ca = params.self_signed(&key).unwrap().der().to_vec();
+    let issuer = Issuer::new(params, key);
+    let leaf = |name: &str, usage| {
+        let mut params = CertificateParams::new(vec![name.into()]).unwrap();
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![usage];
+        let key = KeyPair::generate().unwrap();
+        (
+            params.signed_by(&key, &issuer).unwrap().der().to_vec(),
+            key.serialize_der(),
+        )
+    };
+    let (server, server_key) = leaf("localhost", ExtendedKeyUsagePurpose::ServerAuth);
+    let (client, client_key) = leaf("capyio-test-client", ExtendedKeyUsagePurpose::ClientAuth);
+    (
+        ControlTlsServerIdentity {
+            certificate_chain_der: vec![server, ca.clone()],
+            private_key_der: server_key,
+            client_ca_der: ca.clone(),
+        },
+        ControlTlsClientIdentity {
+            certificate_chain_der: vec![client, ca.clone()],
+            private_key_der: client_key,
+            server_ca_der: ca,
+        },
+    )
+}

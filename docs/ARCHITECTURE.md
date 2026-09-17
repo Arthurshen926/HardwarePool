@@ -164,6 +164,13 @@ use explicit conversions.
 
 ### Control Host Composition
 
+`capyio-control-link` composes authenticated TLS channels and the admitted
+catalog host without moving sockets into Runtime. Publication preparation and
+catalog application are separate from network I/O; opaque work records bind
+the exact connection instance. Platform owners can release Runtime locks while
+waiting for peer traffic. This catalog-only link requires an already Ready,
+exactly bound Session and does not create trust or hardware grants. See ADR 1445.
+
 `capyio-control-host` is the transport-agnostic seam between an already
 admitted peer connection, `capyio-protocol` decoding and `NodeRuntime` state.
 It binds one exact Session/peer tuple, applies complete CatalogSnapshot messages

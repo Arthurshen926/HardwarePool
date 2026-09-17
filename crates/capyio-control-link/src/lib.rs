@@ -1,0 +1,220 @@
+#![forbid(unsafe_code)]
+
+//! Platform composition for already-authenticated, host-authorized Sessions.
+//! Prepare/apply touch Runtime but never sockets. Send/receive touch sockets
+//! but never Runtime, so a platform need not hold its Runtime lock during I/O.
+
+use std::collections::BTreeSet;
+
+use capyio_control_host::{
+    AdmittedPeerBinding, ControlHostError, PeerCatalogControlHost, PublicationError,
+};
+use capyio_control_tls::{
+    AuthenticatedControlClientChannel, AuthenticatedControlServerChannel, ControlTlsBinding,
+    ControlTlsError,
+};
+use capyio_core::{CapabilityId, MessageId, NodeId, SessionState};
+use capyio_protocol::decode_catalog_snapshot;
+use capyio_runtime::{NodeRuntime, RuntimeError};
+use thiserror::Error;
+
+enum Channel {
+    Dialed(AuthenticatedControlClientChannel),
+    Accepted(AuthenticatedControlServerChannel),
+}
+
+/// No global Node role: dialed/accepted describe this connection only.
+pub struct CatalogControlLink {
+    instance_id: MessageId,
+    channel: Option<Channel>,
+    binding: ControlTlsBinding,
+    local_node_id: NodeId,
+    peer_node_id: NodeId,
+    host: PeerCatalogControlHost,
+}
+
+/// One bounded, publication-filtered snapshot. A host must serialize publication
+/// changes with its send queue; preparing does not authorize hardware use.
+pub struct PreparedCatalog {
+    instance_id: MessageId,
+    binding: ControlTlsBinding,
+    local_node_id: NodeId,
+    bytes: Vec<u8>,
+}
+
+/// Authenticated incoming bytes, not yet admitted to a Runtime.
+pub struct ReceivedCatalog {
+    instance_id: MessageId,
+    binding: ControlTlsBinding,
+    peer_node_id: NodeId,
+    bytes: Vec<u8>,
+}
+
+impl CatalogControlLink {
+    pub fn from_dialed(channel: AuthenticatedControlClientChannel) -> Self {
+        let binding = channel.binding();
+        Self::new(
+            Channel::Dialed(channel),
+            binding,
+            binding.client_node_id,
+            binding.server_node_id,
+        )
+    }
+
+    pub fn from_accepted(channel: AuthenticatedControlServerChannel) -> Self {
+        let binding = channel.binding();
+        Self::new(
+            Channel::Accepted(channel),
+            binding,
+            binding.server_node_id,
+            binding.client_node_id,
+        )
+    }
+
+    fn new(channel: Channel, binding: ControlTlsBinding, local: NodeId, peer: NodeId) -> Self {
+        Self {
+            instance_id: MessageId::new(),
+            channel: Some(channel),
+            binding,
+            local_node_id: local,
+            peer_node_id: peer,
+            host: PeerCatalogControlHost::new(AdmittedPeerBinding::new(binding.session_id, peer)),
+        }
+    }
+
+    fn validate_runtime(&self, runtime: &NodeRuntime) -> Result<(), CatalogLinkError> {
+        if self.channel.is_none() {
+            return Err(CatalogLinkError::Closed);
+        }
+        let session = runtime.session(self.binding.session_id)?;
+        if session.local_node_id != self.local_node_id
+            || session.remote_node_id != self.peer_node_id
+        {
+            return Err(CatalogLinkError::BindingMismatch);
+        }
+        if session.state != SessionState::Ready {
+            return Err(CatalogLinkError::SessionNotReady);
+        }
+        Ok(())
+    }
+
+    /// Call while observing Runtime, then release its lock before send_catalog.
+    pub fn prepare_catalog(
+        &self,
+        runtime: &NodeRuntime,
+        selected: &BTreeSet<CapabilityId>,
+    ) -> Result<PreparedCatalog, CatalogLinkError> {
+        self.validate_runtime(runtime)?;
+        let local = runtime.snapshot().local_node;
+        if local.id != self.local_node_id {
+            return Err(CatalogLinkError::BindingMismatch);
+        }
+        Ok(PreparedCatalog {
+            instance_id: self.instance_id,
+            binding: self.binding,
+            local_node_id: local.id,
+            bytes: self.host.encode_local_catalog(&local, selected)?,
+        })
+    }
+
+    /// Performs bounded framed I/O without borrowing Runtime. Dialer sends first;
+    /// acceptor receives first, to avoid both sides blocking on large writes.
+    pub fn send_catalog(&mut self, catalog: PreparedCatalog) -> Result<(), CatalogLinkError> {
+        if catalog.instance_id != self.instance_id
+            || catalog.binding != self.binding
+            || catalog.local_node_id != self.local_node_id
+        {
+            return Err(CatalogLinkError::BindingMismatch);
+        }
+        let result = match self.channel.as_mut().ok_or(CatalogLinkError::Closed)? {
+            Channel::Dialed(channel) => channel.send_envelope(&catalog.bytes),
+            Channel::Accepted(channel) => channel.send_envelope(&catalog.bytes),
+        };
+        if result.is_err() {
+            self.close();
+        }
+        result.map_err(Into::into)
+    }
+
+    /// Receives exactly one CatalogSnapshot; unsupported payloads and wrong
+    /// identities terminate this catalog-only connection before Runtime access.
+    pub fn receive_catalog(&mut self) -> Result<ReceivedCatalog, CatalogLinkError> {
+        let result = match self.channel.as_mut().ok_or(CatalogLinkError::Closed)? {
+            Channel::Dialed(channel) => channel.receive_envelope(),
+            Channel::Accepted(channel) => channel.receive_envelope(),
+        };
+        let bytes = match result {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.close();
+                return Err(error.into());
+            }
+        };
+        let valid = decode_catalog_snapshot(&bytes).is_ok_and(|catalog| {
+            catalog.session_id == self.binding.session_id && catalog.node.id == self.peer_node_id
+        });
+        if !valid {
+            self.close();
+            return Err(CatalogLinkError::InvalidPeerCatalog);
+        }
+        Ok(ReceivedCatalog {
+            instance_id: self.instance_id,
+            binding: self.binding,
+            peer_node_id: self.peer_node_id,
+            bytes,
+        })
+    }
+
+    /// Rechecks the current Runtime Session, then atomically admits the catalog.
+    /// No socket I/O occurs, and no Route or hardware is started or authorized.
+    pub fn apply_catalog(
+        &mut self,
+        runtime: &mut NodeRuntime,
+        catalog: ReceivedCatalog,
+    ) -> Result<MessageId, CatalogLinkError> {
+        if catalog.instance_id != self.instance_id
+            || catalog.binding != self.binding
+            || catalog.peer_node_id != self.peer_node_id
+        {
+            return Err(CatalogLinkError::BindingMismatch);
+        }
+        if let Err(error) = self.validate_runtime(runtime) {
+            self.close();
+            return Err(error);
+        }
+        match self.host.admit_catalog(runtime, &catalog.bytes) {
+            Ok(id) => Ok(id),
+            Err(error) => {
+                self.close();
+                Err(error.into())
+            }
+        }
+    }
+
+    pub fn close(&mut self) {
+        self.channel.take();
+    }
+    pub fn is_closed(&self) -> bool {
+        self.channel.is_none()
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum CatalogLinkError {
+    #[error("catalog control connection is closed")]
+    Closed,
+    #[error("catalog control Runtime/Session/Node binding does not match")]
+    BindingMismatch,
+    #[error("catalog control Session is not ready")]
+    SessionNotReady,
+    #[error("peer catalog is malformed, unsupported or belongs to another Session/Node")]
+    InvalidPeerCatalog,
+    #[error(transparent)]
+    Transport(#[from] ControlTlsError),
+    #[error(transparent)]
+    Runtime(#[from] RuntimeError),
+    #[error(transparent)]
+    Publication(#[from] PublicationError),
+    #[error(transparent)]
+    Admission(#[from] ControlHostError),
+}
