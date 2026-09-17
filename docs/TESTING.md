@@ -63,6 +63,11 @@ Frontend uses `corepack pnpm typecheck` and `corepack pnpm build`.
 - the bounded post-pairing directory classifies exact fresh discovery matches,
   rejects unpaired/expired/revoked candidates, prevents silent re-pairing and
   stores only an opaque secure-storage handle plus peer certificate fingerprint;
+- discovery ingress counts malformed frames against its fixed per-window rate
+  budget, rejects backward time and admits only exact records;
+- the explicit UDP host fixes private-scope multicast address, dynamic/private
+  port, TTL and poll timeout, rejects invalid interfaces before binding and
+  treats a receive timeout as an idle lifecycle poll;
 - outbound publication keeps selected Source-bearing Capabilities plus all
   Sink/Control-only Capabilities, prunes Adapter ownership, round-trips through
   the bounded Session encoder and rejects unknown, non-Source or Offline

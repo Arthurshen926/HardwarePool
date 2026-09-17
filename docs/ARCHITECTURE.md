@@ -108,6 +108,13 @@ which applies exact decoding and a 256-datagram monotonic one-second budget;
 malformed traffic consumes that budget. This bounds parser and candidate-cache
 work before a later socket implementation chooses interface policy.
 
+`capyio-discovery-udp` supplies that platform socket boundary without owning a
+thread: a wildcard IPv4 socket on dynamic/private port 54785 joins
+administratively scoped group `239.255.67.80` on one explicit caller-selected
+interface, uses TTL 1 and a 250 ms receive timeout, and feeds all datagrams into
+`DiscoveryIngress`. Cross-interface unicast reaching the fixed port is still an
+untrusted hint. Constructing the Runtime or UI opens no socket. See ADR 1439.
+
 `capyio-pairing` classifies each fresh discovery candidate against a bounded
 post-pairing directory. Exact active Node matches yield only a control endpoint,
 TLS server name, certificate fingerprint and opaque platform credential handle;

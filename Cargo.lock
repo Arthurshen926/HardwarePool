@@ -455,6 +455,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "capyio-discovery-udp"
+version = "0.1.0"
+dependencies = [
+ "capyio-core",
+ "capyio-discovery",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "capyio-display"
 version = "0.1.0"
 dependencies = [

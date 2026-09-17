@@ -988,6 +988,12 @@ Session, Capability or Route authority and must never be rendered as paired.
 The shared ingress admits at most 256 discovery datagrams per monotonic
 one-second window, counting malformed traffic toward the same budget; it still
 opens no socket and grants no authority.
+ADR 1439 fixes the optional socket host to one caller-reviewed IPv4 multicast
+membership, administratively scoped group, TTL 1 and the existing bounded
+ingress. Portable reception uses a wildcard IPv4 socket on one fixed
+dynamic/private port, so cross-interface unicast remains possible but gains no
+trust. The host is not automatically started and cannot choose another port
+after bind failure.
 
 The shared UI preferred-peer profile from ADR 1433 contains only one canonical
 private/overlay IPv4. It never stores tokens, credentials, ports or grants and
