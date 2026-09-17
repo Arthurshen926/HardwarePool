@@ -133,6 +133,11 @@ contract containing only non-secret metadata and opaque OS credential handles.
 Platform hosts still own atomic storage and secure credential access; ordinary
 JSON never carries key material. See ADR 1441.
 
+On Windows, bounded credential bundle bytes can cross the user-scoped DPAPI
+boundary in `capyio-windows-credential-protection`. It performs no storage or
+enrollment; the paired directory continues to retain only an opaque handle.
+See ADR 1442.
+
 On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
 dedicated virtual-speaker Broker, privileged cross-session render mapping and
 child lifecycle. ADR 0034 gives ordinary CapyIO Desktop a bounded local

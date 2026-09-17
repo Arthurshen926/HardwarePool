@@ -65,6 +65,8 @@ Frontend uses `corepack pnpm typecheck` and `corepack pnpm build`.
   stores only an opaque secure-storage handle plus peer certificate fingerprint;
 - paired-directory schema-1 JSON round-trips deterministically while rejecting
   oversize input, unknown fields, unsupported schema and duplicate identities;
+- Windows current-user DPAPI round-trips a bounded fixture credential, rejects
+  a modified protected blob and applies size checks before platform access;
 - discovery ingress counts malformed frames against its fixed per-window rate
   budget, rejects backward time and admits only exact records;
 - the explicit UDP host fixes private-scope multicast address, dynamic/private

@@ -750,6 +750,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "capyio-windows-credential-protection"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.20",
+ "windows",
+]
+
+[[package]]
 name = "capyio-windows-display"
 version = "0.1.0"
 dependencies = [

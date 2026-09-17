@@ -1033,6 +1033,12 @@ handles, not certificate DER, trust roots, private keys or pairing codes.
 Unknown fields, duplicate identities and malformed state fail closed. Copying
 the JSON cannot substitute for access to the referenced platform credential.
 
+ADR 1442 uses current-user Windows DPAPI plus fixed CapyIO optional entropy and
+forbids DPAPI UI. Plaintext and protected inputs are bounded, errors contain no
+credential bytes, and the DPAPI-owned plaintext allocation is cleared before
+release. Machine scope is not used. File placement, ACLs, deletion and rotation
+remain pending and must not be inferred from the protection primitive alone.
+
 ```text
 requesting_node
 providing_node
