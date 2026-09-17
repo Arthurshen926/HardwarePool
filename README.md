@@ -86,6 +86,9 @@ Tauri shell can expose real lab Quick Actions when their separately approved
 host dependencies are installed and configured. See
 [First Run on Windows](docs/FIRST_RUN_WINDOWS.md) and
 [Android microphone sharing](docs/MICROPHONE_SHARING_WINDOWS_ANDROID.md).
+For the current unified Android/Windows physical test order, UI map and
+per-capability pass/fail criteria, use the
+[physical acceptance guide](docs/PHYSICAL_ACCEPTANCE_GUIDE.md).
 
 ## Product modes
 

@@ -771,6 +771,18 @@ public final class AudioNodeService extends Service {
     }
 
     public final class NodeBinder extends Binder {
+        public String audioPeerSettingsJson(String direction) {
+            synchronized (AudioNodeService.this) {
+                if (!"microphone".equals(direction) && !"speaker".equals(direction)) return "";
+                try {
+                    return AndroidAudioPeer.savedSettingsJson(direction,
+                            AndroidAudioPeerStore.load(AudioNodeService.this, direction));
+                } catch (RuntimeException invalidSettings) {
+                    return "";
+                }
+            }
+        }
+
         public boolean configureAudioPeer(String direction, String host, int localPort, int peerPort,
                 boolean trustedLabConfirmed) {
             synchronized (AudioNodeService.this) {

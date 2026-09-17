@@ -607,6 +607,12 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String getAudioPeerSettingsJson(String direction) {
+            AudioNodeService.NodeBinder current = binder;
+            return current == null ? "" : current.audioPeerSettingsJson(direction);
+        }
+
+        @JavascriptInterface
         public String getCameraSettingsJson() {
             return UnifiedCameraNodeFacade.settingsJson(cameraPermissionsGranted());
         }

@@ -46,12 +46,16 @@ function route(
 ): UiRoute {
   return {
     id,
+    sourceCapabilityId: null,
+    sinkCapabilityId: null,
     title: `${source.capabilityName} → ${sink.capabilityName}`,
     summary: `${source.nodeName} → ${sink.nodeName}`,
     profile,
     backend,
     state: "draft",
     active: false,
+    authorization: "pending",
+    authorizationExpiresAtMs: null,
     source,
     sink,
     formatSummary,
@@ -350,6 +354,7 @@ export class BrowserMockCapyIOApi implements CapyIOApi {
   async getDisplayReceiverState(): Promise<import("./types").UiDisplayReceiverState | null> { return null; }
   async importDisplayProvisioning(): Promise<void> { throw new Error("模拟界面不导入真实显示连接包。"); }
   async openDisplayReceiver(): Promise<void> { throw new Error("模拟界面不启动真实显示接收。"); }
+  async getAndroidAudioPeerSettings() { return null; }
   async configureAndroidAudioPeer(): Promise<void> {
     throw new Error("浏览器模拟不配置真实 Android 音频连接。");
   }

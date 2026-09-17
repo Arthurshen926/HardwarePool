@@ -144,6 +144,12 @@ accepts a launch path or endpoint identity from its local control client.
 
 ### UI
 
+The shared presentation now organizes tasks into local sharing, remote resources
+and settings, with existing Quick Actions and built-in Panels as detail pages.
+Technical Workspace remains under development diagnostics. This is a presentation
+change only: it does not add peer discovery, grants or occupancy authority.
+See `SHARED_UI_RESOURCE_NAVIGATION.md` for the delivered slice and pending work.
+
 Quick Actions select Route Templates. Workspace exposes the technical graph.
 The WebView sees narrow DTO commands only and has no arbitrary shell/filesystem
 power.

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 
 import RouteCard from "./components/RouteCard.vue";
 import AndroidAudioConnection from "./components/AndroidAudioConnection.vue";
@@ -11,6 +11,7 @@ import QuickActionCard from "./components/QuickActionCard.vue";
 import StatusPill from "./components/StatusPill.vue";
 import TouchpadSurface from "./components/TouchpadSurface.vue";
 import { createCapyIOApi } from "./lib/api";
+import { actionPresentation, backResourceNavigation, createResourceNavigation, initialResourceView, isHomeView, localResourceBindings, moveResourceNavigation, peerResourceGroups, resourceActions, type ResourceView } from "./lib/resource-navigation";
 import type { DsuProjectionMode, GamepadControlUpdate, QuickActionOperation, TouchpadControlUpdate, UiAndroidAudioCapability, UiAndroidAudioState, UiAndroidCameraSettings, UiAudioEndpointCatalog, UiCapability, UiGamepadState, UiLiveImu, UiQuickAction, UiRoute, UiSnapshot, UiTouchpadState, WindowsControllerKind } from "./lib/types";
 
 const api = createCapyIOApi();
@@ -25,10 +26,53 @@ const snapshot = ref<UiSnapshot | null>(null);
 const busyRouteId = ref<string | null>(null);
 const loading = ref(true);
 const errorMessage = ref("");
-type PrimaryView = "quick" | "workspace" | "controller" | "touchpad";
+type PrimaryView = ResourceView;
 const requestedView = new URLSearchParams(window.location.search).get("view");
-const initialView: PrimaryView = requestedView === "workspace" || requestedView === "controller" || requestedView === "touchpad" ? requestedView : "quick";
-const view = ref<PrimaryView>(initialView);
+let savedView: string | null = null;
+try { savedView = window.localStorage.getItem("capyio.home-view"); } catch { /* Some native hosts disable web storage. */ }
+const initialView = initialResourceView(requestedView, savedView);
+const navigation = ref(createResourceNavigation(initialView));
+const view = computed(() => navigation.value.current.view);
+const parentView = computed(() => navigation.value.home);
+const selectedActionId = computed(() => navigation.value.current.actionId);
+const backLabel = computed(() => {
+  const previous = navigation.value.history.at(-1);
+  if (previous?.view === "quick") {
+    const action = quickActions.value.find(item => item.id === previous.actionId);
+    return action ? actionPresentation(action).title : "资源详情";
+  }
+  return { local: "本机共享", remote: "远程资源", settings: "设置", controller: "手柄与体感", touchpad: "触控板", display: "显示共享", imu: "兼容 IMU 接入", workspace: "开发诊断", quick: "资源详情", capability: "资源详情", "audio-settings": "音频连接设置" }[previous?.view ?? parentView.value];
+});
+const pageHeading = ref<HTMLElement | null>(null);
+const selectedAction = computed(() => quickActions.value.find((action) => action.id === selectedActionId.value));
+const selectedCatalogCapability = computed(() => (snapshot.value?.capabilities ?? []).find(capability => capability.id === selectedActionId.value && !capability.simulated));
+const selectedCatalogNode = computed(() => (snapshot.value?.nodes ?? []).find(node => node.id === selectedCatalogCapability.value?.nodeId));
+const selectedCatalogRoutes = computed(() => (snapshot.value?.routes ?? []).filter(route => route.sourceCapabilityId === selectedCatalogCapability.value?.id || route.sinkCapabilityId === selectedCatalogCapability.value?.id));
+const selectedCatalogActiveRoutes = computed(() => selectedCatalogRoutes.value.filter(route => route.active));
+const pageTitle = computed(() => ({ local: "本机共享", remote: "远程资源", settings: "设置", quick: selectedAction.value ? actionPresentation(selectedAction.value).title : "资源操作", capability: selectedCatalogCapability.value?.displayName ?? "资源详情", workspace: "开发诊断", controller: "手柄与体感", touchpad: "触控板", display: "显示共享", imu: "兼容 IMU 接入", "audio-settings": "音频连接设置" })[view.value]);
+const isPrimaryView = computed(() => isHomeView(view.value));
+async function navigate(next: PrimaryView, actionId: string | null = selectedActionId.value): Promise<void> {
+  navigation.value = moveResourceNavigation(navigation.value, next, actionId);
+  if (isHomeView(next)) {
+    try { window.localStorage.setItem("capyio.home-view", next); } catch { /* Navigation remains available without storage. */ }
+  }
+  await focusPage();
+}
+async function focusPage(): Promise<void> {
+  await nextTick();
+  pageHeading.value?.focus();
+  window.scrollTo({ top: 0 });
+}
+async function goBack(): Promise<void> {
+  navigation.value = backResourceNavigation(navigation.value);
+  await focusPage();
+}
+function openAction(action: UiQuickAction): void {
+  void navigate("quick", action.id);
+}
+function inspectCapability(capability: UiCapability): void {
+  void navigate("capability", capability.id);
+}
 const liveImu = ref<UiLiveImu | null>(null);
 const liveImuIp = ref("");
 const liveImuPort = ref(8080);
@@ -54,11 +98,11 @@ const quickActions = ref<UiQuickAction[]>([]);
 const audioEndpoints = ref<UiAudioEndpointCatalog | null>(null);
 const busyActionId = ref<string | null>(null);
 const busyCapabilityId = ref<string | null>(null);
+const catalogRefreshing = ref(false);
+const catalogUpdatedAt = ref<Date | null>(null);
 let livePoll: ReturnType<typeof setInterval> | null = null;
 
 const localNode = computed(() => snapshot.value?.nodes.find((node) => node.local));
-const remoteNode = computed(() => snapshot.value?.nodes.find((node) => !node.local));
-const activeCount = computed(() => snapshot.value?.routes.filter((route) => route.active).length ?? 0);
 const recentEvents = computed(() => [...(snapshot.value?.events ?? [])].reverse());
 const liveImuRunning = computed(() => liveImu.value?.status === "connecting" || liveImu.value?.status === "active");
 const liveImuTone = computed(() => liveImu.value?.status === "active" ? "success" : ["failed", "offline"].includes(liveImu.value?.status ?? "") ? "danger" : "warning");
@@ -67,6 +111,18 @@ const ordinaryQuickRoutes = computed(() => (snapshot.value?.routes ?? []).filter
 const localCapabilities = computed(() => (snapshot.value?.capabilities ?? []).filter((capability) => capability.local));
 const peerCapabilities = computed(() => (snapshot.value?.capabilities ?? []).filter((capability) => !capability.local));
 const androidNode = computed(() => snapshot.value?.backendMode === "android_node");
+const realLocalCapabilities = computed(() => localCapabilities.value.filter((capability) => !capability.simulated));
+const realPeerGroups = computed(() => peerResourceGroups(snapshot.value?.nodes ?? [], snapshot.value?.capabilities ?? []));
+const localBindings = computed(() => localResourceBindings(localNode.value?.id ?? null, realLocalCapabilities.value, quickActions.value));
+const visibleActions = computed(() => {
+  const boundIds = new Set(Object.values(localBindings.value).map(action => action.id));
+  return resourceActions(quickActions.value, isHomeView(view.value) ? view.value : "settings")
+    .filter(action => view.value !== "local" || !boundIds.has(action.id));
+});
+const selectedCapability = computed(() => realLocalCapabilities.value.find(capability => localBindings.value[capability.id]?.id === selectedActionId.value));
+const panelActions = computed(() => quickActions.value.filter(action => !action.simulated && action.kind === "capability_control"
+  && (view.value === "controller" ? ["capyio.quick-action.android-gamepad", "capyio.quick-action.android-imu"].includes(action.id)
+    : view.value === "touchpad" && action.id === "capyio.quick-action.android-touchpad")));
 
 function openAndroidNativeDiagnostics(): void {
   if (!window.CapyIOAndroid?.openNativeDiagnostics()) {
@@ -80,6 +136,7 @@ async function load(): Promise<void> {
   try {
     const [nextSnapshot, nextLiveImu, nextGamepad, nextTouchpad, nextAndroidAudio, nextAndroidCamera, nextQuickActions, nextAudioEndpoints] = await Promise.all([api.getSnapshot(), api.getLiveImu(), api.getGamepadState(), api.getTouchpadState(), api.getAndroidAudioState(), api.getAndroidCameraSettings(), api.getQuickActions(), api.getAudioEndpoints()]);
     snapshot.value = nextSnapshot;
+    catalogUpdatedAt.value = new Date();
     liveImu.value = nextLiveImu;
     gamepad.value = nextGamepad;
     touchpad.value = nextTouchpad;
@@ -90,6 +147,17 @@ async function load(): Promise<void> {
   }
   catch (error) { errorMessage.value = normalizeError(error); }
   finally { loading.value = false; }
+}
+
+async function refreshCatalog(): Promise<void> {
+  if (catalogRefreshing.value) return;
+  catalogRefreshing.value = true;
+  errorMessage.value = "";
+  try {
+    snapshot.value = await api.getSnapshot();
+    catalogUpdatedAt.value = new Date();
+  } catch (error) { errorMessage.value = normalizeError(error); }
+  finally { catalogRefreshing.value = false; }
 }
 
 async function refreshAudioEndpoints(): Promise<void> {
@@ -349,45 +417,101 @@ function refreshSnapshot(): void {
 <template>
   <main class="app-shell">
     <header class="topbar">
-      <a class="brand" href="#overview" aria-label="CapyIO home">
+      <a class="brand" href="#overview" aria-label="CapyIO 远程资源" @click.prevent="navigate('remote')">
         <span class="brand__mark" aria-hidden="true">IO</span>
-        <span><strong>CapyIO</strong><small>Distributed capability fabric</small></span>
+        <span><strong>CapyIO</strong><small>跨设备硬件共享</small></span>
       </a>
-      <nav class="view-switch" aria-label="Primary views">
-        <button type="button" :class="{ active: view === 'quick' }" @click="view = 'quick'">Quick Actions</button>
-        <button type="button" :class="{ active: view === 'workspace' }" @click="view = 'workspace'">设备与能力</button>
-        <button v-if="!androidNode || gamepad" type="button" :class="{ active: view === 'controller' }" @click="view = 'controller'">Controller</button>
-        <button v-if="touchpad" type="button" :class="{ active: view === 'touchpad' }" @click="view = 'touchpad'">Touchpad</button>
+      <nav class="view-switch" aria-label="主导航">
+        <button v-for="item in ([['local', '本机共享'], ['remote', '远程资源'], ['settings', '设置']] as const)" :key="item[0]" type="button" :class="{ active: (isPrimaryView ? view : parentView) === item[0] }" :aria-current="(isPrimaryView ? view : parentView) === item[0] ? 'page' : undefined" @click="navigate(item[0])">{{ item[1] }}</button>
       </nav>
       <div class="topbar__actions">
-        <StatusPill v-if="snapshot" :tone="snapshot.backendMode === 'tauri_demo' ? 'success' : 'warning'" :label="snapshot.backendMode" />
-        <button v-if="androidNode" class="ghost-button" type="button" @click="openAndroidNativeDiagnostics">原生诊断</button>
-        <button v-if="!androidNode" class="ghost-button" type="button" :disabled="loading" @click="resetDemo">Reset demo</button>
+        <StatusPill v-if="snapshot" :tone="snapshot.backendMode === 'browser_mock' ? 'warning' : 'neutral'" :label="androidNode ? 'Android' : snapshot.backendMode === 'browser_mock' ? '浏览器演示' : 'Windows 测试版'" />
       </div>
     </header>
 
-    <section v-if="view !== 'controller' && view !== 'touchpad'" id="overview" class="hero-panel hero-panel--compact">
-      <div class="hero-panel__copy">
-        <p class="eyebrow">Integrated non-display capability labs</p>
-        <h1>连接能力，不绑定设备角色。</h1>
-        <p>两个对等 Node 通过有方向、强类型的 Route 组合音频、摄像头、IMU、手柄与触控板能力。每条 Route 独立启动和停止。</p>
-        <div class="hero-panel__summary">
-          <div><span>Local Node</span><strong>{{ localNode?.displayName ?? "Loading…" }}</strong></div>
-          <div><span>Peer Node</span><strong>{{ remoteNode?.displayName ?? "No peer" }}</strong></div>
-          <div><span>Active Routes</span><strong>{{ activeCount }} / {{ snapshot?.routes.length ?? 0 }}</strong></div>
-        </div>
-      </div>
-      <div class="hero-panel__diagram" aria-label="Symmetric Node model">
-        <div class="node-box node-box--phone"><span>Node · {{ localNode?.platform ?? "local" }}</span><strong>{{ localNode?.displayName ?? "Loading…" }}</strong><small>local capability catalog</small></div>
-        <div class="flow-line"><span>typed Routes</span><i></i><span>both directions</span></div>
-        <div class="node-box node-box--pc"><span>Node · {{ remoteNode?.platform ?? "peer" }}</span><strong>{{ remoteNode?.displayName ?? "No connected peer" }}</strong><small>remote capability catalog</small></div>
-      </div>
+    <section id="overview" class="page-heading">
+      <button v-if="!isPrimaryView" type="button" class="ghost-button" @click="goBack">← 返回{{ backLabel }}</button>
+      <h1 ref="pageHeading" tabindex="-1">{{ pageTitle }}</h1>
+      <p v-if="view === 'local'">选择本机要共享的硬件，并独立管理各项功能。</p>
+      <p v-else-if="view === 'remote'">查看其他设备的共享资源，选择要在本机使用的功能。</p>
+      <p v-else-if="view === 'settings'">连接配置、应用信息与运行诊断。</p>
     </section>
 
-    <section v-if="view !== 'controller' && view !== 'touchpad' && snapshot?.warnings.length" class="warning-stack" aria-label="Warnings">
+    <template v-if="view === 'local'">
+      <CapabilityCatalog catalog-id="local-resources" eyebrow="本机硬件" title="硬件资源" description="选择要共享的资源，打开详情配置和使用。勾选仅保存本机共享意向，尚未发布到局域网，也不会自动启动采集。" :capabilities="realLocalCapabilities" :busy-id="busyCapabilityId" :action-bindings="localBindings" @toggle="toggleCapability" @open="openAction" @inspect="inspectCapability" />
+      <p v-if="!androidNode" class="info-panel">Windows 的真实本机硬件目录尚未接入。演示目录位于设置中的开发诊断。</p>
+    </template>
+    <template v-if="view === 'remote'">
+      <section class="catalog-toolbar" aria-label="远程资源目录状态">
+        <div>
+          <strong>{{ realPeerGroups.length }} 个含资源的远程节点</strong>
+          <span>{{ (snapshot?.nodes ?? []).filter(node => !node.local && node.online).length }} 个在线 · {{ (snapshot?.nodes ?? []).filter(node => !node.local && !node.online).length }} 个离线</span>
+          <small>{{ catalogUpdatedAt ? `目录刷新于 ${catalogUpdatedAt.toLocaleTimeString()}` : '目录尚未刷新' }}</small>
+        </div>
+        <button class="ghost-button" type="button" :disabled="catalogRefreshing" @click="refreshCatalog">{{ catalogRefreshing ? '刷新中…' : '刷新已接纳目录' }}</button>
+      </section>
+      <section v-if="!realPeerGroups.length" class="info-panel empty-state">
+        <h2>尚无真实远程资源目录</h2>
+        <p>自动发现、统一配对与目录交换尚未接通。下方保留现有功能入口，需要按各功能完成连接配置。</p>
+        <button class="ghost-button" type="button" @click="navigate('settings')">查看连接设置</button>
+      </section>
+      <CapabilityCatalog v-for="group in realPeerGroups" :key="group.node.id" :catalog-id="`peer-${group.node.id}`" :eyebrow="group.node.online ? '远程设备 · 在线' : '远程设备 · 离线目录'" :title="group.node.displayName" :description="group.node.online ? '资源状态来自已接纳目录；跨设备使用者与独占占用信息尚未提供。' : '保留最后接纳的目录用于诊断；节点离线时不可发起新使用。'" :capabilities="group.capabilities" :busy-id="busyCapabilityId" @toggle="toggleCapability" @inspect="inspectCapability" />
+    </template>
+    <section v-if="view === 'capability' && selectedCatalogCapability" class="info-panel resource-detail" aria-labelledby="capability-detail-title">
+      <div class="resource-detail__heading">
+        <div>
+          <p class="eyebrow">{{ selectedCatalogCapability.local ? '本机资源' : '远程资源' }}</p>
+          <h2 id="capability-detail-title">{{ selectedCatalogCapability.displayName }}</h2>
+          <p>{{ selectedCatalogNode?.displayName ?? selectedCatalogCapability.nodeName }} · {{ selectedCatalogNode?.platform ?? '未知平台' }}</p>
+        </div>
+        <StatusPill :tone="selectedCatalogCapability.availability === 'available' ? 'success' : selectedCatalogCapability.availability === 'offline' ? 'danger' : 'warning'" :label="selectedCatalogCapability.availability" />
+      </div>
+      <dl class="detail-grid">
+        <div><dt>节点状态</dt><dd>{{ selectedCatalogNode?.online ? '在线' : '离线或未确认' }}</dd></div>
+        <div><dt>使用状态</dt><dd>{{ selectedCatalogCapability.availability === 'busy' ? '宿主报告忙碌' : selectedCatalogCapability.availability === 'available' ? '目录报告可用' : '当前不可直接使用' }}</dd></div>
+        <div><dt>本节点已知使用状态</dt><dd>{{ selectedCatalogActiveRoutes.length ? `${selectedCatalogActiveRoutes.length} 条活动 Route；其他节点的完整占用仍未知` : '没有活动 Route；这不等于全局空闲' }}</dd></div>
+        <div><dt>远程授权</dt><dd>{{ selectedCatalogCapability.local ? '由本机启动流程确认' : '尚无可执行的远程授权与 Route 控制入口' }}</dd></div>
+      </dl>
+      <template v-if="selectedCatalogRoutes.length">
+        <h3>本节点已知 Route</h3>
+        <ul class="route-usage-list">
+          <li v-for="route in selectedCatalogRoutes" :key="route.id"><strong>{{ route.title }}</strong><span>{{ route.state }} · {{ route.authorization }}</span></li>
+        </ul>
+      </template>
+      <h3>端口与方向</h3>
+      <ul class="port-list" aria-label="资源端口">
+        <li v-for="port in selectedCatalogCapability.ports" :key="port.id">
+          <span class="port-direction" :class="`port-direction--${port.direction}`">{{ port.direction }}</span>
+          <div><strong>{{ port.displayName }}</strong><small>{{ port.profile }} · {{ port.formats.join(', ') || '格式由适配器协商' }}</small></div>
+        </li>
+      </ul>
+      <p v-if="!selectedCatalogCapability.local" class="resource-detail__notice">此页只展示已经被 Runtime 接纳的资源目录。建立连接、获得授权并创建兼容 Route 后，才可在这里提供启动操作；当前不会根据“在线”状态推断可用权限。</p>
+    </section>
+    <section v-else-if="view === 'capability'" class="info-panel empty-state">
+      <h2>资源已不可用</h2>
+      <p>目录刷新后找不到该资源。返回资源列表查看节点当前公开的项目。</p>
+    </section>
+    <template v-if="view === 'local' || view === 'remote'">
+      <section class="section-heading"><div><h2>{{ view === 'local' ? '其他功能' : '现有连接入口' }}</h2></div><p>打开详情后配置、启动或停止。进入页面不会启动硬件。</p></section>
+      <section class="resource-grid">
+        <button v-for="action in visibleActions" :key="action.id" type="button" class="resource-entry" @click="openAction(action)"><strong>{{ actionPresentation(action).title }}</strong><StatusPill :tone="action.status === 'active' ? 'success' : ['failed', 'blocked', 'offline'].includes(action.status) ? 'warning' : 'neutral'" :label="action.status" /><span>{{ actionPresentation(action).summary }}</span><small>配置与使用 →</small></button>
+        <button v-if="gamepad && !androidNode && view === 'remote'" type="button" class="resource-entry" @click="navigate('controller')"><strong>手柄与体感</strong><span>连接配置、操作面板与实时反馈</span><small>{{ gamepad.simulated ? '含明确标注的模拟输入' : '打开操作面板 →' }}</small></button>
+        <button v-if="androidNode ? view === 'local' : view === 'remote'" type="button" class="resource-entry" @click="navigate('display')"><strong>显示共享</strong><span>{{ androidNode ? '使用本机屏幕接收电脑画面' : '配置并启动显示共享' }}</span><small>打开详情 →</small></button>
+      </section>
+    </template>
+    <section v-if="view === 'settings'" class="info-panel">
+      <h2>网络与连接</h2>
+      <p>当前各功能仍使用独立连接配置，尚不支持一次配对后自动配置全部功能。</p>
+      <p>{{ androidAudio ? '本机音频连接在下方设置。' : 'Windows 音频网络参数目前由后台宿主配置，尚不能在此修改。' }}手柄的地址、端口和令牌在手柄详情中设置；摄像头和触控板仍由 Windows 测试入口管理 ADB 转发；显示使用独立连接包。</p>
+      <p>自动发现：尚未接入 · 远程配置授权：尚未接入</p>
+      <button class="ghost-button" type="button" @click="navigate('controller')">手柄连接设置</button>
+      <button class="ghost-button" type="button" @click="navigate('display')">显示连接设置</button>
+    </section>
+
+    <section v-if="view === 'workspace' && snapshot?.warnings.length" class="warning-stack" aria-label="Warnings">
       <p v-for="warning in snapshot.warnings" :key="warning">{{ warning }}</p>
     </section>
-    <details class="info-panel">
+    <details v-if="view === 'settings'" class="info-panel">
       <summary>版本与运行检查</summary>
       <button class="ghost-button" type="button" @click="refreshDiagnostics">刷新检查</button>
       <p v-if="diagnosticsError" role="alert">{{ diagnosticsError }}</p>
@@ -397,10 +521,39 @@ function refreshSnapshot(): void {
         <dl><template v-for="check in diagnostics.checks" :key="check.label"><dt>{{ check.label }}</dt><dd>{{ check.detail }}</dd></template></dl>
       </template>
     </details>
+    <details v-if="view === 'settings'" class="info-panel">
+      <summary>开发诊断与兼容接入</summary>
+      <p>{{ localNode?.displayName }} · {{ snapshot?.backendMode }}。演示目录不代表实际设备或连接。</p>
+      <button class="ghost-button" type="button" @click="navigate('workspace')">演示目录与运行事件</button>
+      <button v-if="liveImu" class="ghost-button" type="button" @click="navigate('imu')">SensorServer 兼容接入</button>
+      <button v-if="androidNode" class="ghost-button" type="button" @click="openAndroidNativeDiagnostics">原生诊断</button>
+      <button v-else class="ghost-button" type="button" :disabled="loading" @click="resetDemo">重置演示数据</button>
+    </details>
     <p v-if="errorMessage" class="error-banner" role="alert">{{ errorMessage }}</p>
     <section v-if="loading && !snapshot" class="loading-panel">Loading Runtime snapshot…</section>
 
-    <section v-if="view === 'quick' && liveImu" class="info-panel imu-lab imu-live" aria-labelledby="imu-live-title">
+    <template v-if="view === 'quick'">
+      <section class="capability-grid">
+        <QuickActionCard v-if="selectedAction" :action="selectedAction" :busy="busyActionId === selectedAction.id" :audio-endpoints="audioEndpoints?.actionId === selectedAction.id ? audioEndpoints : null" @invoke="invokeQuickAction" @refresh-endpoints="refreshAudioEndpoints" @select-endpoint="selectAudioEndpoint" />
+      </section>
+      <p v-if="!selectedAction" class="info-panel">此功能当前不可用，请返回资源列表刷新后重试。</p>
+      <div class="resource-detail-links" aria-label="资源操作入口">
+        <button v-if="selectedActionId?.includes('gamepad') || selectedActionId?.includes('imu')" class="ghost-button" type="button" @click="navigate('controller')">打开手柄与体感面板</button>
+        <button v-if="selectedActionId?.includes('touchpad') && touchpad" class="ghost-button" type="button" @click="navigate('touchpad')">打开触控板面板</button>
+        <button v-if="androidAudio && (selectedActionId?.includes('microphone') || selectedActionId?.includes('speaker'))" class="ghost-button" type="button" @click="navigate('audio-settings')">音频连接设置</button>
+      </div>
+    </template>
+
+    <section v-if="view === 'quick' && selectedCapability" class="info-panel">
+      <p>所属设备：{{ selectedCapability.nodeName }}</p>
+      <p>共享意向：{{ selectedCapability.ports.some(port => port.direction === 'source') ? selectedCapability.selectedForSharing ? '已选择' : '未选择' : '本机接收资源，无此开关' }} · 远程使用者：尚未同步</p>
+      <p v-if="selectedCapability.ports.some(port => port.direction === 'source')">共享选择与运行相互独立。停止当前功能不会取消共享选择，取消共享选择也不会自动停止正在运行的功能。</p>
+    </section>
+    <section v-if="panelActions.length" class="capability-grid" aria-label="面板功能控制">
+      <QuickActionCard v-for="action in panelActions" :key="action.id" :action="action" :busy="busyActionId === action.id" :audio-endpoints="null" @invoke="invokeQuickAction" @refresh-endpoints="refreshAudioEndpoints" @select-endpoint="selectAudioEndpoint" />
+    </section>
+
+    <section v-if="view === 'imu' && liveImu" class="info-panel imu-lab imu-live" aria-labelledby="imu-live-title">
       <header class="imu-lab__header">
         <div>
           <p class="eyebrow">Physical IMU lab · trusted LAN only</p>
@@ -435,24 +588,24 @@ function refreshSnapshot(): void {
       </div>
     </section>
 
-    <section v-if="view === 'quick' && androidAudio" class="info-panel imu-lab" aria-labelledby="android-audio-title">
+    <section v-if="view === 'quick' && androidAudio && (selectedActionId?.includes('microphone') || selectedActionId?.includes('speaker'))" class="info-panel imu-lab" aria-labelledby="android-audio-title">
       <header class="imu-lab__header">
         <div>
           <p class="eyebrow">Android Node · platform-owned audio</p>
-          <h2 id="android-audio-title">本机音频状态</h2>
-          <p>{{ androidAudio.nodeId }} · 麦克风与扬声器生命周期相互独立</p>
+          <h2 id="android-audio-title">{{ selectedActionId?.includes('microphone') ? '麦克风状态' : '扬声器状态' }}</h2>
+          <p>显示实际协商格式与处理帧数；接收效果仍需在另一台设备确认。</p>
         </div>
       </header>
       <div class="imu-lab__grid">
-        <article>
-          <h3>Phone microphone · Source</h3>
+        <article v-if="selectedActionId?.includes('microphone')">
+          <h3>本机声音采集</h3>
           <p><StatusPill :tone="androidAudio.microphone.state === 'active' ? 'success' : androidAudio.microphone.state === 'failed' ? 'danger' : 'warning'" :label="androidAudio.microphone.state" /></p>
           <p class="imu-lab__detail">{{ describeAudio(androidAudio.microphone) }}</p>
           <p class="imu-lab__detail">{{ androidAudio.microphone.framesProcessed }} frames · generation {{ androidAudio.microphone.generation }} · permission {{ androidAudio.microphone.permissionReady ? 'ready' : 'required on Start' }}</p>
           <p v-if="androidAudio.microphone.problemCode" class="error-banner">{{ androidAudio.microphone.problemCode }}</p>
         </article>
-        <article>
-          <h3>Phone speaker · Sink</h3>
+        <article v-if="selectedActionId?.includes('speaker')">
+          <h3>本机声音播放</h3>
           <p><StatusPill :tone="androidAudio.speaker.state === 'active' ? 'success' : androidAudio.speaker.state === 'failed' ? 'danger' : 'warning'" :label="androidAudio.speaker.state" /></p>
           <p class="imu-lab__detail">{{ describeAudio(androidAudio.speaker) }}</p>
           <p class="imu-lab__detail">{{ androidAudio.speaker.framesProcessed }} frames · generation {{ androidAudio.speaker.generation }} · notification {{ androidAudio.speaker.permissionReady ? 'ready' : 'required on Start' }}</p>
@@ -461,7 +614,7 @@ function refreshSnapshot(): void {
       </div>
     </section>
 
-    <section v-if="view === 'quick' && androidCamera" class="info-panel imu-lab" aria-labelledby="android-camera-title">
+    <section v-if="view === 'quick' && androidCamera && selectedActionId?.includes('camera')" class="info-panel imu-lab" aria-labelledby="android-camera-title">
       <header class="imu-lab__header">
         <div>
           <p class="eyebrow">Android Node · Camera2 Source</p>
@@ -486,12 +639,12 @@ function refreshSnapshot(): void {
         </label>
         <button class="ghost-button" type="submit" :disabled="cameraSettingsBusy || ['starting', 'active'].includes(androidCamera.state) || !androidCamera.permissionReady">刷新硬件来源</button>
       </form>
-      <p v-if="!androidCamera.permissionReady" class="gamepad-lab__note">首次在 Quick Actions 启动 Camera 后由 Android 请求权限；停止后即可刷新并选择具体 Camera2 ID/厂商 Zoom 目标。</p>
+      <p v-if="!androidCamera.permissionReady" class="gamepad-lab__note">首次在此页启动摄像头后由 Android 请求权限；停止后即可刷新并选择具体摄像头。</p>
       <p v-if="androidCamera.problemCode" class="error-banner" role="status">{{ androidCamera.problemCode }}</p>
     </section>
 
-    <AndroidAudioConnection v-if="view === 'quick' && androidAudio" :api="api" :state="androidAudio" />
-    <DisplayReceiverPanel v-if="view === 'quick'" :api="api" />
+    <AndroidAudioConnection v-if="(view === 'settings' || view === 'audio-settings') && androidAudio" :key="view" :api="api" :state="androidAudio" :initial-direction="view === 'audio-settings' && selectedActionId === 'capyio.quick-action.android-speaker' ? 'speaker' : 'microphone'" :expanded="view === 'audio-settings'" />
+    <DisplayReceiverPanel v-if="view === 'display'" :api="api" />
 
     <section v-if="view === 'controller' && gamepad" class="info-panel gamepad-lab gamepad-lab--primary" aria-labelledby="gamepad-lab-title">
       <header class="imu-lab__header">
@@ -600,7 +753,7 @@ function refreshSnapshot(): void {
           <button class="ghost-button" type="button" :disabled="touchpadBusy || touchpad.status !== 'active'" @click="updateTouchpad({ contacts: [] })">释放全部触点</button>
         </div>
       </header>
-      <p class="gamepad-lab__note">请先在 Quick Actions 启动 Touchpad surface。页面每帧提交最多 5 个规范化触点的完整状态；移动事件按浏览器帧合并，取消、离开页面和 Stop 都释放全部触点。当前是本机真实触摸输入边界，尚未宣称已通过 Route 到达 Windows Precision Touchpad。</p>
+      <p class="gamepad-lab__note">请先在本机共享的触控板功能详情中启动，再使用此面板。离开面板会释放全部触点，但不会停止后台共享。Windows 是否收到输入需结合接收端状态确认。</p>
       <div class="gamepad-lab__grid">
         <div><h3>Android local touch source</h3><TouchpadSurface :state="touchpad" :disabled="touchpad.status !== 'active'" @update="updateTouchpad" /></div>
         <div>
@@ -615,7 +768,7 @@ function refreshSnapshot(): void {
       </div>
     </section>
 
-    <section v-if="view === 'quick' && snapshot?.imuFixture" class="info-panel imu-lab" aria-labelledby="imu-lab-title">
+    <section v-if="view === 'workspace' && snapshot?.imuFixture" class="info-panel imu-lab" aria-labelledby="imu-lab-title">
       <header class="imu-lab__header">
         <div>
           <p class="eyebrow">IMU StandardPort lab</p>
@@ -642,18 +795,12 @@ function refreshSnapshot(): void {
       </div>
     </section>
 
-    <template v-if="view === 'quick'">
-      <section class="section-heading">
-        <div><p class="eyebrow">Quick Actions</p><h2>按需启动互不耦合的 Route</h2></div>
-        <p>这里隐藏 Adapter 与 Port 细节，只呈现用户要完成的硬件组合。</p>
-      </section>
+    <template v-if="view === 'workspace'">
+      <p class="warning-stack">开发诊断：以下目录可能包含演示数据，不能作为真实设备发现或占用情况的证据。</p>
       <section class="capability-grid">
-        <QuickActionCard v-for="action in quickActions" :key="action.id" :action="action" :busy="busyActionId === action.id" :audio-endpoints="audioEndpoints?.actionId === action.id ? audioEndpoints : null" @invoke="invokeQuickAction" @refresh-endpoints="refreshAudioEndpoints" @select-endpoint="selectAudioEndpoint" />
+        <QuickActionCard v-for="action in quickActions.filter(item => item.simulated)" :key="action.id" :action="action" :busy="busyActionId === action.id" :audio-endpoints="null" @invoke="invokeQuickAction" @refresh-endpoints="refreshAudioEndpoints" @select-endpoint="selectAudioEndpoint" />
         <RouteCard v-for="route in ordinaryQuickRoutes" :key="route.id" :route="route" :busy="busyRouteId === route.id" @toggle="toggleRoute" />
       </section>
-    </template>
-
-    <template v-else-if="view === 'workspace'">
       <section class="section-heading">
         <div><p class="eyebrow">Devices & capabilities</p><h2>共享本机硬件，使用远端能力</h2></div>
         <p>界面按任务分区，但不会把整台 Node 固定成发送端或接收端；实际方向始终属于每个 Port。</p>
@@ -712,7 +859,7 @@ function refreshSnapshot(): void {
       </article>
     </template>
 
-    <section v-if="view !== 'controller' && view !== 'touchpad'" class="lower-grid">
+    <section v-if="view === 'workspace'" class="lower-grid">
       <article class="info-panel">
         <p class="eyebrow">Architecture contract</p><h2>共享语义，隔离平台实现</h2>
         <ol class="contract-list">
@@ -728,6 +875,6 @@ function refreshSnapshot(): void {
       </article>
     </section>
 
-    <footer v-if="view !== 'controller' && view !== 'touchpad'" class="app-footer"><span>CapyIO pre-alpha</span><span>Protocol 1.0 · IMU + input + bidirectional audio labs</span><span>当前明文实验传输仅限可信网络</span></footer>
+    <footer v-if="view === 'settings'" class="app-footer"><span>CapyIO pre-alpha</span><span>当前实验传输仅限可信网络</span></footer>
   </main>
 </template>

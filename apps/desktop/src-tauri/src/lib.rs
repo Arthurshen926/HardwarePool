@@ -13,9 +13,9 @@ use std::{
 
 use capyio_control_host::project_publication_catalog;
 use capyio_core::{
-    AdapterDeploymentMode, Availability, CapabilityClass, CapabilityId, NodeDescriptor,
-    OnlineState, PermissionRequirement, PortDirection, PortRef, QosMode, Route, RouteId,
-    RouteState, SessionId,
+    AdapterDeploymentMode, AuthorizationState, Availability, CapabilityClass, CapabilityId,
+    NodeDescriptor, OnlineState, PermissionRequirement, PortDirection, PortRef, QosMode, Route,
+    RouteId, RouteState, SessionId,
 };
 use capyio_data_plane::{
     BoundedFanout, BoundedJsonlRecorder, ImuSampleV1, NumericImuPanel, RecorderOutcome,
@@ -351,12 +351,16 @@ struct UiCapabilityPort {
 #[serde(rename_all = "camelCase")]
 struct UiRoute {
     id: String,
+    source_capability_id: Option<String>,
+    sink_capability_id: Option<String>,
     title: String,
     summary: String,
     profile: String,
     backend: String,
     state: String,
     active: bool,
+    authorization: &'static str,
+    authorization_expires_at_ms: Option<u64>,
     source: UiPort,
     sink: UiPort,
     format_summary: Option<String>,
@@ -1411,12 +1415,24 @@ fn route_to_ui(route: &Route, local: &NodeDescriptor, peers: &[NodeDescriptor]) 
 
     UiRoute {
         id: route.id.to_string(),
+        source_capability_id: Some(route.source.capability_id.to_string()),
+        sink_capability_id: Some(route.sink.capability_id.to_string()),
         title,
         summary,
         profile: format!("{}/{}", route.profile.name, route.profile.major),
         backend: format!("{:?}", route.backend).to_lowercase(),
         state: route_state_label(route.state).to_owned(),
         active,
+        authorization: match route.authorization {
+            AuthorizationState::Pending => "pending",
+            AuthorizationState::Authorized { .. } => "authorized",
+            AuthorizationState::Denied => "denied",
+            AuthorizationState::Revoked => "revoked",
+        },
+        authorization_expires_at_ms: match route.authorization {
+            AuthorizationState::Authorized { expires_at_ms } => expires_at_ms,
+            _ => None,
+        },
         source,
         sink,
         format_summary,
@@ -1654,6 +1670,22 @@ mod tests {
                 .count(),
             2
         );
+        for route in &dto.routes {
+            let source = runtime
+                .routes
+                .iter()
+                .find(|candidate| candidate.id.to_string() == route.id)
+                .expect("UI Route remains Runtime-owned");
+            assert_eq!(
+                route.source_capability_id.as_deref(),
+                Some(source.source.capability_id.to_string()).as_deref()
+            );
+            assert_eq!(
+                route.sink_capability_id.as_deref(),
+                Some(source.sink.capability_id.to_string()).as_deref()
+            );
+            assert_ne!(route.authorization, "unknown");
+        }
     }
 
     #[test]

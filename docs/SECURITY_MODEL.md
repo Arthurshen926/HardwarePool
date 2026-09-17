@@ -1,5 +1,11 @@
 # CapyIO Security Model
 
+The Android saved-audio-peer readback bridge exposes only a versioned,
+direction-scoped private/overlay IPv4 and UDP-port DTO. It does not expose
+credentials, arbitrary preferences or effective build configuration. The UI
+validates exact keys and bounds; reads never start hardware or establish trust.
+See ADR 1431.
+
 Android display credentials are imported only through the system document
 picker into a native, fixed-schema bundle parser. The WebView receives no URI,
 path or credential bytes. Archives are bounded by entry count, exact root names,

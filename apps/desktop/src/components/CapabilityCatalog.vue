@@ -1,18 +1,23 @@
 <script setup lang="ts">
 import StatusPill from "./StatusPill.vue";
 import type { UiCapability } from "../lib/types";
+import type { UiQuickAction } from "../lib/types";
+import { actionPresentation } from "../lib/resource-navigation";
 
-defineProps<{
+withDefaults(defineProps<{
   catalogId: string;
   eyebrow: string;
   title: string;
   description: string;
   capabilities: UiCapability[];
   busyId: string | null;
-}>();
+  actionBindings?: Record<string, UiQuickAction>;
+}>(), { actionBindings: () => ({}) });
 
 const emit = defineEmits<{
   toggle: [capability: UiCapability, selected: boolean];
+  open: [action: UiQuickAction];
+  inspect: [capability: UiCapability];
 }>();
 
 function toggle(capability: UiCapability, event: Event): void {
@@ -51,19 +56,27 @@ function tone(capability: UiCapability): "success" | "warning" | "danger" {
       <article v-for="capability in capabilities" :key="capability.id" class="hardware-card">
         <header>
           <div>
-            <span class="hardware-card__class">{{ capability.capabilityClass }}</span>
-            <h3>{{ capability.displayName }}</h3>
+            <h3>{{ actionBindings[capability.id] ? actionPresentation(actionBindings[capability.id]!).title : capability.displayName }}</h3>
             <p>{{ capability.nodeName }} · {{ usageLabel(capability) }}</p>
           </div>
           <StatusPill :tone="tone(capability)" :label="capability.availability" />
         </header>
 
+        <template v-if="actionBindings[capability.id]">
+          <p>{{ actionPresentation(actionBindings[capability.id]!).summary }}</p>
+          <p>运行状态 <StatusPill :tone="actionBindings[capability.id]!.status === 'active' ? 'success' : 'neutral'" :label="actionBindings[capability.id]!.status" /></p>
+          <button class="ghost-button" type="button" :aria-label="`${actionPresentation(actionBindings[capability.id]!).title}：配置与使用`" @click="emit('open', actionBindings[capability.id]!)">配置与使用 →</button>
+        </template>
+        <button v-else class="ghost-button" type="button" :aria-label="`${capability.displayName}：查看资源详情`" @click="emit('inspect', capability)">查看资源详情 →</button>
+
+        <details><summary>技术信息</summary>
         <ul class="port-list" aria-label="Capability ports">
           <li v-for="port in capability.ports" :key="port.id">
             <span class="port-direction" :class="`port-direction--${port.direction}`">{{ port.direction }}</span>
             <div><strong>{{ port.displayName }}</strong><small>{{ port.profile }} · {{ port.formats.join(", ") }}</small></div>
           </li>
         </ul>
+        </details>
 
         <footer>
           <label v-if="capability.selectableForSharing" class="share-toggle">
@@ -73,14 +86,14 @@ function tone(capability: UiCapability): "success" | "warning" | "danger" {
               :disabled="busyId === capability.id"
               @change="toggle(capability, $event)"
             >
-            <span>{{ capability.selectedForSharing ? "已加入共享清单" : "加入可发布能力清单" }}</span>
+            <span>{{ capability.selectedForSharing ? "已选为共享资源" : "选择共享此资源" }}</span>
           </label>
-          <span v-else class="hardware-card__note">{{ capability.local ? "方向由 Sink / Control Port 决定" : "目录只读；建立 Route 时再单独授权" }}</span>
-          <span v-if="capability.permissionRequirement !== 'none'" class="hardware-card__permission">{{ capability.permissionRequirement }}</span>
-          <span v-if="capability.simulated" class="hardware-card__fixture">fixture</span>
+          <span v-else class="hardware-card__note">{{ capability.local ? '此资源当前不提供共享选择开关' : '远程资源的使用需要单独授权' }}</span>
+          <span v-if="capability.permissionRequirement !== 'none'" class="hardware-card__permission">{{ { user_confirmation: '启动时需用户授权', foreground_service: '使用时保留后台通知', privileged: '需要系统权限' }[capability.permissionRequirement] }}</span>
+          <span v-if="capability.simulated" class="hardware-card__fixture">演示数据</span>
         </footer>
       </article>
     </div>
-    <p v-else class="empty-state">尚未发现能力。节点上线并完成目录交换后会显示在这里。</p>
+    <p v-else class="empty-state">当前没有可展示的真实资源。</p>
   </section>
 </template>

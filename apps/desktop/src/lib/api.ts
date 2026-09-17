@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import { BrowserMockCapyIOApi } from "./mock";
 import { parseDisplaySenderState } from "./display-control";
+import { parseAudioPeerSettings } from "./audio-peer-settings";
 import type { CapyIOApi, GamepadControlUpdate, QuickActionOperation, TouchpadControlUpdate, UiAndroidAudioState, UiAndroidCameraSettings, UiAudioEndpointCatalog, UiGamepadState, UiLiveImu, UiQuickAction, UiSnapshot, UiTouchpadState, WindowsControllerKind } from "./types";
 
 declare global {
@@ -14,6 +15,7 @@ declare global {
       getGamepadStateJson(): string;
       getTouchpadStateJson(): string;
       getAudioStateJson(): string;
+      getAudioPeerSettingsJson?(direction: string): string;
       getDisplayStateJson?(): string;
       importDisplayProvisioning?(): boolean;
       openDisplayReceiver?(): boolean;
@@ -177,6 +179,11 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
     if (!window.CapyIOAndroid?.configureAudioPeer?.(direction, host, localPort, peerPort, trustedLabConfirmed)) {
       throw new Error("保存失败：请停止该音频功能，检查私有 IPv4 与端口，并确认可信网络限制。旧版 APK 需要更新。");
     }
+  }
+  async getAndroidAudioPeerSettings(direction: "microphone" | "speaker") {
+    const read = window.CapyIOAndroid?.getAudioPeerSettingsJson;
+    if (!read) return null;
+    return parseAudioPeerSettings(window.CapyIOAndroid!.getAudioPeerSettingsJson!(direction), direction);
   }
   async getAndroidCameraSettings(): Promise<UiAndroidCameraSettings | null> {
     const encoded = window.CapyIOAndroid?.getCameraSettingsJson();
@@ -363,6 +370,7 @@ class TauriCapyIOApi implements CapyIOApi {
   getDisplayReceiverState(): Promise<import("./types").UiDisplayReceiverState | null> { return Promise.resolve(null); }
   importDisplayProvisioning(): Promise<void> { return Promise.reject(new Error("请在 Android 设备上导入显示连接包。")); }
   openDisplayReceiver(): Promise<void> { return Promise.reject(new Error("当前平台没有 Android 显示接收页。")); }
+  async getAndroidAudioPeerSettings() { return null; }
   configureAndroidAudioPeer(): Promise<void> {
     return Promise.reject(new Error("请在 Android 设备上配置本机音频连接。"));
   }

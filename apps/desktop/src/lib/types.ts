@@ -1,4 +1,9 @@
 export type BackendMode = "android_node" | "browser_mock" | "tauri_demo";
+export interface UiAndroidAudioPeerSettings {
+  schemaVersion: 1;
+  direction: "microphone" | "speaker";
+  savedPeer: { host: string; localPort: number; peerPort: number } | null;
+}
 
 export type RouteState =
   | "draft"
@@ -27,12 +32,16 @@ export interface UiPort {
 
 export interface UiRoute {
   id: string;
+  sourceCapabilityId: string | null;
+  sinkCapabilityId: string | null;
   title: string;
   summary: string;
   profile: string;
   backend: string;
   state: RouteState;
   active: boolean;
+  authorization: "pending" | "authorized" | "denied" | "revoked" | "unknown";
+  authorizationExpiresAtMs: number | null;
   source: UiPort;
   sink: UiPort;
   formatSummary: string | null;
@@ -423,6 +432,7 @@ export interface CapyIOApi {
   getAudioEndpoints(): Promise<UiAudioEndpointCatalog | null>;
   getAndroidAudioState(): Promise<UiAndroidAudioState | null>;
   configureAndroidAudioPeer(direction: "microphone" | "speaker", host: string, localPort: number, peerPort: number, trustedLabConfirmed: boolean): Promise<void>;
+  getAndroidAudioPeerSettings(direction: "microphone" | "speaker"): Promise<UiAndroidAudioPeerSettings | null>;
   getAndroidCameraSettings(): Promise<UiAndroidCameraSettings | null>;
   refreshAndroidCameraSources(): Promise<UiAndroidCameraSettings>;
   selectAndroidCameraSource(sourceKey: string): Promise<UiAndroidCameraSettings>;
