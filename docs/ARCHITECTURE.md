@@ -103,6 +103,11 @@ interface, rate and transport policy. The shared pure cache already enforces a
 observation handling. Authenticated control admission remains the mandatory
 boundary before Runtime catalog mutation. See ADR 1432.
 
+The platform receive loop must pass each datagram through `DiscoveryIngress`,
+which applies exact decoding and a 256-datagram monotonic one-second budget;
+malformed traffic consumes that budget. This bounds parser and candidate-cache
+work before a later socket implementation chooses interface policy.
+
 `capyio-pairing` classifies each fresh discovery candidate against a bounded
 post-pairing directory. Exact active Node matches yield only a control endpoint,
 TLS server name, certificate fingerprint and opaque platform credential handle;

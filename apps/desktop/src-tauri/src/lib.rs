@@ -21,7 +21,7 @@ use capyio_data_plane::{
     BoundedFanout, BoundedJsonlRecorder, ImuSampleV1, NumericImuPanel, RecorderOutcome,
     parse_imu_fixture_jsonl,
 };
-use capyio_discovery::DiscoveryCandidateSet;
+use capyio_discovery::DiscoveryIngress;
 use capyio_pairing::PairedPeerDirectory;
 use capyio_runtime::NodeRuntime;
 use capyio_sensor_server_adapter::{
@@ -108,7 +108,7 @@ struct DesktopNodeState {
 /// and authenticated connections will update this owner in later slices; the
 /// UI only receives its bounded observation snapshot.
 struct DesktopControlPlaneState {
-    discovery_candidates: DiscoveryCandidateSet,
+    discovery_ingress: DiscoveryIngress,
     paired_peers: PairedPeerDirectory,
     discovery_listening: bool,
     credential_store_ready: bool,
@@ -119,7 +119,7 @@ struct DesktopControlPlaneState {
 impl DesktopControlPlaneState {
     fn new(local_node_id: capyio_core::NodeId) -> Result<Self, String> {
         Ok(Self {
-            discovery_candidates: DiscoveryCandidateSet::new(local_node_id)
+            discovery_ingress: DiscoveryIngress::new(local_node_id)
                 .map_err(|error| error.to_string())?,
             paired_peers: PairedPeerDirectory::new(local_node_id)
                 .map_err(|error| error.to_string())?,
@@ -1388,7 +1388,7 @@ fn to_ui_snapshot(node: &DesktopNodeState, selected: &BTreeSet<CapabilityId>) ->
             } else {
                 "not_connected"
             },
-            discovered_candidate_count: node.control_plane.discovery_candidates.candidates().len(),
+            discovered_candidate_count: node.control_plane.discovery_ingress.candidates().len(),
             paired_peer_count: node.control_plane.paired_peers.peers().len(),
             authenticated_connection_count: node.control_plane.authenticated_connection_count,
         },
@@ -1804,10 +1804,12 @@ mod tests {
         let mut node = DesktopNodeState::demo().expect("demo Runtime bootstrap");
         let peer_id = capyio_core::NodeId::new();
         node.control_plane
-            .discovery_candidates
-            .observe(
+            .discovery_ingress
+            .ingest(
                 Ipv4Addr::new(192, 168, 1, 20).into(),
-                DiscoveryAnnouncement::new(peer_id, 42_420, 7).expect("announcement"),
+                &DiscoveryAnnouncement::new(peer_id, 42_420, 7)
+                    .expect("announcement")
+                    .encode(),
                 100,
             )
             .expect("candidate");

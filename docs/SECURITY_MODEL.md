@@ -985,6 +985,9 @@ excludes names, catalogs, credentials and IP addresses from its fixed record;
 the receiver obtains an address from packet metadata and must authenticate the
 subsequent control connection. A candidate Node ID or nonce grants no peer,
 Session, Capability or Route authority and must never be rendered as paired.
+The shared ingress admits at most 256 discovery datagrams per monotonic
+one-second window, counting malformed traffic toward the same budget; it still
+opens no socket and grants no authority.
 
 The shared UI preferred-peer profile from ADR 1433 contains only one canonical
 private/overlay IPv4. It never stores tokens, credentials, ports or grants and

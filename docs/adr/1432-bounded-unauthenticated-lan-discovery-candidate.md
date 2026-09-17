@@ -30,6 +30,12 @@ metadata, rejects unspecified/loopback/multicast sources and the local Node ID,
 ignores older observations, and distinguishes refresh from a changed process
 nonce. Capacity fails closed rather than silently evicting another candidate.
 
+Before platform socket integration, a deterministic `DiscoveryIngress` adds the
+receive-loop boundary: at most 256 datagrams per monotonic one-second window,
+with malformed datagrams consuming the same budget. Backward time, excess rate
+and malformed frames fail closed before candidate admission. The ingress still
+performs no I/O and selects no UDP address, port or interface.
+
 ## Consequences
 
 Windows and Android can later share one candidate format without placing
@@ -38,7 +44,7 @@ bounded rate/retention/expiry, self-filtering and interface policy. Production
 use additionally requires authenticated encrypted control transport, pairing,
 replay/downgrade defense and explicit catalog/Route authorization.
 
-Seven unit tests cover exact round trip, framing/version/flags, invalid
+Eight unit tests cover exact round trip, framing/version/flags, invalid
 identity/port/nonce rejection, source policy, restart/stale observations and
-capacity/expiry. Warnings-denied Clippy passes without adding an external
-dependency.
+capacity/expiry plus rate-limited ingress. Warnings-denied Clippy passes without
+adding an external dependency.

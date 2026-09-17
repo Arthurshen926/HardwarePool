@@ -18,6 +18,8 @@ pub const DISCOVERY_VERSION: u8 = 1;
 const MAGIC: [u8; 4] = *b"CPYD";
 pub const MAX_DISCOVERY_CANDIDATES: usize = 64;
 pub const DISCOVERY_CANDIDATE_TTL_MS: u64 = 15_000;
+pub const DISCOVERY_RATE_WINDOW_MS: u64 = 1_000;
+pub const MAX_DISCOVERY_DATAGRAMS_PER_WINDOW: u16 = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DiscoveryAnnouncement {
@@ -114,6 +116,16 @@ pub enum DiscoveryError {
     CandidateCapacityReached,
 }
 
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+pub enum DiscoveryIngressError {
+    #[error("discovery observation time moved backwards")]
+    NonMonotonicTime,
+    #[error("discovery datagram rate limit exceeded")]
+    RateLimitExceeded,
+    #[error(transparent)]
+    Candidate(#[from] DiscoveryError),
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DiscoveryCandidate {
     pub node_id: NodeId,
@@ -204,6 +216,60 @@ impl DiscoveryCandidateSet {
 
     pub fn candidates(&self) -> impl ExactSizeIterator<Item = &DiscoveryCandidate> {
         self.candidates.values()
+    }
+}
+
+/// Bounded platform-host ingress placed directly behind a UDP receive loop.
+/// It performs no I/O and counts malformed packets toward the fixed rate limit.
+#[derive(Clone, Debug)]
+pub struct DiscoveryIngress {
+    candidates: DiscoveryCandidateSet,
+    window_started_ms: Option<u64>,
+    datagrams_in_window: u16,
+}
+
+impl DiscoveryIngress {
+    pub fn new(local_node_id: NodeId) -> Result<Self, DiscoveryError> {
+        Ok(Self {
+            candidates: DiscoveryCandidateSet::new(local_node_id)?,
+            window_started_ms: None,
+            datagrams_in_window: 0,
+        })
+    }
+
+    pub fn ingest(
+        &mut self,
+        source_ip: IpAddr,
+        datagram: &[u8],
+        observed_at_ms: u64,
+    ) -> Result<ObserveOutcome, DiscoveryIngressError> {
+        match self.window_started_ms {
+            Some(started) if observed_at_ms < started => {
+                return Err(DiscoveryIngressError::NonMonotonicTime);
+            }
+            Some(started) if observed_at_ms.saturating_sub(started) >= DISCOVERY_RATE_WINDOW_MS => {
+                self.window_started_ms = Some(observed_at_ms);
+                self.datagrams_in_window = 0;
+            }
+            None => self.window_started_ms = Some(observed_at_ms),
+            Some(_) => {}
+        }
+        if self.datagrams_in_window >= MAX_DISCOVERY_DATAGRAMS_PER_WINDOW {
+            return Err(DiscoveryIngressError::RateLimitExceeded);
+        }
+        self.datagrams_in_window += 1;
+        let announcement = DiscoveryAnnouncement::decode(datagram)?;
+        self.candidates
+            .observe(source_ip, announcement, observed_at_ms)
+            .map_err(Into::into)
+    }
+
+    pub fn expire(&mut self, now_ms: u64) -> usize {
+        self.candidates.expire(now_ms)
+    }
+
+    pub fn candidates(&self) -> impl ExactSizeIterator<Item = &DiscoveryCandidate> {
+        self.candidates.candidates()
     }
 }
 
@@ -391,5 +457,44 @@ mod tests {
             MAX_DISCOVERY_CANDIDATES
         );
         assert_eq!(set.candidates().len(), 0);
+    }
+
+    #[test]
+    fn ingress_decodes_and_rate_limits_all_datagrams_before_candidate_admission() {
+        let local = NodeId::new();
+        let remote = NodeId::new();
+        let mut ingress = DiscoveryIngress::new(local).expect("ingress");
+        let valid = DiscoveryAnnouncement::new(remote, 42_420, 1)
+            .expect("announcement")
+            .encode();
+        assert_eq!(
+            ingress.ingest("192.168.1.4".parse().expect("IP"), &valid, 100),
+            Ok(ObserveOutcome::Added)
+        );
+        for _ in 1..MAX_DISCOVERY_DATAGRAMS_PER_WINDOW {
+            assert!(matches!(
+                ingress.ingest("192.168.1.4".parse().expect("IP"), b"bad", 100),
+                Err(DiscoveryIngressError::Candidate(
+                    DiscoveryError::InvalidLength(3)
+                ))
+            ));
+        }
+        assert_eq!(
+            ingress.ingest("192.168.1.4".parse().expect("IP"), &valid, 100),
+            Err(DiscoveryIngressError::RateLimitExceeded)
+        );
+        assert_eq!(
+            ingress.ingest("192.168.1.4".parse().expect("IP"), &valid, 99),
+            Err(DiscoveryIngressError::NonMonotonicTime)
+        );
+        assert_eq!(
+            ingress.ingest(
+                "192.168.1.4".parse().expect("IP"),
+                &valid,
+                100 + DISCOVERY_RATE_WINDOW_MS
+            ),
+            Ok(ObserveOutcome::Refreshed)
+        );
+        assert_eq!(ingress.candidates().len(), 1);
     }
 }
