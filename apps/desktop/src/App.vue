@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 
 import RouteCard from "./components/RouteCard.vue";
 import AndroidAudioConnection from "./components/AndroidAudioConnection.vue";
@@ -11,6 +11,7 @@ import QuickActionCard from "./components/QuickActionCard.vue";
 import StatusPill from "./components/StatusPill.vue";
 import TouchpadSurface from "./components/TouchpadSurface.vue";
 import { createCapyIOApi } from "./lib/api";
+import { selectDiscoveryInterface } from "./lib/discovery-interfaces";
 import { clearConnectionProfile, readConnectionProfile, saveConnectionProfile } from "./lib/connection-profile";
 import { actionPresentation, backResourceNavigation, createResourceNavigation, initialResourceView, isHomeView, localResourceBindings, moveResourceNavigation, peerResourceGroups, resourceActions, type ResourceView } from "./lib/resource-navigation";
 import type { DsuProjectionMode, GamepadControlUpdate, QuickActionOperation, TouchpadControlUpdate, UiAndroidAudioCapability, UiAndroidAudioState, UiAndroidCameraSettings, UiAudioEndpointCatalog, UiCapability, UiGamepadState, UiLiveImu, UiQuickAction, UiRoute, UiSnapshot, UiTouchpadState, WindowsControllerKind } from "./lib/types";
@@ -98,6 +99,9 @@ const preferredPeerHost = ref(initialPreferredPeerHost);
 const lastSavedPreferredPeerHost = ref(initialPreferredPeerHost);
 const connectionProfileMessage = ref(initialConnectionProfileMessage);
 const discoveryInterfaceIpv4 = ref("");
+const discoveryInterfaces = ref<import("./lib/types").UiDiscoveryInterface[]>([]);
+const interfaceBusy = ref(false);
+const interfaceMessage = ref("");
 const discoveryBusy = ref(false);
 const discoveryMessage = ref("");
 const gamepadAndroidHost = ref(initialPreferredPeerHost);
@@ -149,6 +153,7 @@ function openAndroidNativeDiagnostics(): void {
 }
 
 async function startDiscoveryListener(): Promise<void> {
+  if (discoveryBusy.value || interfaceBusy.value) return;
   discoveryBusy.value = true;
   discoveryMessage.value = "";
   try {
@@ -167,6 +172,27 @@ async function stopDiscoveryListener(): Promise<void> {
   } catch (error) { discoveryMessage.value = normalizeError(error); }
   finally { discoveryBusy.value = false; }
 }
+
+async function refreshDiscoveryInterfaces(): Promise<void> {
+  if (interfaceBusy.value || discoveryBusy.value || controlPlane.value?.discoveryState === "listening") return;
+  interfaceBusy.value = true;
+  interfaceMessage.value = "正在读取本机网卡…";
+  try {
+    discoveryInterfaces.value = await api.getDiscoveryInterfaces();
+    discoveryInterfaceIpv4.value = selectDiscoveryInterface(discoveryInterfaces.value, discoveryInterfaceIpv4.value);
+    interfaceMessage.value = discoveryInterfaces.value.length === 0 ? "未找到可用 IPv4 网卡，请连接网络后刷新。"
+      : discoveryInterfaceIpv4.value ? "已选本机地址；启动发现不会自动配对或开启硬件。"
+        : "检测到多个本机地址，请选择与另一台设备相通的网络。";
+  } catch (error) {
+    discoveryInterfaces.value = [];
+    discoveryInterfaceIpv4.value = "";
+    interfaceMessage.value = normalizeError(error);
+  } finally { interfaceBusy.value = false; }
+}
+
+watch([view, () => snapshot.value?.backendMode], () => {
+  if (view.value === "settings" && snapshot.value?.backendMode === "tauri_demo") void refreshDiscoveryInterfaces();
+});
 
 async function load(): Promise<void> {
   loading.value = true;
@@ -589,14 +615,20 @@ function refreshSnapshot(): void {
         <div><dt>能力目录交换</dt><dd>{{ catalogExchangeStatus }}</dd></div>
       </dl>
       <form v-if="snapshot?.backendMode === 'tauri_demo'" class="connection-profile-form" @submit.prevent="startDiscoveryListener">
-        <label>发现监听使用的本机 IPv4 网卡地址
-          <input v-model="discoveryInterfaceIpv4" required maxlength="15" inputmode="decimal" autocomplete="off" placeholder="例如 192.168.1.10" :disabled="controlPlane?.discoveryState === 'listening' || discoveryBusy">
+        <label>发现附近设备使用的本机网络
+          <select v-model="discoveryInterfaceIpv4" required :disabled="controlPlane?.discoveryState === 'listening' || discoveryBusy || interfaceBusy">
+            <option disabled value="">请选择本机网络</option>
+            <option v-for="item in discoveryInterfaces" :key="`${item.interfaceIndex}:${item.ipv4}`" :value="item.ipv4">{{ item.ipv4 }} · 网卡 {{ item.interfaceIndex }}</option>
+          </select>
         </label>
         <div>
-          <button class="primary-button" type="submit" :disabled="controlPlane?.discoveryState === 'listening' || discoveryBusy">启动发现</button>
+          <button class="ghost-button" type="button" :disabled="controlPlane?.discoveryState === 'listening' || discoveryBusy || interfaceBusy" @click="refreshDiscoveryInterfaces">刷新网卡</button>
+          <button class="primary-button" type="submit" :disabled="!discoveryInterfaceIpv4 || controlPlane?.discoveryState === 'listening' || discoveryBusy || interfaceBusy">启动发现</button>
           <button class="ghost-button" type="button" :disabled="controlPlane?.discoveryState !== 'listening' || discoveryBusy" @click="stopDiscoveryListener">停止发现</button>
         </div>
-        <p role="status" aria-live="polite">{{ discoveryMessage || '当前先显式选择本机网卡；自动枚举与默认选择仍待接入。' }}</p>
+        <p role="status" aria-live="polite">{{ interfaceMessage }}</p>
+        <p role="status" aria-live="polite">{{ discoveryMessage }}</p>
+        <p>这里选择的是本机地址，不是手机的无线调试端口。自动发现仅覆盖支持组播的网络；VPN、访客 Wi-Fi 或网络隔离可能阻止发现。</p>
       </form>
       <p>当前仍需按功能配置连接。统一配对尚不可用；保存首选地址或启动发现不会自动开始共享硬件。</p>
       <button class="ghost-button" type="button" @click="navigate('controller')">手柄连接设置</button>

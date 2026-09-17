@@ -43,6 +43,7 @@ mod display_control;
 mod gamepad_lab;
 mod microphone_quick_action;
 pub mod micyou_runtime;
+mod network_interfaces;
 mod physical_imu_runtime;
 mod quick_actions;
 mod windows_gamepad_host;
@@ -526,6 +527,11 @@ fn get_snapshot(state: State<'_, AppState>) -> Result<UiSnapshot, String> {
 }
 
 #[tauri::command]
+fn get_discovery_interfaces() -> Result<Vec<network_interfaces::DiscoveryInterface>, String> {
+    network_interfaces::enumerate()
+}
+
+#[tauri::command]
 fn start_discovery(
     request: StartDiscoveryRequest,
     state: State<'_, AppState>,
@@ -534,6 +540,12 @@ fn start_discovery(
         .interface_ipv4
         .parse::<std::net::Ipv4Addr>()
         .map_err(|_| "discovery interface must be a canonical IPv4 address".to_owned())?;
+    if !network_interfaces::enumerate()?
+        .iter()
+        .any(|item| item.ipv4 == request.interface_ipv4)
+    {
+        return Err("selected interface is no longer available; refresh the interface list".into());
+    }
     let mut controller = state
         .discovery_controller
         .lock()
@@ -1377,6 +1389,7 @@ pub fn run() {
             display_control::stop_display_sender,
             get_snapshot,
             start_discovery,
+            get_discovery_interfaces,
             stop_discovery,
             set_route,
             set_local_capability_shared,

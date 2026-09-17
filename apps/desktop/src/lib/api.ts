@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { BrowserMockCapyIOApi } from "./mock";
 import { parseDisplaySenderState } from "./display-control";
 import { parseAudioPeerSettings } from "./audio-peer-settings";
+import { parseDiscoveryInterfaces } from "./discovery-interfaces";
 import type { CapyIOApi, GamepadControlUpdate, QuickActionOperation, TouchpadControlUpdate, UiAndroidAudioState, UiAndroidCameraSettings, UiAudioEndpointCatalog, UiGamepadState, UiLiveImu, UiQuickAction, UiSnapshot, UiTouchpadState, WindowsControllerKind } from "./types";
 
 declare global {
@@ -34,6 +35,7 @@ declare global {
 }
 
 class AndroidNodeCapyIOApi implements CapyIOApi {
+  async getDiscoveryInterfaces() { return []; }
   async getDisplaySenderState(): Promise<import("./types").UiDisplaySenderState | null> { return null; }
   async startDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { throw new Error("本机不提供 Windows 显示发送控制。"); }
   async stopDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { throw new Error("本机不提供 Windows 显示发送控制。"); }
@@ -278,6 +280,7 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
 }
 
 class TauriCapyIOApi implements CapyIOApi {
+  async getDiscoveryInterfaces() { return parseDiscoveryInterfaces(await invoke("get_discovery_interfaces")); }
   async getDisplaySenderState(): Promise<import("./types").UiDisplaySenderState | null> { return parseDisplaySenderState(await invoke("get_display_sender_state")); }
   async startDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { return parseDisplaySenderState(await invoke("start_display_sender")); }
   async stopDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { return parseDisplaySenderState(await invoke("stop_display_sender")); }

@@ -424,6 +424,7 @@ export interface UiDisplaySenderState {
 }
 
 export interface CapyIOApi {
+  getDiscoveryInterfaces(): Promise<UiDiscoveryInterface[]>;
   getDisplaySenderState(): Promise<UiDisplaySenderState | null>;
   startDisplaySender(): Promise<UiDisplaySenderState | null>;
   stopDisplaySender(): Promise<UiDisplaySenderState | null>;
@@ -463,4 +464,9 @@ export interface CapyIOApi {
   selectAndroidCameraSource(sourceKey: string): Promise<UiAndroidCameraSettings>;
   selectAndroidCameraQuality(quality: UiAndroidCameraSettings["quality"]): Promise<UiAndroidCameraSettings>;
   selectAudioEndpoint(actionId: string, selectionToken: string): Promise<UiQuickAction>;
+}
+
+export interface UiDiscoveryInterface {
+  ipv4: string;
+  interfaceIndex: number;
 }

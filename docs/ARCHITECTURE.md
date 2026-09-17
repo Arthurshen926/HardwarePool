@@ -121,6 +121,11 @@ separate control-plane owner. The UI supplies a reviewed interface address and
 the worker does not advertise until a real authenticated control server port
 exists. See ADR 1440.
 
+ADR 1443 replaces manual discovery-address entry with a bounded read-only
+Windows IP Helper inventory. The shared UI defaults only a single available
+address, and the host rechecks membership before opening the listener. It does
+not infer peer identity or reachability from a local interface.
+
 `capyio-pairing` classifies each fresh discovery candidate against a bounded
 post-pairing directory. Exact active Node matches yield only a control endpoint,
 TLS server name, certificate fingerprint and opaque platform credential handle;

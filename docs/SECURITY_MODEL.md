@@ -1,5 +1,11 @@
 # CapyIO Security Model
 
+The ADR 1443 Windows discovery interface command is parameter-free and read-only.
+It returns at most 64 local IPv4/index pairs from bounded IP Helper output,
+never credentials, MAC addresses, gateways or DNS settings. Starting a listener
+rechecks address membership. Enumeration supplies neither peer trust nor network
+reachability and does not change firewall or adapter configuration.
+
 The Android saved-audio-peer readback bridge exposes only a versioned,
 direction-scoped private/overlay IPv4 and UDP-port DTO. It does not expose
 credentials, arbitrary preferences or effective build configuration. The UI

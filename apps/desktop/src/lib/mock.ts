@@ -200,6 +200,7 @@ export class BrowserMockCapyIOApi implements CapyIOApi {
     return structuredClone(this.snapshot);
   }
 
+  async getDiscoveryInterfaces() { return []; }
   startDiscovery(): Promise<UiSnapshot> { return Promise.reject(new Error("模拟界面不打开网络监听。")); }
   stopDiscovery(): Promise<UiSnapshot> { return Promise.reject(new Error("模拟界面没有真实发现监听。")); }
 

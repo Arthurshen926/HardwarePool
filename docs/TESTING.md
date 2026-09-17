@@ -1,5 +1,11 @@
 # CapyIO Testing Strategy
 
+ADR 1443 adds read-only Windows interface inventory and shared UI selection
+tests. Run `cargo test -p capyio-desktop network_interfaces` and
+`node --test scripts/discovery_interfaces_ui.test.mjs`. These cover bounded
+enumeration, excluded address/state classes, malformed DTOs, ambiguous-network
+selection and stale-choice removal, not multicast delivery or peer pairing.
+
 ## Principles
 
 - Tests prove explicit requirements and failure isolation.
