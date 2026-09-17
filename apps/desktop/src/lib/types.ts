@@ -424,6 +424,7 @@ export interface UiDisplaySenderState {
 }
 
 export interface CapyIOApi {
+  getDiscoveryCandidates(): Promise<UiDiscoveryCandidate[]>;
   getDiscoveryInterfaces(): Promise<UiDiscoveryInterface[]>;
   getDisplaySenderState(): Promise<UiDisplaySenderState | null>;
   startDisplaySender(): Promise<UiDisplaySenderState | null>;
@@ -469,4 +470,11 @@ export interface CapyIOApi {
 export interface UiDiscoveryInterface {
   ipv4: string;
   interfaceIndex: number;
+}
+
+export interface UiDiscoveryCandidate {
+  nodeId: string;
+  host: string;
+  controlPort: number;
+  lastSeenAgeMs: number;
 }

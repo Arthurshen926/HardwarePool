@@ -1,5 +1,11 @@
 # CapyIO Security Model
 
+The ADR 1446 discovered-device UI exposes only bounded, expiring observations
+from the existing ingress. Node IDs and endpoints remain unauthenticated hints;
+they cannot invoke pairing, connect, grant a resource or start a worker. No
+broadcast-provided name or HTML is rendered, and no nonce or credential reaches
+the DTO. Candidates remain visually separate from admitted resource catalogs.
+
 The ADR 1443 Windows discovery interface command is parameter-free and read-only.
 It returns at most 64 local IPv4/index pairs from bounded IP Helper output,
 never credentials, MAC addresses, gateways or DNS settings. Starting a listener

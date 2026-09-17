@@ -104,6 +104,8 @@ const interfaceBusy = ref(false);
 const interfaceMessage = ref("");
 const discoveryBusy = ref(false);
 const discoveryMessage = ref("");
+const discoveryCandidates = ref<import("./lib/types").UiDiscoveryCandidate[]>([]);
+const discoveryCandidatesError = ref("");
 const gamepadAndroidHost = ref(initialPreferredPeerHost);
 const gamepadAndroidToken = ref("");
 const gamepadAndroidBusy = ref(false);
@@ -218,10 +220,21 @@ async function refreshCatalog(): Promise<void> {
   catalogRefreshing.value = true;
   errorMessage.value = "";
   try {
+    await refreshDiscoveryCandidates();
     snapshot.value = await api.getSnapshot();
     catalogUpdatedAt.value = new Date();
   } catch (error) { errorMessage.value = normalizeError(error); }
   finally { catalogRefreshing.value = false; }
+}
+
+async function refreshDiscoveryCandidates(): Promise<void> {
+  try {
+    discoveryCandidates.value = await api.getDiscoveryCandidates();
+    discoveryCandidatesError.value = "";
+  } catch (error) {
+    discoveryCandidates.value = [];
+    discoveryCandidatesError.value = normalizeError(error);
+  }
 }
 
 async function refreshAudioEndpoints(): Promise<void> {
@@ -532,6 +545,21 @@ function refreshSnapshot(): void {
       <p v-if="!androidNode" class="info-panel">Windows 的真实本机硬件目录尚未接入。演示目录位于设置中的开发诊断。</p>
     </template>
     <template v-if="view === 'remote'">
+      <section v-if="snapshot?.backendMode === 'tauri_demo'" class="info-panel" aria-labelledby="discovered-devices-title">
+        <h2 id="discovered-devices-title">发现的设备</h2>
+        <p>以下是网络广播中的候选，不是已连接节点；身份尚未认证，不能据此使用硬件。首次配对入口尚未接通。</p>
+        <p v-if="discoveryCandidatesError" role="alert">{{ discoveryCandidatesError }}</p>
+        <p v-else-if="!discoveryCandidates.length">{{ controlPlane?.discoveryState === 'listening' ? '暂未发现设备。对端需发布发现广播，且网络需允许组播；当前 Android 版本尚未发布此广播。' : '发现监听未运行或候选已过期。请先到设置选择本机网络并启动发现。' }}</p>
+        <ul v-else class="discovery-candidate-list">
+          <li v-for="candidate in discoveryCandidates" :key="candidate.nodeId">
+            <strong>未认证设备</strong>
+            <span>{{ candidate.host }} · 控制端口 {{ candidate.controlPort }}</span>
+            <small>节点 {{ candidate.nodeId }}</small>
+            <small>最近 {{ Math.floor(candidate.lastSeenAgeMs / 1000) }} 秒内收到广播 · 不代表在线或已配对</small>
+          </li>
+        </ul>
+        <button type="button" class="ghost-button" @click="navigate('settings')">发现与连接设置</button>
+      </section>
       <section class="catalog-toolbar" aria-label="远程资源目录状态">
         <div>
           <strong>{{ realPeerGroups.length }} 个含资源的远程节点</strong>

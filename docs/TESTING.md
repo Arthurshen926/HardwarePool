@@ -1,5 +1,10 @@
 # CapyIO Testing Strategy
 
+ADR 1446 adds the desktop candidate observer regression (including expiry after
+listener Stop) and `node --test scripts/discovery_candidates_ui.test.mjs` for
+bounded untrusted candidate readback. These checks do not establish physical
+discovery, pairing or a usable remote resource.
+
 ADR 1445 uses real loopback mTLS connections with synthetic catalogs to test
 bidirectional publication-filtered catalog exchange and Runtime admission,
 deselection updates, peer loss between receive/apply, cross-link work rejection

@@ -1380,3 +1380,19 @@ button:disabled {
     width: 100%;
   }
 }
+.discovery-candidate-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 0.75rem;
+  list-style: none;
+  padding: 0;
+}
+
+.discovery-candidate-list li {
+  display: grid;
+  gap: 0.4rem;
+  border: 1px solid currentColor;
+  border-radius: 0.75rem;
+  padding: 0.8rem;
+  overflow-wrap: anywhere;
+}

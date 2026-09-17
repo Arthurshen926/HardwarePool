@@ -531,6 +531,44 @@ fn get_discovery_interfaces() -> Result<Vec<network_interfaces::DiscoveryInterfa
     network_interfaces::enumerate()
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UiDiscoveryCandidate {
+    node_id: String,
+    host: String,
+    control_port: u16,
+    last_seen_age_ms: u64,
+}
+
+fn discovery_candidates(
+    control: &mut DesktopControlPlaneState,
+    now_ms: u64,
+) -> Vec<UiDiscoveryCandidate> {
+    control.discovery_ingress.expire(now_ms);
+    control
+        .discovery_ingress
+        .candidates()
+        .map(|candidate| UiDiscoveryCandidate {
+            node_id: candidate.node_id.to_string(),
+            host: candidate.endpoint.ip().to_string(),
+            control_port: candidate.endpoint.port(),
+            last_seen_age_ms: now_ms.saturating_sub(candidate.last_seen_ms),
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn get_discovery_candidates(
+    state: State<'_, AppState>,
+) -> Result<Vec<UiDiscoveryCandidate>, String> {
+    let mut control = state
+        .control_plane
+        .lock()
+        .map_err(|_| "control-plane state lock poisoned")?;
+    let now_ms = u64::try_from(control.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+    Ok(discovery_candidates(&mut control, now_ms))
+}
+
 #[tauri::command]
 fn start_discovery(
     request: StartDiscoveryRequest,
@@ -1390,6 +1428,7 @@ pub fn run() {
             get_snapshot,
             start_discovery,
             get_discovery_interfaces,
+            get_discovery_candidates,
             stop_discovery,
             set_route,
             set_local_capability_shared,
@@ -2010,6 +2049,33 @@ mod tests {
         assert_eq!(dto.control_plane.discovered_candidate_count, 1);
         assert_eq!(dto.control_plane.paired_peer_count, 1);
         assert_eq!(dto.control_plane.authenticated_connection_count, 1);
+    }
+
+    #[test]
+    fn discovered_device_observer_expires_candidates_even_after_listener_stop() {
+        use capyio_discovery::{DISCOVERY_CANDIDATE_TTL_MS, DiscoveryAnnouncement};
+        let local = capyio_core::NodeId::new();
+        let peer = capyio_core::NodeId::new();
+        let mut control = DesktopControlPlaneState::new(local).unwrap();
+        control
+            .discovery_ingress
+            .ingest(
+                Ipv4Addr::new(192, 168, 1, 20).into(),
+                &DiscoveryAnnouncement::new(peer, 42420, 7).unwrap().encode(),
+                100,
+            )
+            .unwrap();
+        let observed = discovery_candidates(&mut control, 200);
+        assert_eq!(observed.len(), 1);
+        assert_eq!(observed[0].node_id, peer.to_string());
+        assert_eq!(observed[0].host, "192.168.1.20");
+        assert_eq!(observed[0].control_port, 42420);
+        assert_eq!(observed[0].last_seen_age_ms, 100);
+        assert!(!control.discovery_listening);
+        assert_eq!(control.paired_peers.peers().len(), 0);
+        assert_eq!(control.authenticated_connection_count, 0);
+        assert!(discovery_candidates(&mut control, 101 + DISCOVERY_CANDIDATE_TTL_MS).is_empty());
+        assert_eq!(control.discovery_ingress.candidates().len(), 0);
     }
 
     #[test]
