@@ -6,6 +6,7 @@ import android.os.Bundle;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
@@ -90,11 +91,13 @@ public final class AndroidCredentialStoreInstrumentation extends Instrumentation
         AndroidCredentialStore store = new AndroidCredentialStore(getTargetContext());
         store.remove(HANDLE);
         try {
-            store.put(HANDLE, "first generation".getBytes(StandardCharsets.UTF_8));
-            requireEquals("first generation", new String(store.load(HANDLE), StandardCharsets.UTF_8));
+            byte[] first = credentialBundle("first generation");
+            store.put(HANDLE, first);
+            require(Arrays.equals(first, store.load(HANDLE)), "first credential must round trip");
 
-            store.put(HANDLE, "second generation".getBytes(StandardCharsets.UTF_8));
-            requireEquals("second generation", new String(store.load(HANDLE), StandardCharsets.UTF_8));
+            byte[] second = credentialBundle("second generation");
+            store.put(HANDLE, second);
+            require(Arrays.equals(second, store.load(HANDLE)), "second credential must round trip");
 
             File file = credentialFile();
             byte[] protectedBytes = Files.readAllBytes(file.toPath());
@@ -135,12 +138,38 @@ public final class AndroidCredentialStoreInstrumentation extends Instrumentation
         } catch (AndroidCredentialStore.CredentialStoreException expected) {
             requireEquals("credential size is invalid", expected.getMessage());
         }
+        try {
+            store.put(HANDLE, "arbitrary plaintext".getBytes(StandardCharsets.UTF_8));
+            throw new AssertionError("untyped credential must be rejected");
+        } catch (AndroidCredentialStore.CredentialStoreException expected) {
+            requireEquals("credential protection failed", expected.getMessage());
+        }
     }
 
     private File credentialFile() {
         return new File(getTargetContext().getNoBackupFilesDir(),
                 "pairing/credentials-v1/"
                         + HANDLE.substring("android-keystore:".length()) + ".aksv1");
+    }
+
+    private static byte[] credentialBundle(String privateKey) {
+        byte[] certificate = "leaf certificate".getBytes(StandardCharsets.UTF_8);
+        byte[] key = privateKey.getBytes(StandardCharsets.UTF_8);
+        byte[] root = "peer trust root".getBytes(StandardCharsets.UTF_8);
+        ByteBuffer output = ByteBuffer.allocate(
+                12 + 4 + certificate.length + 4 + key.length + 4 + root.length);
+        output.put("CPYCRD01".getBytes(StandardCharsets.US_ASCII));
+        output.put((byte) 1);
+        output.put(new byte[3]);
+        putComponent(output, certificate);
+        putComponent(output, key);
+        putComponent(output, root);
+        return output.array();
+    }
+
+    private static void putComponent(ByteBuffer output, byte[] component) {
+        output.putInt(component.length);
+        output.put(component);
     }
 
     private static void require(boolean condition, String message) {

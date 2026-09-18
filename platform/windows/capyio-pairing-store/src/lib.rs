@@ -11,6 +11,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use capyio_control_credentials::ControlCredentialBundle;
 use capyio_core::NodeId;
 use capyio_pairing::{CredentialHandle, MAX_PAIRED_DIRECTORY_JSON_BYTES, PairedPeerDirectory};
 use capyio_windows_credential_protection::{
@@ -91,6 +92,27 @@ impl WindowsPairingStore {
         let bytes = read_bounded_optional(&path, MAX_PROTECTED_CREDENTIAL_BYTES)?
             .ok_or(PairingStoreError::CredentialNotFound)?;
         protection::unprotect(&bytes).map_err(Into::into)
+    }
+
+    pub fn put_control_credential(
+        &self,
+        handle: &CredentialHandle,
+        bundle: &ControlCredentialBundle,
+    ) -> Result<(), PairingStoreError> {
+        let mut encoded = bundle.encode()?;
+        let result = self.put_credential(handle, &encoded);
+        encoded.fill(0);
+        result
+    }
+
+    pub fn load_control_credential(
+        &self,
+        handle: &CredentialHandle,
+    ) -> Result<ControlCredentialBundle, PairingStoreError> {
+        let mut plaintext = self.load_credential(handle)?;
+        let result = ControlCredentialBundle::decode(&plaintext).map_err(Into::into);
+        plaintext.fill(0);
+        result
     }
 
     fn credential_path(&self, handle: &CredentialHandle) -> Result<PathBuf, PairingStoreError> {
@@ -217,6 +239,8 @@ pub enum PairingStoreError {
     Pairing(#[from] capyio_pairing::PairingError),
     #[error(transparent)]
     Protection(#[from] protection::CredentialProtectionError),
+    #[error(transparent)]
+    Credential(#[from] capyio_control_credentials::ControlCredentialError),
 }
 
 #[cfg(test)]

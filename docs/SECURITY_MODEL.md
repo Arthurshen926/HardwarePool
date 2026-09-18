@@ -1090,6 +1090,18 @@ load retains no partially accepted record and does not fall back to empty.
 `ready` with zero peers is storage availability, not trust; credential lookup,
 TLS, discovery and Sessions remain inactive.
 
+ADR 1453 defines the only typed control-identity payload accepted by the new
+platform-store-to-TLS path: a bounded certificate chain, private key and
+peer-specific CA with exact binary consumption. Decoded components are owned by
+a drop-clearing Rust value, and Windows clears temporary encoded/decrypted
+buffers. Android validates before creating a Keystore entry and after AEAD
+decryption, preventing authenticated legacy arbitrary bytes from becoming TLS
+configuration. These measures limit ordinary memory lifetime but do not promise
+forensic erasure after allocator or TLS-library copies. The bundle has no peer
+authority without the separately stored exact leaf fingerprint, active paired
+record and successful TLS/Session binding. Issuance, rotation, recovery and
+revocation remain absent.
+
 ```text
 requesting_node
 providing_node

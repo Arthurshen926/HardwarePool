@@ -343,6 +343,7 @@ name = "capyio-android-jni"
 version = "0.1.0"
 dependencies = [
  "capyio-android-host",
+ "capyio-control-credentials",
  "capyio-core",
  "capyio-input",
  "capyio-pairing",
@@ -370,6 +371,13 @@ dependencies = [
  "prost",
  "thiserror 2.0.20",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "capyio-control-credentials"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -401,6 +409,7 @@ dependencies = [
 name = "capyio-control-tls"
 version = "0.1.0"
 dependencies = [
+ "capyio-control-credentials",
  "capyio-control-host",
  "capyio-core",
  "capyio-pairing",
@@ -810,6 +819,7 @@ dependencies = [
 name = "capyio-windows-pairing-store"
 version = "0.1.0"
 dependencies = [
+ "capyio-control-credentials",
  "capyio-core",
  "capyio-pairing",
  "capyio-windows-credential-protection",

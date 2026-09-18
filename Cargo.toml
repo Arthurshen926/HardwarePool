@@ -16,6 +16,7 @@ members = [
     "crates/capyio-protocol",
     "crates/capyio-control-host",
     "crates/capyio-control-tls",
+    "crates/capyio-control-credentials",
     "crates/capyio-control-link",
     "crates/capyio-discovery",
     "crates/capyio-discovery-udp",

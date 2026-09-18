@@ -1,5 +1,6 @@
 use std::{fs, path::PathBuf};
 
+use capyio_control_credentials::ControlCredentialBundle;
 use capyio_core::NodeId;
 use capyio_pairing::{
     CertificateFingerprint, CredentialHandle, PairedPeerDirectory, PairedPeerRecord,
@@ -133,4 +134,32 @@ fn dpapi_credential_roundtrip_replaces_atomically_and_is_user_scoped() {
     );
     let credential_dir = temp.0.join("CapyIO/Control/Pairing/credentials-v1");
     assert_eq!(fs::read_dir(credential_dir).unwrap().count(), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn typed_control_credential_roundtrip_rejects_arbitrary_plaintext() {
+    let temp = TemporaryDirectory::new("typed-credential");
+    let store = WindowsPairingStore::from_local_app_data(&temp.0, NodeId::new()).unwrap();
+    let credential_handle = handle('d');
+    let bundle = ControlCredentialBundle::new(
+        vec![b"leaf".to_vec(), b"issuer".to_vec()],
+        b"private-key".to_vec(),
+        b"peer-root".to_vec(),
+    )
+    .unwrap();
+    store
+        .put_control_credential(&credential_handle, &bundle)
+        .unwrap();
+    let recovered = store.load_control_credential(&credential_handle).unwrap();
+    let (chain, key, root) = recovered.into_parts();
+    assert_eq!(chain, vec![b"leaf".to_vec(), b"issuer".to_vec()]);
+    assert_eq!(key, b"private-key");
+    assert_eq!(root, b"peer-root");
+
+    let invalid = handle('e');
+    store
+        .put_credential(&invalid, b"not a credential bundle")
+        .unwrap();
+    assert!(store.load_control_credential(&invalid).is_err());
 }

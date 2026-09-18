@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+capyio-control-credentials = { path = "../capyio-control-credentials" }
 capyio-core = { path = "../capyio-core" }
 capyio-protocol = { path = "../capyio-protocol" }
 capyio-pairing = { path = "../capyio-pairing" }

@@ -23,6 +23,48 @@ use crate::{
     android_pairing_directory_peer_count, canonicalize_android_pairing_directory,
 };
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlCredential_nativeValidate(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    encoded_bundle: JByteArray<'_>,
+) -> jboolean {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<_> {
+            let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+                if encoded_bundle.is_null() {
+                    return Err("control credential bytes must not be null".to_owned());
+                }
+                let length = encoded_bundle.len(env).map_err(|error| error.to_string())?;
+                if length > capyio_control_credentials::MAX_CONTROL_CREDENTIAL_BUNDLE_BYTES {
+                    return Err("control credential exceeds its bound".to_owned());
+                }
+                let encoded = env
+                    .convert_byte_array(&encoded_bundle)
+                    .map_err(|error| error.to_string())?;
+                capyio_control_credentials::ControlCredentialBundle::decode(&encoded)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            }));
+            Ok(match result {
+                Ok(Ok(())) => true,
+                Ok(Err(error)) => {
+                    throw(env, "java/lang/IllegalArgumentException", error);
+                    false
+                }
+                Err(_) => {
+                    throw(
+                        env,
+                        "java/lang/IllegalStateException",
+                        "native control credential bridge panicked",
+                    );
+                    false
+                }
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 fn pairing_directory_bytes(
     env: &mut Env<'_>,
     directory_json: &JByteArray<'_>,

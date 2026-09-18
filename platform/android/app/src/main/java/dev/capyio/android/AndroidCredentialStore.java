@@ -47,6 +47,7 @@ final class AndroidCredentialStore {
             throw new CredentialStoreException("credential size is invalid");
         }
         try {
+            AndroidNativeControlCredential.requireValid(plaintext);
             SecretKey key = loadOrCreateKey(name);
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(Cipher.ENCRYPT_MODE, key);
@@ -64,7 +65,7 @@ final class AndroidCredentialStore {
             envelope.put(iv);
             envelope.put(ciphertext);
             writeAtomically(credentialFile(name), envelope.array());
-        } catch (GeneralSecurityException | IOException error) {
+        } catch (GeneralSecurityException | IOException | IllegalArgumentException error) {
             throw new CredentialStoreException("credential protection failed", error);
         }
     }
@@ -100,8 +101,11 @@ final class AndroidCredentialStore {
             if (plaintext.length == 0 || plaintext.length > MAX_PLAINTEXT_BYTES) {
                 throw new GeneralSecurityException("decrypted credential size is invalid");
             }
+            // Reject legacy or otherwise non-CapyIO plaintext even when its
+            // Keystore envelope is authentic.
+            AndroidNativeControlCredential.requireValid(plaintext);
             return plaintext;
-        } catch (GeneralSecurityException | IOException error) {
+        } catch (GeneralSecurityException | IOException | IllegalArgumentException error) {
             throw new CredentialStoreException("credential recovery failed", error);
         }
     }

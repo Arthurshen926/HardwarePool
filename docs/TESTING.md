@@ -27,6 +27,18 @@ WebView readback after Service restart. The readback must show ready/zero peers
 while transport and catalog exchange remain disconnected. See
 `CAPY_ANDROID_PAIRING_HOST_1452_REPORT.md`.
 
+ADR 1453 tests exact typed-bundle round trips and rejection of malformed,
+truncated, extended, empty, excessive-chain and oversized input. Windows tests
+exercise a real DPAPI typed round trip and reject protected arbitrary plaintext;
+control TLS tests map the same type into both endpoint identities. Android
+`capyioCheck` compiles the ARM64 JNI validator and instrumentation APK, whose
+physical gate must prove Keystore round trip/replacement plus rejection before
+storage. Run `cargo test -p capyio-control-credentials -p
+capyio-control-tls -p capyio-windows-pairing-store -p capyio-android-jni` and
+Android `gradlew.bat capyioCheck`. APK assembly is not physical Keystore
+execution; the 2026-09-18 attempt could not run because the previously supplied
+wireless-debug endpoint refused the connection.
+
 ADR 1447 adds Testkit local-catalog replacement cases and an Android JNI host
 test with an existing peer/Session. They verify identity/ownership rejection,
 idempotent updates, independent Route preservation, epoch invalidation, affected

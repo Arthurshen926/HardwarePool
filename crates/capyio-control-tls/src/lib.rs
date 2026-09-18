@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use capyio_control_credentials::ControlCredentialBundle;
 use capyio_core::{NodeId, SessionId};
 pub use capyio_pairing::CertificateFingerprint;
 use capyio_protocol::{MAX_CONTROL_ENVELOPE_BYTES, decode_envelope};
@@ -95,6 +96,38 @@ pub struct ControlTlsClientIdentity {
     pub private_key_der: Vec<u8>,
     /// Trust root dedicated to the already-paired server identity.
     pub server_ca_der: Vec<u8>,
+}
+
+impl ControlTlsServerIdentity {
+    #[must_use]
+    pub fn from_bundle(
+        expected_peer_certificate: CertificateFingerprint,
+        bundle: ControlCredentialBundle,
+    ) -> Self {
+        let (certificate_chain_der, private_key_der, client_ca_der) = bundle.into_parts();
+        Self {
+            expected_peer_certificate,
+            certificate_chain_der,
+            private_key_der,
+            client_ca_der,
+        }
+    }
+}
+
+impl ControlTlsClientIdentity {
+    #[must_use]
+    pub fn from_bundle(
+        expected_peer_certificate: CertificateFingerprint,
+        bundle: ControlCredentialBundle,
+    ) -> Self {
+        let (certificate_chain_der, private_key_der, server_ca_der) = bundle.into_parts();
+        Self {
+            expected_peer_certificate,
+            certificate_chain_der,
+            private_key_der,
+            server_ca_der,
+        }
+    }
 }
 
 pub struct AuthenticatedControlServer {
@@ -492,6 +525,26 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn typed_bundle_maps_to_both_control_identity_roles() {
+        let fingerprint = CertificateFingerprint::new([7; 32]).expect("fingerprint");
+        let server = ControlTlsServerIdentity::from_bundle(
+            fingerprint,
+            ControlCredentialBundle::new(vec![vec![1, 2]], vec![3, 4], vec![5, 6]).expect("bundle"),
+        );
+        assert_eq!(server.certificate_chain_der, vec![vec![1, 2]]);
+        assert_eq!(server.private_key_der, vec![3, 4]);
+        assert_eq!(server.client_ca_der, vec![5, 6]);
+
+        let client = ControlTlsClientIdentity::from_bundle(
+            fingerprint,
+            ControlCredentialBundle::new(vec![vec![9]], vec![8], vec![7]).expect("bundle"),
+        );
+        assert_eq!(client.certificate_chain_der, vec![vec![9]]);
+        assert_eq!(client.private_key_der, vec![8]);
+        assert_eq!(client.server_ca_der, vec![7]);
+    }
 
     #[test]
     fn bind_record_is_exact_and_identity_changes_fail_closed() {

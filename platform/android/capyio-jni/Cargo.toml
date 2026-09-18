@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 capyio-android-host = { path = "../capyio-host" }
 capyio-core = { path = "../../../crates/capyio-core" }
+capyio-control-credentials = { path = "../../../crates/capyio-control-credentials" }
 capyio-input = { path = "../../../crates/capyio-input" }
 capyio-pairing = { path = "../../../crates/capyio-pairing" }
 capyio-runtime = { path = "../../../crates/capyio-runtime" }

@@ -175,6 +175,15 @@ only store readiness and bounded peer count to the shared UI. Corruption reports
 failed while local hardware remains usable. No credential is resolved and no
 connection is opened merely because the store is ready.
 
+ADR 1453 closes the representation gap between those platform stores and
+control TLS. `capyio-control-credentials` carries an already-issued bounded
+certificate chain, private key and peer-specific CA in one exact binary form.
+Windows typed store methods protect/decode it through DPAPI; Android validates
+it through Rust JNI before Keystore mutation and again after decryption. TLS
+identity constructors consume the decoded parts while the exact expected peer
+leaf remains separately selected from the paired directory. This is a storage-
+to-TLS carrier, not certificate issuance, enrollment or connection ownership.
+
 On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
 dedicated virtual-speaker Broker, privileged cross-session render mapping and
 child lifecycle. ADR 0034 gives ordinary CapyIO Desktop a bounded local
