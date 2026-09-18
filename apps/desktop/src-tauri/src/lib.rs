@@ -326,7 +326,28 @@ fn verify_paired_route_endpoint(
                 if !wait_for_consent || Instant::now() >= deadline {
                     return Err("等待本机资源所有者确认超时；未启动输入".into());
                 }
-                println!("CAPYIO_RESOURCE_CONSENT_PENDING input_injected=false");
+                let pending_route = node
+                    .lock()
+                    .map_err(|_| "Node state lock poisoned".to_owned())?
+                    .runtime
+                    .snapshot()
+                    .routes
+                    .into_iter()
+                    .find(|route| {
+                        route.session_id == link.session_id()
+                            && route.source.capability_id == capability_id
+                            && route.state == RouteState::Draft
+                            && route.authorization == AuthorizationState::Pending
+                    })
+                    .ok_or("pending resource request disappeared")?;
+                println!(
+                    "CAPYIO_RESOURCE_CONSENT_PENDING route={} input_injected=false",
+                    pending_route.id
+                );
+                {
+                    let mut stdout = std::io::stdout();
+                    let _ = std::io::Write::flush(&mut stdout);
+                }
                 thread::sleep(Duration::from_secs(1));
             }
             Err(error) => return Err(error),

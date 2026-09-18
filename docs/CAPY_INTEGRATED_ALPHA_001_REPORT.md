@@ -273,7 +273,7 @@ The installed Lenovo Y700 debug APK SHA-256 is
 `03758C2508B5F62E2A2C2C852CD528F3477D531D05ADE5B7DF5C4FD5317A70FB`.
 Its shared UI rendered after cold start and retained the paired Node identity.
 Android composition passed 283 assertions; the remote-touchpad latch tests and
-82 desktop unit tests passed. A direct, separately authorized VHF fixture was
+83 desktop unit tests passed. A direct, separately authorized VHF fixture was
 acknowledged by the installed driver but did not move the current Windows
 cursor. PnP inspection reports the CapyIO parent, VHF lower filter, and HID
 Precision Touchpad child all started with problem code zero. The current
@@ -286,9 +286,25 @@ the cursor remained `(720,450)` with delta `(0,0)`. `SPI_GETTOUCHPADPARAMETERS`
 reported the device present, enabled and active with five contacts, tap,
 tap-and-drag, pan and zoom enabled; PnP still reported no problem. RDP was
 therefore a separate invalid observation surface, not the sole failure cause.
-The remaining boundary is the long-lived installed VHF device/Windows 25H2
-input stack state. No driver restart, replacement or removal was performed in
-this follow-up.
+With explicit approval, only the exact existing
+`ROOT\SYSTEM\0001` CapyIO VHF device was restarted; no package was installed,
+removed or replaced. The fixed four-frame acceptance then moved the cursor from
+`(725,455)` to `(1092,667)`, confirming that the prior zero-delta result was a
+stale VHF device state rather than an Android frame-format defect.
+
+The product Route was then exercised end to end rather than through the fixture.
+The hash-pinned desktop CLI exposed its exact pending Route ID, the lab script
+approved only that Route through the Android bridge, and the authenticated mTLS
+touchpad stream switched the shared Android UI to its dedicated immersive
+surface. The final bounded run approved Route
+`7156c0e7-6213-433f-ac91-153d900167a2`, advanced the Android touch sequence to
+20, and moved the Windows cursor from `(1106,270)` to `(1153,270)`. The CLI
+emitted `CAPYIO_TOUCHPAD_DATA_PASSED` and the outer acceptance exited zero.
+After disconnect, Android reported `idle`, no contacts, no pending consent and
+no immersive surface, providing explicit stuck-contact cleanup evidence. This
+automation proves one-contact pointer delivery; physical two-to-five-finger
+Windows gestures and perceived haptic feedback still require a manual human
+pass.
 
 ## Explicit exclusions
 
@@ -296,7 +312,8 @@ this follow-up.
 - no APK installation or Android permission/service change except the explicitly
   authorized A01E/A01H/A01E2/0.5.4/0.5.5 unified debug APK runs and their already-
   declared normal audio, camera, notification and VIBRATE behavior;
-- no Windows driver install/removal, restart or boot/security-policy change;
+- no Windows driver install/removal/replacement or boot/security-policy change;
+  the exact existing CapyIO VHF device was restarted once with explicit approval;
 - no Display merge or Display worktree modification;
 - no claim that the Tauri schema-4 fixture catalog is real hardware discovery;
 - no claim that Android publication selection has reached a remote peer;
