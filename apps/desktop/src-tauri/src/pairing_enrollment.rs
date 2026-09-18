@@ -100,11 +100,8 @@ pub(crate) fn create_invitation(
         control.attach_pairing_store(store.clone())?;
         let written = write_invitation(target_node_id, &invitation_bytes);
         invitation_bytes.fill(0);
-        if written.is_err() {
-            // The local pairing remains valid and auditable; generating another
-            // invitation for the same peer is deliberately rejected.
-            return written;
-        }
+        // A write failure leaves the local pairing auditable; a duplicate invitation
+        // for the same peer is deliberately rejected.
         written
     })();
     windows_bundle_bytes.fill(0);

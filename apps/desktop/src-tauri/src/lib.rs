@@ -41,7 +41,7 @@ use capyio_sensor_server_adapter::{
 use capyio_testkit::{DemoLab, DemoRoutes};
 use capyio_windows_pairing_store::WindowsPairingStore;
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{Manager, State};
 
 mod android_gamepad;
 mod android_receivers;
@@ -817,14 +817,16 @@ impl ControlLinkController {
                             capability_id,
                             reply,
                         }) => {
-                            let result = if managed_routes.contains_key(&capability_id) {
-                                Ok(())
-                            } else {
+                            let result = if let std::collections::btree_map::Entry::Vacant(entry) =
+                                managed_routes.entry(capability_id)
+                            {
                                 start_remote_capability_route(&mut link, &node, capability_id).map(
                                     |route| {
-                                        managed_routes.insert(capability_id, route);
+                                        entry.insert(route);
                                     },
                                 )
+                            } else {
+                                Ok(())
                             };
                             let failed = result.is_err();
                             let _ = reply.send(result);
@@ -1348,6 +1350,35 @@ fn get_discovery_interfaces() -> Result<Vec<network_interfaces::DiscoveryInterfa
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct UiPairedPeer {
+    node_id: String,
+    display_name: String,
+    revoked: bool,
+}
+
+fn paired_peer_metadata(control: &DesktopControlPlaneState) -> Vec<UiPairedPeer> {
+    control
+        .paired_peers
+        .peers()
+        .map(|peer| UiPairedPeer {
+            node_id: peer.node_id.to_string(),
+            display_name: peer.display_name.clone(),
+            revoked: !matches!(peer.state, PairingState::Active),
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn get_paired_peers(state: State<'_, AppState>) -> Result<Vec<UiPairedPeer>, String> {
+    let control = state
+        .control_plane
+        .lock()
+        .map_err(|_| "control-plane state lock poisoned")?;
+    Ok(paired_peer_metadata(&control))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct UiDiscoveryCandidate {
     node_id: String,
     host: String,
@@ -1456,7 +1487,18 @@ fn reconcile_control_link_failure(state: &AppState, link: &mut CatalogControlLin
 }
 
 #[tauri::command]
-fn connect_discovered_peer(
+async fn connect_discovered_peer(
+    request: PeerControlRequest,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        connect_discovered_peer_blocking(request, app.state::<AppState>())
+    })
+    .await
+    .map_err(|_| "control connection worker failed".to_owned())?
+}
+
+fn connect_discovered_peer_blocking(
     request: PeerControlRequest,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
@@ -1477,7 +1519,18 @@ fn connect_discovered_peer(
 }
 
 #[tauri::command]
-fn connect_paired_peer_at(
+async fn connect_paired_peer_at(
+    request: ManualPeerControlRequest,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        connect_paired_peer_at_blocking(request, app.state::<AppState>())
+    })
+    .await
+    .map_err(|_| "control connection worker failed".to_owned())?
+}
+
+fn connect_paired_peer_at_blocking(
     request: ManualPeerControlRequest,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
@@ -1563,13 +1616,13 @@ fn connect_control_plan(
         (link, prepared)
     };
     if let Err(error) = link.send_catalog(prepared) {
-        reconcile_control_link_failure(&state, &mut link);
+        reconcile_control_link_failure(state, &mut link);
         return Err(format!("local catalog send failed: {error}"));
     }
     let received = match link.receive_catalog() {
         Ok(received) => received,
         Err(error) => {
-            reconcile_control_link_failure(&state, &mut link);
+            reconcile_control_link_failure(state, &mut link);
             return Err(format!("peer catalog receive failed: {error}"));
         }
     };
@@ -1581,7 +1634,7 @@ fn connect_control_plan(
         link.apply_catalog(&mut node.runtime, received)
     };
     if let Err(error) = apply_result {
-        reconcile_control_link_failure(&state, &mut link);
+        reconcile_control_link_failure(state, &mut link);
         return Err(format!("peer catalog admission failed: {error}"));
     }
     let controller = ControlLinkController::spawn(
@@ -2522,6 +2575,7 @@ pub fn run() {
             create_pairing_invitation,
             connect_discovered_peer,
             connect_paired_peer_at,
+            get_paired_peers,
             disconnect_peer,
             stop_discovery,
             set_route,
@@ -3258,6 +3312,13 @@ mod tests {
         assert!(!control.credential_store_failed);
         assert_eq!(control.paired_peers.peers().count(), 1);
         assert_eq!(control.paired_peers.peers().next().unwrap().node_id, peer);
+        let metadata = serde_json::to_value(paired_peer_metadata(&control)).unwrap();
+        assert_eq!(
+            metadata,
+            serde_json::json!([{
+                "nodeId": peer.to_string(), "displayName": "Recovered tablet", "revoked": false
+            }])
+        );
         control
             .discovery_ingress
             .ingest(
@@ -3292,6 +3353,13 @@ mod tests {
                     NodeId::new(),
                     "192.168.1.9:42420".parse().expect("unpaired endpoint")
                 )
+                .is_err()
+        );
+        control.paired_peers.revoke(peer, 200).unwrap();
+        assert!(paired_peer_metadata(&control)[0].revoked);
+        assert!(
+            control
+                .resolve_manual_control_dial(peer, "192.168.1.50:42420".parse().unwrap())
                 .is_err()
         );
     }

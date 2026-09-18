@@ -187,6 +187,7 @@ function initialSnapshot(): UiSnapshot {
 }
 
 export class BrowserMockCapyIOApi implements CapyIOApi {
+  async getPairedPeers() { return []; }
   async getDisplaySenderState(): Promise<import("./types").UiDisplaySenderState | null> { return null; }
   async startDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { throw new Error("模拟界面不启动真实显示共享。"); }
   async stopDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { throw new Error("模拟界面不控制真实显示共享。"); }

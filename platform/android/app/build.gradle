@@ -255,6 +255,7 @@ tasks.register('compileCapabilityCompositionTest', JavaCompile) {
     source file('src/main/java/dev/capyio/android/AndroidUiInputRelease.java')
     source file('src/main/java/dev/capyio/android/AndroidForegroundOwnership.java')
     source file('src/main/java/dev/capyio/android/TouchpadMotionFrame.java')
+    source file('src/main/java/dev/capyio/android/TouchpadTransportGeneration.java')
     source file('src/main/java/dev/capyio/android/ControllerPacketJson.java')
     source file('src/main/java/dev/capyio/android/GenerationBoundSourceDelivery.java')
     source file('src/main/java/dev/capyio/android/AndroidUiSnapshotJson.java')
@@ -283,6 +284,14 @@ tasks.register('audioPeerContractTest', JavaExec) {
     dependsOn tasks.named('compileCapabilityCompositionTest')
     classpath = files(capabilityCompositionOutput)
     mainClass = 'dev.capyio.android.AndroidAudioPeerContractTest'
+    enableAssertions = true
+}
+
+tasks.register('touchpadTransportContractTest', JavaExec) {
+    group = 'verification'
+    dependsOn tasks.named('compileCapabilityCompositionTest')
+    classpath = files(capabilityCompositionOutput)
+    mainClass = 'dev.capyio.android.TouchpadTransportGenerationContractTest'
     enableAssertions = true
 }
 

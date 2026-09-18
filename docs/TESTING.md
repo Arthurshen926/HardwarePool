@@ -1060,6 +1060,29 @@ read-only evidence and are not required by hosted CI.
 
 ## Live Android-to-Windows touchpad lab
 
+The integrated sender's transport-generation contract verifies immediate socket
+close on Stop, a late socket arriving after Stop, stale Stop-token rejection,
+independent retry queues and the eight-frame bound. Run
+`platform/android/gradlew.bat --offline :app:touchpadTransportContractTest` from
+the Android project (or `./gradlew.bat` there). The aggregate `capyioCheck` includes
+this gate. JNI session removal executes on the owning worker on both success
+and exception paths.
+
+The opt-in `scripts/touchpad_transport_device_gate.mjs` requires an exact ADB
+executable, authorized device serial and already-forwarded CapyIO WebView URL.
+It refuses an active touchpad and an existing `tcp:61000` reverse mapping. A
+loopback fixture withholds ACK through three Start/Stop cycles, then acknowledges
+a synthetic held contact to verify periodic complete snapshots and active Stop.
+It removes only its owned reverse mapping, never opens a Windows input Sink and
+must not be cited as cursor-motion or native contact-release evidence.
+
+The unified sender refreshes a held snapshot every 250 ms. The lab receiver
+shortens socket read timeout to two seconds while it has active contacts, keeping
+the longer manual-session wait only when released. Boundary EOF explicitly
+disconnects the Sink; partial records and timeouts fail with Drop cleanup. Tests
+distinguish boundary EOF from every truncated header length. The actual Windows
+device-release/blackhole test remains a separately observed physical gate.
+
 The CAPY-PTP-002V procedure requires explicit approval for the Internet
 permission, APK installation and desktop input. The APK permission inventory
 and installed hash are verified before execution. The Windows binary listens

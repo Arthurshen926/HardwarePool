@@ -1,0 +1,34 @@
+import type { UiPairedPeer } from "./types";
+
+const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+export function parsePairedPeers(value: unknown): UiPairedPeer[] {
+  if (!Array.isArray(value) || value.length > 64) throw new Error("已配对设备列表无效。");
+  const seen = new Set<string>();
+  return value.map(item => {
+    if (!item || Object.keys(item).sort().join() !== "displayName,nodeId,revoked"
+      || typeof item.nodeId !== "string" || !uuid.test(item.nodeId)
+      || item.nodeId === "00000000-0000-0000-0000-000000000000" || seen.has(item.nodeId)
+      || typeof item.displayName !== "string" || !item.displayName.trim() || item.displayName.length > 128
+      || /[\u0000-\u001f\u007f]/.test(item.displayName) || typeof item.revoked !== "boolean") {
+      throw new Error("已配对设备信息无效。");
+    }
+    seen.add(item.nodeId);
+    return { nodeId: item.nodeId, displayName: item.displayName, revoked: item.revoked };
+  });
+}
+
+export function controlConnectionError(error: unknown): string {
+  const detail = error instanceof Error ? error.message : String(error);
+  const hint = /DPAPI|credential could not be loaded/.test(detail)
+    ? "无法读取当前 Windows 用户的配对凭据；请使用完成配对的同一用户启动软件。"
+    : /unpaired|revoked/.test(detail)
+      ? "设备尚未完成配对或已被吊销，请先完成双方的配对邀请导入。"
+      : /already has an authenticated/.test(detail)
+        ? "该设备已经连接，请在远程资源页查看。"
+        : /numeric IP|endpoint is invalid/.test(detail)
+          ? "请填写设备 IP 和 CapyIO 设置页的本机控制端口，不要填写无线调试端口。"
+          : /authenticated control connection failed|catalog receive failed/.test(detail)
+            ? "连接未完成。请确认平板 CapyIO 正在运行，并核对其本机控制端口（不是 ADB 端口）；检查两端网络及防火墙。若证书不匹配，请核对配对设备。"
+            : "连接未完成，请根据下方原因检查。";
+  return `${hint}\n技术原因：${detail}`;
+}

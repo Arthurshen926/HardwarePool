@@ -5,6 +5,7 @@ import { parseDisplaySenderState } from "./display-control";
 import { parseAudioPeerSettings } from "./audio-peer-settings";
 import { parseDiscoveryInterfaces } from "./discovery-interfaces";
 import { parseDiscoveryCandidates } from "./discovery-candidates";
+import { parsePairedPeers } from "./peer-connection";
 import type { CapyIOApi, GamepadControlUpdate, QuickActionOperation, TouchpadControlUpdate, UiAndroidAudioState, UiAndroidCameraSettings, UiAudioEndpointCatalog, UiGamepadState, UiLiveImu, UiQuickAction, UiSnapshot, UiTouchpadState, WindowsControllerKind } from "./types";
 
 declare global {
@@ -37,6 +38,7 @@ declare global {
 }
 
 class AndroidNodeCapyIOApi implements CapyIOApi {
+  async getPairedPeers() { return []; }
   async getDiscoveryCandidates() { return []; }
   async getDiscoveryInterfaces() { return []; }
   connectDiscoveredPeer(): Promise<void> { return this.readOnly(); }
@@ -294,6 +296,7 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
 }
 
 class TauriCapyIOApi implements CapyIOApi {
+  async getPairedPeers() { return parsePairedPeers(await invoke("get_paired_peers")); }
   async getDiscoveryCandidates() { return parseDiscoveryCandidates(await invoke("get_discovery_candidates")); }
   async getDiscoveryInterfaces() { return parseDiscoveryInterfaces(await invoke("get_discovery_interfaces")); }
   connectDiscoveredPeer(nodeId: string): Promise<void> { return invoke("connect_discovered_peer", { request: { nodeId } }); }

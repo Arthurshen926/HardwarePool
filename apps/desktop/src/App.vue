@@ -13,6 +13,7 @@ import TouchpadSurface from "./components/TouchpadSurface.vue";
 import { createCapyIOApi } from "./lib/api";
 import { selectAutomaticPairedCandidate } from "./lib/discovery-candidates";
 import { selectDiscoveryInterface } from "./lib/discovery-interfaces";
+import { controlConnectionError } from "./lib/peer-connection";
 import { clearConnectionProfile, readConnectionProfile, saveConnectionProfile } from "./lib/connection-profile";
 import { actionPresentation, backResourceNavigation, createResourceNavigation, initialResourceView, isHomeView, localResourceBindings, moveResourceNavigation, peerResourceGroups, resourceActions, type ResourceView } from "./lib/resource-navigation";
 import type { DsuProjectionMode, GamepadControlUpdate, QuickActionOperation, TouchpadControlUpdate, UiAndroidAudioCapability, UiAndroidAudioState, UiAndroidCameraSettings, UiAudioEndpointCatalog, UiCapability, UiGamepadState, UiLiveImu, UiQuickAction, UiRoute, UiSnapshot, UiTouchpadState, WindowsControllerKind } from "./lib/types";
@@ -130,6 +131,9 @@ const manualControlHost = ref(initialPreferredPeerHost);
 const manualControlPort = ref(0);
 const manualControlBusy = ref(false);
 const manualControlMessage = ref("");
+const pairedPeers = ref<import("./lib/types").UiPairedPeer[]>([]);
+const pairedPeersError = ref("");
+const activePairedPeers = computed(() => pairedPeers.value.filter(peer => !peer.revoked));
 const manuallyDisconnectedPeerIds = new Set<string>();
 const automaticAttemptAt = new Map<string, number>();
 const gamepadAndroidHost = ref(initialPreferredPeerHost);
@@ -189,6 +193,7 @@ async function createPairingInvitation(): Promise<void> {
   try {
     const path = await api.createPairingInvitation(pairingTargetNodeId.value.trim(), pairingTargetName.value.trim());
     pairingMessage.value = `邀请已保存到 ${path}。把该文件发送到目标 Android 设备并在 CapyIO 设置中导入；导入后删除文件。`;
+    await refreshPairedPeers();
     await refreshSnapshot();
   } catch (error) { pairingMessage.value = normalizeError(error); }
   finally { pairingBusy.value = false; }
@@ -203,19 +208,42 @@ async function importPairingInvitation(): Promise<void> {
 }
 
 async function connectManualControlEndpoint(): Promise<void> {
-  if (manualControlBusy.value) return;
+  if (manualControlBusy.value || peerConnectionBusy.value) return;
   manualControlBusy.value = true;
-  manualControlMessage.value = "";
+  manualControlMessage.value = "正在验证设备身份并交换资源目录…";
   try {
     await api.connectPairedPeerAt(
       manualControlNodeId.value.trim(),
       manualControlHost.value.trim(),
       manualControlPort.value,
     );
-    manualControlMessage.value = "认证控制连接已建立，正在同步资源目录。";
-    await refreshSnapshot();
-  } catch (error) { manualControlMessage.value = normalizeError(error); }
+    manuallyDisconnectedPeerIds.delete(manualControlNodeId.value.trim());
+    snapshot.value = await api.getSnapshot();
+    manualControlMessage.value = "已认证连接并同步资源目录。可打开远程资源查看；这不代表触控板数据通道已启动。";
+  } catch (error) { manualControlMessage.value = controlConnectionError(error); }
   finally { manualControlBusy.value = false; }
+}
+
+async function refreshPairedPeers(): Promise<void> {
+  try {
+    pairedPeers.value = await api.getPairedPeers();
+    pairedPeersError.value = "";
+    if (!activePairedPeers.value.some(peer => peer.nodeId === manualControlNodeId.value)) {
+      manualControlNodeId.value = activePairedPeers.value.length === 1 ? activePairedPeers.value[0]!.nodeId : "";
+    }
+  } catch (error) {
+    pairedPeers.value = [];
+    manualControlNodeId.value = "";
+    pairedPeersError.value = normalizeError(error);
+  }
+}
+
+function useDiscoveredEndpoint(): void {
+  const candidate = discoveryCandidates.value.find(item => item.nodeId === manualControlNodeId.value && item.pairingState === "paired");
+  if (candidate) {
+    manualControlHost.value = candidate.host;
+    manualControlPort.value = candidate.controlPort;
+  }
 }
 
 async function startDiscoveryListener(): Promise<void> {
@@ -292,6 +320,7 @@ async function refreshCatalog(): Promise<void> {
   catalogRefreshing.value = true;
   errorMessage.value = "";
   try {
+    await refreshPairedPeers();
     await refreshDiscoveryCandidates();
     snapshot.value = await api.getSnapshot();
     catalogUpdatedAt.value = new Date();
@@ -301,7 +330,7 @@ async function refreshCatalog(): Promise<void> {
 }
 
 async function maybeAutoConnectPairedCandidate(): Promise<void> {
-  if (!autoConnectPaired.value || snapshot.value?.backendMode !== "tauri_demo" || peerConnectionBusy.value) return;
+  if (!autoConnectPaired.value || snapshot.value?.backendMode !== "tauri_demo" || peerConnectionBusy.value || manualControlBusy.value) return;
   const now = Date.now();
   const candidate = selectAutomaticPairedCandidate(
     discoveryCandidates.value,
@@ -355,14 +384,14 @@ async function refreshDiscoveryCandidates(): Promise<void> {
 }
 
 async function connectCandidate(nodeId: string): Promise<void> {
-  if (peerConnectionBusy.value) return;
+  if (peerConnectionBusy.value || manualControlBusy.value) return;
   peerConnectionBusy.value = nodeId;
   errorMessage.value = "";
   manuallyDisconnectedPeerIds.delete(nodeId);
   try {
     await api.connectDiscoveredPeer(nodeId);
     await refreshCatalog();
-  } catch (error) { errorMessage.value = normalizeError(error); }
+  } catch (error) { errorMessage.value = controlConnectionError(error); }
   finally { peerConnectionBusy.value = null; }
 }
 
@@ -642,7 +671,7 @@ function normalizeError(error: unknown): string {
 }
 
 onMounted(() => {
-  void load().then(initializeAutomaticControlConnection);
+  void load().then(refreshPairedPeers).then(initializeAutomaticControlConnection);
   catalogPoll = setInterval(() => {
     if (!loading.value && !discoveryBusy.value && (view.value === 'settings' || view.value === 'remote')) void refreshCatalog();
   }, 2000);
@@ -783,6 +812,23 @@ function refreshSnapshot(): void {
     </template>
     <section v-if="view === 'settings'" class="info-panel">
       <h2>网络与连接</h2>
+      <section v-if="snapshot?.backendMode === 'tauri_demo'" class="pairing-panel" aria-labelledby="connect-peer-title">
+        <h3 id="connect-peer-title">连接已配对设备</h3>
+        <p>优先自动发现；若发现不到，选择已配对设备，填写它在 CapyIO 设置页显示的地址和“本机控制端口”。不是 Android 无线调试端口。</p>
+        <p v-if="pairedPeersError" role="alert">{{ pairedPeersError }}</p>
+        <p v-if="!activePairedPeers.length">尚无可连接的配对设备。请先在下方生成邀请，并在 Android 中导入；保存地址不能代替配对。</p>
+        <form v-else class="connection-profile-form" @submit.prevent="connectManualControlEndpoint">
+          <label>已配对设备<select v-model="manualControlNodeId" required :disabled="manualControlBusy" @change="useDiscoveredEndpoint"><option disabled value="">请选择设备</option><option v-for="peer in activePairedPeers" :key="peer.nodeId" :value="peer.nodeId">{{ peer.displayName }} · {{ peer.nodeId }}</option></select></label>
+          <label>设备 IP 地址<input v-model="manualControlHost" required maxlength="45" autocomplete="off" :disabled="manualControlBusy" placeholder="例如 192.168.1.20"></label>
+          <label>CapyIO 本机控制端口<input v-model.number="manualControlPort" required type="number" min="1" max="65535" :disabled="manualControlBusy" aria-describedby="control-port-help"></label>
+          <p id="control-port-help">到平板 CapyIO → 设置 → 设备连接状态查看。应用重启后端口可能变化。</p>
+          <div><button class="primary-button" type="submit" :disabled="manualControlBusy || peerConnectionBusy !== null || !manualControlNodeId || connectedPeerIds.has(manualControlNodeId)">{{ connectedPeerIds.has(manualControlNodeId) ? '设备已连接' : manualControlBusy ? '认证并同步中…' : '连接设备' }}</button><button class="ghost-button" type="button" :disabled="manualControlBusy" @click="useDiscoveredEndpoint">使用发现的地址</button><button class="ghost-button" type="button" @click="navigate('remote')">查看远程资源</button></div>
+        </form>
+        <p role="status" aria-live="polite" style="white-space: pre-line">{{ manualControlMessage }}</p>
+        <p>连接仍校验配对证书和设备身份；不会因填写 IP 自动授权控制 Windows。</p>
+      </section>
+      <details>
+      <summary>旧功能兼容地址（不是设备连接）</summary>
       <p>首选对端地址可复用于尚未单独保存地址的功能。端口、token 和显示凭据仍按功能隔离；保存地址不建立连接、配对或授权。</p>
       <form class="connection-profile-form" @submit.prevent="savePreferredPeer">
         <label>首选对端私有或覆盖网络 IPv4
@@ -792,6 +838,7 @@ function refreshSnapshot(): void {
         <p role="status" aria-live="polite">{{ connectionProfileMessage }}</p>
       </form>
       <p>{{ androidAudio ? '本机音频连接在下方设置。' : 'Windows 音频网络参数目前由后台宿主配置，尚不能在此修改。' }}手柄的地址、端口和令牌在手柄详情中设置；摄像头和触控板仍由 Windows 测试入口管理 ADB 转发；显示使用独立连接包。</p>
+      </details>
       <h3>设备连接状态</h3>
       <dl class="detail-grid">
         <div><dt>局域网发现</dt><dd>{{ discoveryStatus }} · {{ controlPlane?.discoveredCandidateCount ?? 0 }} 个候选</dd></div>
@@ -836,17 +883,6 @@ function refreshSnapshot(): void {
         <p role="status" aria-live="polite">{{ autoConnectionMessage }}</p>
         <p>这里选择的是本机地址，不是手机的无线调试端口。自动发现仅覆盖支持组播的网络；VPN、访客 Wi-Fi 或网络隔离可能阻止发现。</p>
       </form>
-      <details v-if="snapshot?.backendMode === 'tauri_demo'" class="pairing-panel">
-        <summary>自动发现不可用时手动连接已配对节点</summary>
-        <form class="connection-profile-form" @submit.prevent="connectManualControlEndpoint">
-          <label>已配对 Node ID<input v-model="manualControlNodeId" required maxlength="36" autocomplete="off" placeholder="Android 设置页显示的 UUID"></label>
-          <label>控制地址<input v-model="manualControlHost" required autocomplete="off" inputmode="decimal" placeholder="例如 192.168.1.20"></label>
-          <label>控制端口<input v-model.number="manualControlPort" required type="number" min="1" max="65535"></label>
-          <button class="primary-button" type="submit" :disabled="manualControlBusy">{{ manualControlBusy ? '认证中…' : '连接已配对节点' }}</button>
-        </form>
-        <p role="status" aria-live="polite">{{ manualControlMessage }}</p>
-        <p>此入口不会绕过配对：仍会校验目标 Node、mTLS 证书和固定叶证书指纹。适合 VPN、访客网络或组播被禁用的环境。</p>
-      </details>
       <p>已配对设备只需一条认证控制连接即可发现和更新共享资源目录。当前首次配对采用目标绑定的离线邀请文件；尚未提供二维码、口令确认与自动轮换。音视频与输入等现有数据通道仍保留各自的 Route 配置，连接资源目录不会自动开始共享硬件。</p>
       <button class="ghost-button" type="button" @click="navigate('controller')">手柄连接设置</button>
       <button class="ghost-button" type="button" @click="navigate('display')">显示连接设置</button>

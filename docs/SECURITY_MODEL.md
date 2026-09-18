@@ -709,6 +709,15 @@ privileged, ADB-paired local-lab path rather than a production trust boundary;
 it cannot listen beyond `127.0.0.1` and grants no WebView or remote caller direct
 access to the Broker device.
 
+The unified touchpad lab sender closes the owned socket on Stop, clears only
+that generation's queue and removes its JNI record session on the worker even
+after transport failure. It refreshes held contacts at 250 ms intervals. While
+contacts are active, the lab receiver uses a two-second socket read timeout;
+record-boundary EOF explicitly disconnects its Sink and malformed/partial records
+retain fail-closed Drop cleanup. These are lifecycle safeguards, not Route
+authorization, authentication or encryption. The loopback/ADB boundary remains
+unchanged; direct LAN input is not enabled by this change.
+
 ADR 0049 centralizes the post-authentication transport-to-Sink ordering in a
 pure Adapter state machine. Receiver bounds and Route/Stream epoch equality are
 checked before the factory is retained; a mismatched full-binding Hello leaves

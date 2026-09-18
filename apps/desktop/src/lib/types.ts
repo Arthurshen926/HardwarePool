@@ -425,6 +425,7 @@ export interface UiDisplaySenderState {
 }
 
 export interface CapyIOApi {
+  getPairedPeers(): Promise<UiPairedPeer[]>;
   getDiscoveryCandidates(): Promise<UiDiscoveryCandidate[]>;
   getDiscoveryInterfaces(): Promise<UiDiscoveryInterface[]>;
   connectDiscoveredPeer(nodeId: string): Promise<void>;
@@ -477,6 +478,13 @@ export interface CapyIOApi {
 export interface UiDiscoveryInterface {
   ipv4: string;
   interfaceIndex: number;
+}
+
+/** Non-secret pairing metadata, not proof of a live authenticated connection. */
+export interface UiPairedPeer {
+  nodeId: string;
+  displayName: string;
+  revoked: boolean;
 }
 
 export interface UiDiscoveryCandidate {
