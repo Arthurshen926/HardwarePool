@@ -25,7 +25,7 @@ use crate::{
     AndroidTouchpadRouteConfigV1, android_pairing_directory_active_credential_handles,
     android_pairing_directory_peer_count, canonicalize_android_pairing_directory,
 };
-use capyio_control_link::CatalogControlLink;
+use capyio_control_link::{CatalogControlLink, ReceivedControlMessage};
 use capyio_discovery::DiscoveryAnnouncement;
 use capyio_discovery_udp::DiscoveryUdpAnnouncer;
 
@@ -205,6 +205,8 @@ const MAX_CONTROL_LISTENERS: usize = 4;
 struct NativeControlListener {
     listener: AndroidControlListenerV1,
     link: Option<CatalogControlLink>,
+    runtime_handle: Option<u64>,
+    publication_dirty: bool,
     announcer: DiscoveryUdpAnnouncer,
     announcement: DiscoveryAnnouncement,
 }
@@ -319,6 +321,8 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                     NativeControlListener {
                         listener,
                         link: None,
+                        runtime_handle: None,
+                        publication_dirty: false,
                         announcer,
                         announcement,
                     },
@@ -445,6 +449,8 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                     .map_err(|error| error.to_string())?
                 {
                     owner.link = Some(link);
+                    owner.runtime_handle = Some(runtime_handle);
+                    owner.publication_dirty = false;
                     Ok(true)
                 } else {
                     Ok(false)
@@ -470,7 +476,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nativeServiceHeartbeat(
+pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nativeServiceConnection(
     mut unowned_env: EnvUnowned<'_>,
     _class: JClass<'_>,
     listener_handle: jlong,
@@ -488,11 +494,53 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                     .get_mut(&listener_handle)
                     .ok_or_else(|| "unknown native control listener handle".to_owned())?;
                 let service_result = match owner.link.as_mut() {
-                    Some(link) => match link.receive_heartbeat() {
-                        Ok(heartbeat) if !heartbeat.acknowledgement => link
-                            .send_heartbeat(heartbeat.sequence, true)
-                            .map_err(|error| error.to_string()),
-                        Ok(_) => {
+                    Some(link) => match link.receive_control_message() {
+                        Ok(ReceivedControlMessage::Heartbeat(heartbeat))
+                            if !heartbeat.acknowledgement =>
+                        {
+                            link.send_heartbeat(heartbeat.sequence, true)
+                                .map_err(|error| error.to_string())?;
+                            if owner.publication_dirty {
+                                let outgoing = {
+                                    let runtimes = catalog_runtimes().lock().map_err(|_| {
+                                        "native catalog Runtime registry is poisoned".to_owned()
+                                    })?;
+                                    let runtime =
+                                        runtimes.get(&runtime_handle).ok_or_else(|| {
+                                            "unknown native catalog Runtime handle".to_owned()
+                                        })?;
+                                    let local = runtime.runtime.snapshot().local_node;
+                                    let selected = local
+                                        .capabilities
+                                        .iter()
+                                        .filter(|(_, capability)| {
+                                            capability.ports.values().any(|port| {
+                                                port.direction == capyio_core::PortDirection::Source
+                                            })
+                                        })
+                                        .map(|(id, _)| *id)
+                                        .collect();
+                                    link.prepare_catalog(&runtime.runtime, &selected)
+                                        .map_err(|error| error.to_string())?
+                                };
+                                link.send_catalog(outgoing)
+                                    .map_err(|error| error.to_string())?;
+                                owner.publication_dirty = false;
+                            }
+                            Ok(())
+                        }
+                        Ok(ReceivedControlMessage::Catalog(catalog)) => {
+                            let mut runtimes = catalog_runtimes().lock().map_err(|_| {
+                                "native catalog Runtime registry is poisoned".to_owned()
+                            })?;
+                            let runtime = runtimes.get_mut(&runtime_handle).ok_or_else(|| {
+                                "unknown native catalog Runtime handle".to_owned()
+                            })?;
+                            link.apply_catalog(&mut runtime.runtime, catalog)
+                                .map(|_| ())
+                                .map_err(|error| error.to_string())
+                        }
+                        Ok(ReceivedControlMessage::Heartbeat(_)) => {
                             Err("dialing peer sent an unexpected heartbeat acknowledgement"
                                 .to_owned())
                         }
@@ -512,6 +560,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                     let _ = link.close_and_reconcile(&mut runtime.runtime);
                 }
                 owner.link = None;
+                owner.runtime_handle = None;
                 Ok(false)
             }));
             Ok(matches!(result, Ok(Ok(true))))
@@ -758,14 +807,26 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeCatalogRuntime_nativ
             let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
                 let handle = catalog_handle(handle)?;
                 let json = string(env, catalog_json)?;
-                let mut runtimes = catalog_runtimes()
+                {
+                    let mut runtimes = catalog_runtimes()
+                        .lock()
+                        .map_err(|_| "native catalog Runtime registry is poisoned".to_owned())?;
+                    runtimes
+                        .get_mut(&handle)
+                        .ok_or_else(|| "unknown native catalog Runtime handle".to_owned())?
+                        .replace_catalog(&json)
+                        .map_err(|error| error.to_string())?;
+                }
+                let mut listeners = control_listeners()
                     .lock()
-                    .map_err(|_| "native catalog Runtime registry is poisoned".to_owned())?;
-                runtimes
-                    .get_mut(&handle)
-                    .ok_or_else(|| "unknown native catalog Runtime handle".to_owned())?
-                    .replace_catalog(&json)
-                    .map_err(|error| error.to_string())
+                    .map_err(|_| "native control listener registry is poisoned".to_owned())?;
+                for owner in listeners
+                    .values_mut()
+                    .filter(|owner| owner.runtime_handle == Some(handle) && owner.link.is_some())
+                {
+                    owner.publication_dirty = true;
+                }
+                Ok(())
             }));
             Ok(match result {
                 Ok(Ok(())) => true,

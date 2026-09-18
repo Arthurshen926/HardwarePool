@@ -60,7 +60,7 @@ final class AndroidNativeControlListener implements AutoCloseable {
                     connected = true;
                 }
                 if (connected) {
-                    connected = nativeServiceHeartbeat(handle, runtime.nativeHandle());
+                    connected = nativeServiceConnection(handle, runtime.nativeHandle());
                 }
                 Thread.sleep(100);
             }
@@ -94,6 +94,6 @@ final class AndroidNativeControlListener implements AutoCloseable {
     private static native int nativePort(long handle);
     private static native boolean nativeAnnounce(long handle);
     private static native boolean nativeTryAccept(long listenerHandle, long runtimeHandle);
-    private static native boolean nativeServiceHeartbeat(long listenerHandle, long runtimeHandle);
+    private static native boolean nativeServiceConnection(long listenerHandle, long runtimeHandle);
     private static native void nativeClose(long listenerHandle, long runtimeHandle);
 }

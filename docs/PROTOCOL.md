@@ -20,7 +20,10 @@ lease request/response payloads. Minor 2 appends `ControlHeartbeat` at Envelope
 field 47. It carries a nonzero connection-local sequence and acknowledgement
 flag under an authenticated Session ID, but no clock, authorization, catalog or
 hardware payload. A receiver echoes the sequence with acknowledgement set;
-missing bounded acknowledgements are liveness evidence only. The pre-alpha package rename from
+missing bounded acknowledgements are liveness evidence only. Long-lived link
+owners dispatch heartbeat and CatalogSnapshot by payload type, so a complete
+catalog update may appear before the acknowledgement without violating wire
+order or changing either message's semantics. The pre-alpha package rename from
 `hardwarepool.v1` to `capyio.v1` is intentionally breaking and recorded in ADR
 0009/0011. No released external consumer exists.
 

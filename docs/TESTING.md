@@ -95,6 +95,13 @@ real mTLS request/acknowledgement evidence; desktop checks and Android
 `capyioCheck` cover both platform compositions. Physical half-open timing remains
 a device gate; see `CAPY_CONTROL_HEARTBEAT_OWNER_1466_REPORT.md`.
 
+ADR 1467 adds a real mTLS ordering test in which a CatalogSnapshot is dispatched
+and applied while a heartbeat acknowledgement is pending. Desktop compilation
+and lifecycle regression tests cover the worker composition, while Android
+`capyioCheck` packages the dirty-publication Service/JNI path. A physical
+UI-toggle-to-peer-inventory test remains required; see
+`CAPY_LIVE_CATALOG_SYNC_1467_REPORT.md`.
+
 ADR 1453 tests exact typed-bundle round trips and rejection of malformed,
 truncated, extended, empty, excessive-chain and oversized input. Windows tests
 exercise a real DPAPI typed round trip and reject protected arbitrary plaintext;

@@ -1,5 +1,5 @@
 use capyio_control_host::project_publication_catalog;
-use capyio_control_link::{CatalogControlLink, CatalogLinkError};
+use capyio_control_link::{CatalogControlLink, CatalogLinkError, ReceivedControlMessage};
 use capyio_control_tls::{
     AuthenticatedControlClientChannel, AuthenticatedControlServer,
     AuthenticatedControlServerChannel, ControlTlsBinding, ControlTlsClientIdentity,
@@ -52,6 +52,37 @@ fn heartbeat_request_and_acknowledgement_share_the_authenticated_session() {
     server.send_heartbeat(request.sequence, true).unwrap();
     let acknowledgement = client.receive_heartbeat().unwrap();
     assert_eq!(acknowledgement.sequence, 1);
+    assert!(acknowledgement.acknowledgement);
+}
+
+#[test]
+fn catalog_update_can_be_dispatched_while_a_heartbeat_acknowledgement_is_pending() {
+    let (mut server, mut client, windows, mut android) = connected_pair();
+    let selected = windows
+        .snapshot()
+        .local_node
+        .capabilities
+        .keys()
+        .copied()
+        .take(1)
+        .collect();
+    client.send_heartbeat(9, false).unwrap();
+    let request = server.receive_heartbeat().unwrap();
+    server
+        .send_catalog(server.prepare_catalog(&windows, &selected).unwrap())
+        .unwrap();
+    server.send_heartbeat(request.sequence, true).unwrap();
+
+    let catalog = match client.receive_control_message().unwrap() {
+        ReceivedControlMessage::Catalog(catalog) => catalog,
+        ReceivedControlMessage::Heartbeat(_) => panic!("catalog must retain wire order"),
+    };
+    client.apply_catalog(&mut android, catalog).unwrap();
+    let acknowledgement = match client.receive_control_message().unwrap() {
+        ReceivedControlMessage::Heartbeat(heartbeat) => heartbeat,
+        ReceivedControlMessage::Catalog(_) => panic!("heartbeat acknowledgement must follow"),
+    };
+    assert_eq!(acknowledgement.sequence, 9);
     assert!(acknowledgement.acknowledgement);
 }
 

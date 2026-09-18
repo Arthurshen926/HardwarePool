@@ -1180,6 +1180,12 @@ echoes only a validated request sequence and reconciles the bound Session after
 transport/protocol failure. Heartbeat health never grants a Port lease or starts
 hardware.
 
+ADR 1467 transmits only the Runtime-validated, Source-filtered publication
+catalog after local selection changes. The receiver admits it through the
+existing exact TLS/Session/peer binding and duplicate guard; changing a catalog
+does not grant a lease, authorize a Route or start a device. A malformed,
+wrong-identity or unexpected message closes the connection.
+
 ```text
 requesting_node
 providing_node

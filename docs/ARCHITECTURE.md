@@ -232,6 +232,12 @@ Android's Service worker receives and acknowledges the bound heartbeat. Failure
 closes and reconciles the exact Runtime Session, while UI snapshot calls remain
 bounded state observation only.
 
+ADR 1467 extends those socket owners with typed catalog dispatch. A local
+sharing-selection change marks or queues the latest complete publication; the
+next bounded connection turn sends it, and the peer atomically replaces only
+the authenticated Node's catalog. Heartbeat and catalog frames may interleave
+without moving socket I/O into UI or hardware callbacks.
+
 On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
 dedicated virtual-speaker Broker, privileged cross-session render mapping and
 child lifecycle. ADR 0034 gives ordinary CapyIO Desktop a bounded local

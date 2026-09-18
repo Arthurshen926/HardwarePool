@@ -12,7 +12,7 @@ use std::{
 };
 
 use capyio_control_host::project_publication_catalog;
-use capyio_control_link::CatalogControlLink;
+use capyio_control_link::{CatalogControlLink, ReceivedControlMessage};
 use capyio_control_tls::{
     AuthenticatedControlClientChannel, ControlTlsClientIdentity, ControlTlsEndpoint,
     ControlTlsNodeBinding,
@@ -92,7 +92,7 @@ struct AppState {
     control_plane: Arc<Mutex<DesktopControlPlaneState>>,
     control_links: Mutex<BTreeMap<capyio_core::NodeId, ControlLinkController>>,
     discovery_controller: Mutex<Option<DiscoveryController>>,
-    local_shared_capabilities: Mutex<BTreeSet<CapabilityId>>,
+    local_shared_capabilities: Arc<Mutex<BTreeSet<CapabilityId>>>,
     physical_imu: PhysicalImuRoute,
     live_imu: Arc<Mutex<UiLiveImu>>,
     live_imu_controller: Mutex<Option<LiveImuController>>,
@@ -306,6 +306,7 @@ struct DiscoveryController {
 }
 
 enum ControlLinkCommand {
+    Publish,
     Stop,
 }
 
@@ -322,6 +323,7 @@ impl ControlLinkController {
         mut link: CatalogControlLink,
         node: Arc<Mutex<DesktopNodeState>>,
         control_plane: Arc<Mutex<DesktopControlPlaneState>>,
+        local_shared_capabilities: Arc<Mutex<BTreeSet<CapabilityId>>>,
     ) -> Result<Self, String> {
         let active = Arc::new(AtomicBool::new(true));
         let worker_active = Arc::clone(&active);
@@ -333,6 +335,30 @@ impl ControlLinkController {
                 let mut outcome = Ok(());
                 loop {
                     match receiver.recv_timeout(Duration::from_secs(2)) {
+                        Ok(ControlLinkCommand::Publish) => {
+                            let selected = match local_shared_capabilities.lock() {
+                                Ok(selected) => selected.clone(),
+                                Err(_) => {
+                                    outcome =
+                                        Err("local Capability selection lock poisoned".to_owned());
+                                    break;
+                                }
+                            };
+                            let prepared = match node.lock() {
+                                Ok(node) => link.prepare_catalog(&node.runtime, &selected),
+                                Err(_) => {
+                                    outcome = Err("Node state lock poisoned".to_owned());
+                                    break;
+                                }
+                            };
+                            if let Err(error) =
+                                prepared.and_then(|catalog| link.send_catalog(catalog))
+                            {
+                                outcome = Err(format!("catalog publication failed: {error}"));
+                                break;
+                            }
+                            continue;
+                        }
                         Ok(ControlLinkCommand::Stop)
                         | Err(mpsc::RecvTimeoutError::Disconnected) => {
                             break;
@@ -343,18 +369,40 @@ impl ControlLinkController {
                         outcome = Err(format!("control heartbeat send failed: {error}"));
                         break;
                     }
-                    match link.receive_heartbeat() {
-                        Ok(heartbeat)
-                            if heartbeat.acknowledgement && heartbeat.sequence == sequence => {}
-                        Ok(_) => {
-                            outcome =
-                                Err("peer returned a mismatched control heartbeat".to_owned());
-                            break;
+                    loop {
+                        match link.receive_control_message() {
+                            Ok(ReceivedControlMessage::Heartbeat(heartbeat))
+                                if heartbeat.acknowledgement && heartbeat.sequence == sequence =>
+                            {
+                                break;
+                            }
+                            Ok(ReceivedControlMessage::Catalog(catalog)) => {
+                                let applied = node
+                                    .lock()
+                                    .map_err(|_| "Node state lock poisoned".to_owned())
+                                    .and_then(|mut node| {
+                                        link.apply_catalog(&mut node.runtime, catalog)
+                                            .map(|_| ())
+                                            .map_err(|error| error.to_string())
+                                    });
+                                if let Err(error) = applied {
+                                    outcome = Err(format!("peer catalog update failed: {error}"));
+                                    break;
+                                }
+                            }
+                            Ok(ReceivedControlMessage::Heartbeat(_)) => {
+                                outcome =
+                                    Err("peer returned a mismatched control heartbeat".to_owned());
+                                break;
+                            }
+                            Err(error) => {
+                                outcome = Err(format!("control heartbeat receive failed: {error}"));
+                                break;
+                            }
                         }
-                        Err(error) => {
-                            outcome = Err(format!("control heartbeat receive failed: {error}"));
-                            break;
-                        }
+                    }
+                    if outcome.is_err() {
+                        break;
                     }
                     sequence = sequence.checked_add(1).unwrap_or(1);
                 }
@@ -386,6 +434,14 @@ impl ControlLinkController {
 
     fn is_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
+    }
+
+    fn publish_latest(&self) {
+        match self.commands.try_send(ControlLinkCommand::Publish) {
+            Ok(()) | Err(mpsc::TrySendError::Full(ControlLinkCommand::Publish)) => {}
+            Err(mpsc::TrySendError::Disconnected(_))
+            | Err(mpsc::TrySendError::Full(ControlLinkCommand::Stop)) => {}
+        }
     }
 
     fn stop_and_join(mut self) -> Result<(), String> {
@@ -867,6 +923,7 @@ fn connect_discovered_peer(
         link,
         Arc::clone(&state.node),
         Arc::clone(&state.control_plane),
+        Arc::clone(&state.local_shared_capabilities),
     )?;
     links.insert(peer_id, controller);
     let connection_count = links
@@ -1049,11 +1106,14 @@ fn set_local_capability_shared(
         capability_id,
         request.selected,
     )?;
-    let control_plane = state
-        .control_plane
-        .lock()
-        .map_err(|_| "control-plane state lock poisoned")?;
-    Ok(to_ui_snapshot(&node, &selected, &control_plane))
+    drop(selected);
+    drop(node);
+    if let Ok(links) = state.control_links.lock() {
+        for controller in links.values().filter(|controller| controller.is_active()) {
+            controller.publish_latest();
+        }
+    }
+    get_snapshot(state)
 }
 
 #[tauri::command]
@@ -1735,7 +1795,7 @@ pub fn run() {
             control_plane,
             control_links: Mutex::new(BTreeMap::new()),
             discovery_controller: Mutex::new(None),
-            local_shared_capabilities: Mutex::new(BTreeSet::new()),
+            local_shared_capabilities: Arc::new(Mutex::new(BTreeSet::new())),
             physical_imu,
             live_imu: Arc::new(Mutex::new(live_imu)),
             live_imu_controller: Mutex::new(None),

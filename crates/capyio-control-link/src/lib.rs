@@ -55,6 +55,11 @@ pub struct ReceivedCatalog {
     bytes: Vec<u8>,
 }
 
+pub enum ReceivedControlMessage {
+    Catalog(ReceivedCatalog),
+    Heartbeat(ValidatedControlHeartbeat),
+}
+
 impl CatalogControlLink {
     /// Admits either the first connection or an explicit reconnect after every
     /// earlier Session for this peer is closed.
@@ -255,6 +260,18 @@ impl CatalogControlLink {
     /// Receives exactly one CatalogSnapshot; unsupported payloads and wrong
     /// identities terminate this catalog-only connection before Runtime access.
     pub fn receive_catalog(&mut self) -> Result<ReceivedCatalog, CatalogLinkError> {
+        match self.receive_control_message()? {
+            ReceivedControlMessage::Catalog(catalog) => Ok(catalog),
+            ReceivedControlMessage::Heartbeat(_) => {
+                self.close();
+                Err(CatalogLinkError::UnexpectedPeerControlMessage)
+            }
+        }
+    }
+
+    /// Receives one authenticated catalog or heartbeat frame and validates its
+    /// exact Session/Node binding before exposing the typed message.
+    pub fn receive_control_message(&mut self) -> Result<ReceivedControlMessage, CatalogLinkError> {
         let result = match self.channel.as_mut().ok_or(CatalogLinkError::Closed)? {
             Channel::Dialed(channel) => channel.receive_envelope(),
             Channel::Accepted(channel) => channel.receive_envelope(),
@@ -266,19 +283,27 @@ impl CatalogControlLink {
                 return Err(error.into());
             }
         };
-        let valid = decode_catalog_snapshot(&bytes).is_ok_and(|catalog| {
-            catalog.session_id == self.binding.session_id && catalog.node.id == self.peer_node_id
-        });
-        if !valid {
+        if let Ok(heartbeat) = decode_control_heartbeat(&bytes) {
+            if heartbeat.session_id != self.binding.session_id {
+                self.close();
+                return Err(CatalogLinkError::BindingMismatch);
+            }
+            return Ok(ReceivedControlMessage::Heartbeat(heartbeat));
+        }
+        let Ok(catalog) = decode_catalog_snapshot(&bytes) else {
+            self.close();
+            return Err(CatalogLinkError::InvalidPeerControlMessage);
+        };
+        if catalog.session_id != self.binding.session_id || catalog.node.id != self.peer_node_id {
             self.close();
             return Err(CatalogLinkError::InvalidPeerCatalog);
         }
-        Ok(ReceivedCatalog {
+        Ok(ReceivedControlMessage::Catalog(ReceivedCatalog {
             instance_id: self.instance_id,
             binding: self.binding,
             peer_node_id: self.peer_node_id,
             bytes,
-        })
+        }))
     }
 
     pub fn send_heartbeat(
@@ -298,29 +323,13 @@ impl CatalogControlLink {
     }
 
     pub fn receive_heartbeat(&mut self) -> Result<ValidatedControlHeartbeat, CatalogLinkError> {
-        let result = match self.channel.as_mut().ok_or(CatalogLinkError::Closed)? {
-            Channel::Dialed(channel) => channel.receive_envelope(),
-            Channel::Accepted(channel) => channel.receive_envelope(),
-        };
-        let bytes = match result {
-            Ok(bytes) => bytes,
-            Err(error) => {
+        match self.receive_control_message()? {
+            ReceivedControlMessage::Heartbeat(heartbeat) => Ok(heartbeat),
+            ReceivedControlMessage::Catalog(_) => {
                 self.close();
-                return Err(error.into());
+                Err(CatalogLinkError::UnexpectedPeerControlMessage)
             }
-        };
-        let heartbeat = match decode_control_heartbeat(&bytes) {
-            Ok(heartbeat) => heartbeat,
-            Err(error) => {
-                self.close();
-                return Err(error.into());
-            }
-        };
-        if heartbeat.session_id != self.binding.session_id {
-            self.close();
-            return Err(CatalogLinkError::BindingMismatch);
         }
-        Ok(heartbeat)
     }
 
     /// Rechecks the current Runtime Session, then atomically admits the catalog.
@@ -387,6 +396,10 @@ pub enum CatalogLinkError {
     PeerAlreadyPresent,
     #[error("peer catalog is malformed, unsupported or belongs to another Session/Node")]
     InvalidPeerCatalog,
+    #[error("peer control message is malformed or unsupported")]
+    InvalidPeerControlMessage,
+    #[error("peer sent a valid control message that is not allowed in this exchange step")]
+    UnexpectedPeerControlMessage,
     #[error(transparent)]
     Transport(#[from] ControlTlsError),
     #[error(transparent)]
