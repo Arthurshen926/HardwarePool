@@ -91,6 +91,7 @@ android {
         targetSdk = 36
         versionCode = 23
         versionName = '0.5.11-dev'
+        testInstrumentationRunner 'dev.capyio.android.AndroidCredentialStoreInstrumentation'
         buildConfigField 'String', 'SOURCE_REVISION', groovy.json.JsonOutput.toJson(
                 System.getenv('CAPYIO_BUILD_REVISION') ?: 'unrecorded')
         buildConfigField 'String', 'BUILT_AT', groovy.json.JsonOutput.toJson(
@@ -186,6 +187,7 @@ tasks.register('verifyDebugEntrypoints') {
             'dev/capyio/android/AndroidUiSnapshotJson.class',
             'dev/capyio/android/AndroidCoreCatalogJson.class',
             'dev/capyio/android/AndroidNativeCatalogRuntime.class',
+            'dev/capyio/android/AndroidCredentialStore.class',
             'dev/capyio/android/TouchpadRouteAdapter.class',
             'dev/capyio/android/ControllerRouteAdapter.class',
             'dev/capyio/touchpad/NativeTouchpadRecordBridge.class',

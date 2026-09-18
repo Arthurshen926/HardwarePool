@@ -9,5 +9,5 @@ tasks.register('capyioCheck') {
             ':app:audioPeerContractTest',
             ':app:displayPrerequisitesContractTest',
             ':app:lintDebug', ':app:assembleDebug', ':app:verifyDebugEntrypoints',
-            ':app:verifySharedUiAssets'
+            ':app:verifySharedUiAssets', ':app:assembleDebugAndroidTest'
 }

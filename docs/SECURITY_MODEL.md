@@ -1068,6 +1068,15 @@ publishing a reference before its blob write, but external deletion and orphan
 cleanup remain connection-manager/recovery concerns. Store readiness neither
 authenticates a peer nor proves that every referenced credential is present.
 
+ADR 1450 provides the Android counterpart for credential bytes. A closed
+64-lowercase-hex handle selects a non-exportable Android Keystore AES-256 key
+and a no-backup app-private envelope. AES-GCM uses a fresh 12-byte IV;
+`AtomicFile`, a 64-KiB plaintext ceiling and bounded envelope parsing precede
+decryption. Key absence, malformed input and tag failure are terminal. Removal
+deletes the key before ciphertext, so interruption may leave only unreadable
+bytes. The store is not a pairing transcript, trust decision, WebView API or
+authenticated transport, and Android paired-directory persistence is pending.
+
 ```text
 requesting_node
 providing_node

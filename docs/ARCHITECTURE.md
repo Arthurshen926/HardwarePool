@@ -157,6 +157,13 @@ reports corruption as unavailable instead of silently creating new trust. This
 is storage readiness, not enrollment or an authenticated connection. See
 ADR 1449.
 
+On Android, `AndroidCredentialStore` maps a closed opaque handle to one
+non-exportable Android Keystore AES key and one bounded, versioned AES-GCM
+envelope in the app's no-backup directory. `AtomicFile` owns replacement;
+missing keys, malformed lengths and tag failures fail closed. It is not exposed
+to the WebView or started automatically, and it does not yet persist the paired
+directory or establish a connection. See ADR 1450.
+
 On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
 dedicated virtual-speaker Broker, privileged cross-session render mapping and
 child lifecycle. ADR 0034 gives ordinary CapyIO Desktop a bounded local
