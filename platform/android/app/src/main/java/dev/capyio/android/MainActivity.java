@@ -562,6 +562,7 @@ public final class MainActivity extends Activity {
                     current.selectedSharedCapabilityIds(),
                     current.pairingStoreState(),
                     current.pairedPeerCount(),
+                    current.discoveryAnnouncing(),
                     current.authenticatedCatalogConnected());
         }
 

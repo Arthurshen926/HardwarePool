@@ -76,6 +76,11 @@ worker and teardown ordering. Shared snapshot contracts cover disconnected and
 authenticated catalog states. Physical accept and teardown remain device/peer
 tests; see `CAPY_ANDROID_SERVICE_CONTROL_1462_REPORT.md`.
 
+ADR 1463 adds a send-only ephemeral-socket transport test and makes the Android
+gate cross-compile/package the periodic announcer and discovery-state UI
+projection. Physical multicast delivery remains an environment gate; see
+`CAPY_ANDROID_DISCOVERY_1463_REPORT.md`.
+
 ADR 1453 tests exact typed-bundle round trips and rejection of malformed,
 truncated, extended, empty, excessive-chain and oversized input. Windows tests
 exercise a real DPAPI typed round trip and reject protected arbitrary plaintext;

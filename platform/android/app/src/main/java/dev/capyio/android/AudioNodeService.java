@@ -900,6 +900,10 @@ public final class AudioNodeService extends Service {
             return controlListener != null && controlListener.connected();
         }
 
+        public boolean discoveryAnnouncing() {
+            return controlListener != null && controlListener.discoveryAnnouncing();
+        }
+
         public CapabilityCatalogSnapshot publicationCatalog() {
             return sharingSelection.publicationCatalog(
                     AudioNodeService.this.capabilityCatalogSnapshot());

@@ -4,6 +4,7 @@ use std::{
     net::{Ipv4Addr, TcpListener},
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
+    str::FromStr,
     sync::{
         Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -25,6 +26,8 @@ use crate::{
     android_pairing_directory_peer_count, canonicalize_android_pairing_directory,
 };
 use capyio_control_link::CatalogControlLink;
+use capyio_discovery::DiscoveryAnnouncement;
+use capyio_discovery_udp::DiscoveryUdpAnnouncer;
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlCredential_nativeValidate(
@@ -202,6 +205,8 @@ const MAX_CONTROL_LISTENERS: usize = 4;
 struct NativeControlListener {
     listener: AndroidControlListenerV1,
     link: Option<CatalogControlLink>,
+    announcer: DiscoveryUdpAnnouncer,
+    announcement: DiscoveryAnnouncement,
 }
 
 fn control_listeners() -> &'static Mutex<BTreeMap<u64, NativeControlListener>> {
@@ -271,9 +276,10 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                 socket
                     .set_nonblocking(true)
                     .map_err(|error| error.to_string())?;
+                let local_node_id = string(env, local_node_id)?;
                 let listener = AndroidControlListenerV1::from_listener(
                     socket,
-                    &string(env, local_node_id)?,
+                    &local_node_id,
                     &directory,
                     &credential,
                     std::time::Duration::from_secs(5),
@@ -281,6 +287,26 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                 .map_err(|error| error.to_string());
                 credential.fill(0);
                 let listener = listener?;
+                let node_id = capyio_core::NodeId::from_str(&local_node_id)
+                    .map_err(|_| "local Node ID is invalid".to_owned())?;
+                let random = capyio_core::NodeId::new().as_uuid().as_u128().to_be_bytes();
+                let instance_nonce = u64::from_be_bytes(
+                    random[..8]
+                        .try_into()
+                        .map_err(|_| "discovery nonce generation failed".to_owned())?,
+                )
+                .max(1);
+                let announcement = DiscoveryAnnouncement::new(
+                    node_id,
+                    listener
+                        .local_addr()
+                        .map_err(|error| error.to_string())?
+                        .port(),
+                    instance_nonce,
+                )
+                .map_err(|error| error.to_string())?;
+                let announcer =
+                    DiscoveryUdpAnnouncer::bind_default().map_err(|error| error.to_string())?;
                 let handle = allocate_control_listener_handle()?;
                 let mut listeners = control_listeners()
                     .lock()
@@ -293,6 +319,8 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                     NativeControlListener {
                         listener,
                         link: None,
+                        announcer,
+                        announcement,
                     },
                 );
                 i64::try_from(handle)
@@ -354,6 +382,32 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                     0
                 }
             })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nativeAnnounce(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jboolean {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<_> {
+            let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+                let handle = catalog_handle(handle)?;
+                let listeners = control_listeners()
+                    .lock()
+                    .map_err(|_| "native control listener registry is poisoned".to_owned())?;
+                let owner = listeners
+                    .get(&handle)
+                    .ok_or_else(|| "unknown native control listener handle".to_owned())?;
+                owner
+                    .announcer
+                    .announce(owner.announcement)
+                    .map_err(|error| error.to_string())
+            }));
+            Ok(matches!(result, Ok(Ok(()))))
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }

@@ -10,6 +10,7 @@ final class AndroidNativeControlListener implements AutoCloseable {
     private final Thread worker;
     private volatile boolean closing;
     private volatile boolean connected;
+    private volatile boolean discoveryAnnouncing;
     private volatile String failure;
     private long handle;
 
@@ -42,14 +43,23 @@ final class AndroidNativeControlListener implements AutoCloseable {
         return failure;
     }
 
+    boolean discoveryAnnouncing() {
+        return discoveryAnnouncing;
+    }
+
     private void acceptLoop() {
         try {
+            long nextAnnouncementAt = 0;
             while (!closing) {
-                if (nativeTryAccept(handle, runtime.nativeHandle())) {
-                    connected = true;
-                    return;
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (now >= nextAnnouncementAt) {
+                    discoveryAnnouncing = nativeAnnounce(handle);
+                    nextAnnouncementAt = now + 5_000;
                 }
-                Thread.sleep(100);
+                if (!connected && nativeTryAccept(handle, runtime.nativeHandle())) {
+                    connected = true;
+                }
+                Thread.sleep(connected ? 500 : 100);
             }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -79,6 +89,7 @@ final class AndroidNativeControlListener implements AutoCloseable {
     private static native long nativeCreate(
             String localNodeId, byte[] pairedDirectoryJson, byte[] encodedCredential);
     private static native int nativePort(long handle);
+    private static native boolean nativeAnnounce(long handle);
     private static native boolean nativeTryAccept(long listenerHandle, long runtimeHandle);
     private static native void nativeClose(long listenerHandle, long runtimeHandle);
 }

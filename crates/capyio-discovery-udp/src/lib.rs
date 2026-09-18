@@ -21,6 +21,30 @@ pub struct DiscoveryUdpSocket {
     socket: UdpSocket,
 }
 
+/// Send-only discovery owner for platforms which rely on the operating
+/// system's active IPv4 route. It does not join a group or open the fixed
+/// receive port.
+pub struct DiscoveryUdpAnnouncer {
+    socket: UdpSocket,
+}
+
+impl DiscoveryUdpAnnouncer {
+    pub fn bind_default() -> Result<Self, DiscoveryUdpError> {
+        let socket = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0))?;
+        socket.set_multicast_ttl_v4(DISCOVERY_MULTICAST_TTL)?;
+        socket.set_multicast_loop_v4(false)?;
+        Ok(Self { socket })
+    }
+
+    pub fn announce(&self, announcement: DiscoveryAnnouncement) -> Result<(), DiscoveryUdpError> {
+        send_announcement(&self.socket, announcement)
+    }
+
+    pub fn local_addr(&self) -> Result<SocketAddr, DiscoveryUdpError> {
+        self.socket.local_addr().map_err(Into::into)
+    }
+}
+
 impl DiscoveryUdpSocket {
     /// Joins on one IPv4 interface. The caller owns interface selection and
     /// must pass a concrete non-loopback unicast address.
@@ -41,14 +65,7 @@ impl DiscoveryUdpSocket {
     }
 
     pub fn announce(&self, announcement: DiscoveryAnnouncement) -> Result<(), DiscoveryUdpError> {
-        let sent = self.socket.send_to(
-            &announcement.encode(),
-            SocketAddrV4::new(DISCOVERY_MULTICAST_GROUP, DISCOVERY_UDP_PORT),
-        )?;
-        if sent != DISCOVERY_RECORD_BYTES {
-            return Err(DiscoveryUdpError::PartialDatagram(sent));
-        }
-        Ok(())
+        send_announcement(&self.socket, announcement)
     }
 
     pub fn receive(&self) -> Result<DiscoveryReceive, DiscoveryUdpError> {
@@ -74,6 +91,20 @@ impl DiscoveryUdpSocket {
     pub fn local_addr(&self) -> Result<SocketAddr, DiscoveryUdpError> {
         self.socket.local_addr().map_err(Into::into)
     }
+}
+
+fn send_announcement(
+    socket: &UdpSocket,
+    announcement: DiscoveryAnnouncement,
+) -> Result<(), DiscoveryUdpError> {
+    let sent = socket.send_to(
+        &announcement.encode(),
+        SocketAddrV4::new(DISCOVERY_MULTICAST_GROUP, DISCOVERY_UDP_PORT),
+    )?;
+    if sent != DISCOVERY_RECORD_BYTES {
+        return Err(DiscoveryUdpError::PartialDatagram(sent));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -149,5 +180,11 @@ mod tests {
             host.receive().expect("idle receive"),
             DiscoveryReceive::Idle
         );
+    }
+
+    #[test]
+    fn default_announcer_uses_an_ephemeral_send_socket() {
+        let announcer = DiscoveryUdpAnnouncer::bind_default().expect("announcer");
+        assert_ne!(announcer.local_addr().expect("address").port(), 0);
     }
 }

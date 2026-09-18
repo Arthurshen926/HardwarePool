@@ -212,6 +212,11 @@ retains the successful link, and teardown reconciles the Session before Runtime
 destruction. The shared UI reflects authenticated/catalog-connected state, but
 the port is not yet published through discovery.
 
+ADR 1463 publishes that retained port through the existing one-hop IPv4
+multicast record every five seconds. Android uses a send-only ephemeral socket
+and the operating system's active route; Windows still treats the source address
+and record as an untrusted candidate until paired mTLS succeeds.
+
 On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
 dedicated virtual-speaker Broker, privileged cross-session render mapping and
 child lifecycle. ADR 0034 gives ordinary CapyIO Desktop a bounded local

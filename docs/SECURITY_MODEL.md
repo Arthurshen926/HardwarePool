@@ -1160,6 +1160,11 @@ authenticated channel and exact Session before Runtime removal. Binding to all
 interfaces does not itself grant access: mutual TLS, leaf pinning and Node
 binding remain mandatory before catalog admission.
 
+ADR 1463 exposes only Node ID, ephemeral control port and a random restart nonce
+in Android's discovery datagram. It carries no name, certificate, credential or
+capability inventory. TTL one limits intended scope but is not an authorization
+boundary; the receiving host must continue exact pairing and TLS checks.
+
 ```text
 requesting_node
 providing_node

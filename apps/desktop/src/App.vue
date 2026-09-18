@@ -573,7 +573,7 @@ function refreshSnapshot(): void {
         <h2 id="discovered-devices-title">发现的设备</h2>
         <p>以下是网络广播中的候选，不是已连接节点。配对状态来自本机目录；即使显示已配对，也必须完成认证连接后才能使用硬件。首次配对入口尚未接通。</p>
         <p v-if="discoveryCandidatesError" role="alert">{{ discoveryCandidatesError }}</p>
-        <p v-else-if="!discoveryCandidates.length">{{ controlPlane?.discoveryState === 'listening' ? '暂未发现设备。对端需发布发现广播，且网络需允许组播；当前 Android 版本尚未发布此广播。' : '发现监听未运行或候选已过期。请先到设置选择本机网络并启动发现。' }}</p>
+        <p v-else-if="!discoveryCandidates.length">{{ controlPlane?.discoveryState === 'listening' ? '暂未发现设备。请确认对端已完成配对、正在发布发现广播，且当前网络允许局域网组播。' : '发现监听未运行或候选已过期。请先到设置选择本机网络并启动发现。' }}</p>
         <ul v-else class="discovery-candidate-list">
           <li v-for="candidate in discoveryCandidates" :key="candidate.nodeId">
             <strong>{{ candidate.pairingState === 'paired' ? '已配对，等待认证' : candidate.pairingState === 'revoked' ? '已吊销设备' : '未配对设备' }}</strong>
@@ -597,7 +597,7 @@ function refreshSnapshot(): void {
       </section>
       <section v-if="!realPeerGroups.length" class="info-panel empty-state">
         <h2>尚无真实远程资源目录</h2>
-        <p>{{ controlPlane?.discoveryState === 'listening' ? '正在监听附近设备。发现候选不代表已连接；首次配对和统一目录交换仍待接入。' : '尚未建立统一设备连接。可在设置中查看发现状态，或使用下方已有功能连接入口。' }}</p>
+        <p>{{ controlPlane?.discoveryState === 'listening' ? '局域网发现正在运行。发现候选不代表已认证；配对记录、证书校验和目录交换全部成功后才会显示连接。' : '尚未建立统一设备连接。可在设置中查看发现状态，或使用下方已有功能连接入口。' }}</p>
         <button class="ghost-button" type="button" @click="navigate('settings')">查看连接设置</button>
       </section>
       <CapabilityCatalog v-for="group in realPeerGroups" :key="group.node.id" :catalog-id="`peer-${group.node.id}`" :eyebrow="group.node.online ? '远程设备 · 在线' : '远程设备 · 离线目录'" :title="group.node.displayName" :description="group.node.online ? '资源状态来自已接纳目录；跨设备使用者与独占占用信息尚未提供。' : '保留最后接纳的目录用于诊断；节点离线时不可发起新使用。'" :capabilities="group.capabilities" :busy-id="busyCapabilityId" @toggle="toggleCapability" @inspect="inspectCapability" />

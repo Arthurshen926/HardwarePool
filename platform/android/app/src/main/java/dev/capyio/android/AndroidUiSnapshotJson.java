@@ -47,7 +47,7 @@ public final class AndroidUiSnapshotJson {
             String pairingState,
             int pairedPeerCount) {
         return encode(catalog, platformVersion, projectVersion, selectedCapabilityIds,
-                pairingState, pairedPeerCount, false);
+                pairingState, pairedPeerCount, false, false);
     }
 
     public static String encode(
@@ -57,6 +57,7 @@ public final class AndroidUiSnapshotJson {
             Set<String> selectedCapabilityIds,
             String pairingState,
             int pairedPeerCount,
+            boolean discoveryAnnouncing,
             boolean authenticatedCatalogConnected) {
         if (catalog == null) {
             return encodeDisconnected(platformVersion, projectVersion);
@@ -78,7 +79,8 @@ public final class AndroidUiSnapshotJson {
         appendStringField(json, "backendMode", "android_node");
         json.append(",\"schemaVersion\":5");
         appendStringField(json, "projectVersion", requireText(projectVersion, "project version"));
-        appendControlPlane(json, pairingState, pairedPeerCount, authenticatedCatalogConnected);
+        appendControlPlane(json, pairingState, pairedPeerCount, discoveryAnnouncing,
+                authenticatedCatalogConnected);
         json.append(",\"nodes\":[{");
         appendStringField(json, "id", catalog.nodeId());
         appendStringField(json, "displayName", NODE_NAME);
@@ -104,7 +106,7 @@ public final class AndroidUiSnapshotJson {
         appendStringField(json, "backendMode", "android_node");
         json.append(",\"schemaVersion\":5");
         appendStringField(json, "projectVersion", requireText(projectVersion, "project version"));
-        appendControlPlane(json, "not_configured", 0, false);
+        appendControlPlane(json, "not_configured", 0, false, false);
         json.append(",\"nodes\":[{");
         appendStringField(json, "id", "android.pending");
         appendStringField(json, "displayName", NODE_NAME);
@@ -616,11 +618,14 @@ public final class AndroidUiSnapshotJson {
             StringBuilder json,
             String pairingState,
             int pairedPeerCount,
+            boolean discoveryAnnouncing,
             boolean authenticatedCatalogConnected) {
         json.append(",\"controlPlane\":{")
                 .append("\"schemaVersion\":1")
                 .append(",\"simulated\":false")
-                .append(",\"discoveryState\":\"not_started\"")
+                .append(",\"discoveryState\":\"")
+                .append(discoveryAnnouncing ? "listening" : "not_started")
+                .append('"')
                 .append(",\"pairingState\":");
         appendQuoted(json, pairingState);
         json.append(",\"transportState\":\"")
