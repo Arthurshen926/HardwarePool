@@ -226,6 +226,12 @@ exact fresh Session and commits after link validation. Existing peers are
 rejected until reconnect reconciliation is defined, so admission cannot
 implicitly resume stale Sessions.
 
+The same composition drops the channel before closing its exact Runtime Session.
+Runtime closure is atomic and idempotent: live dependent Routes become Offline
+with fresh epochs, leases are released, and peer presence becomes Offline only
+after its last live Session closes. A failed or Stopped Route is not falsely
+restarted or rewritten by disconnect cleanup.
+
 `capyio-control-host` is the transport-agnostic seam between an already
 admitted peer connection, `capyio-protocol` decoding and `NodeRuntime` state.
 It binds one exact Session/peer tuple, applies complete CatalogSnapshot messages

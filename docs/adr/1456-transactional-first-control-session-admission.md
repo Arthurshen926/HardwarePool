@@ -30,10 +30,18 @@ resume every suspended Session for that Node. Reconnect needs a separate policy
 that closes/reconciles the prior connection and therefore is not silently
 implemented by first-admission code.
 
+`NodeRuntime::close_session` supplies the matching idempotent transaction. It
+moves the exact Session through Closing to Closed, invalidates live dependent
+Routes and their epochs, releases their leases, preserves already Stopped or
+Failed Routes, and marks the peer offline only when no other live Session exists.
+`CatalogControlLink::close_and_reconcile` drops its socket before invoking that
+exact bound cleanup, so a dead transport is never retained because cleanup
+fails.
+
 ## Consequences
 
 - A fresh paired mTLS channel can now become one Ready Runtime Session without
   partial mutation on identity, descriptor or duplicate failure.
 - Dialer/listener direction still does not create global client/server roles.
-- Application ownership, reconnect reconciliation, disconnect teardown and
-  long-lived catalog loops remain pending.
+- Application ownership, reconnect reconciliation and long-lived catalog loops
+  remain pending; first-connection teardown now has an explicit boundary.

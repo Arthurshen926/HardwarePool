@@ -121,6 +121,16 @@ impl NodeRuntime {
         Ok(session_id)
     }
 
+    /// Atomically closes one control Session, invalidates its live Routes and
+    /// releases every lease they own. Repeated close of an already-closed
+    /// Session is idempotent.
+    pub fn close_session(&mut self, session_id: SessionId) -> Result<(), RuntimeError> {
+        let mut candidate = self.clone();
+        candidate.close_session_inner(session_id)?;
+        *self = candidate;
+        Ok(())
+    }
+
     /// Atomically accepts a complete peer catalog through one already-ready
     /// Session. Transport authentication and envelope decoding remain caller
     /// responsibilities; this boundary prevents a valid catalog from being
@@ -908,6 +918,71 @@ impl NodeRuntime {
             session_id,
             peer_id,
         });
+        Ok(())
+    }
+
+    fn close_session_inner(&mut self, session_id: SessionId) -> Result<(), RuntimeError> {
+        let (peer_id, state) = self
+            .sessions
+            .get(&session_id)
+            .map(|session| (session.remote_node_id, session.state))
+            .ok_or(RuntimeError::UnknownSession(session_id))?;
+        if state == SessionState::Closed {
+            return Ok(());
+        }
+        self.sessions
+            .get_mut(&session_id)
+            .expect("checked Session")
+            .begin_close()?;
+        self.emit(RuntimeEventKind::SessionStateChanged {
+            session_id,
+            state: SessionState::Closing,
+        });
+
+        let route_ids = self
+            .routes
+            .values()
+            .filter(|route| route.session_id == session_id)
+            .map(|route| route.id)
+            .collect::<Vec<_>>();
+        for route_id in route_ids {
+            let state = self.routes.get(&route_id).expect("collected Route").state;
+            if !matches!(
+                state,
+                RouteState::Stopped | RouteState::Failed | RouteState::Offline
+            ) {
+                self.routes
+                    .get_mut(&route_id)
+                    .expect("collected Route")
+                    .mark_offline()?;
+                self.emit(RuntimeEventKind::RouteChanged {
+                    route_id,
+                    state: RouteState::Offline,
+                });
+            }
+            self.release_route_leases(route_id);
+        }
+
+        self.sessions
+            .get_mut(&session_id)
+            .expect("checked Session")
+            .mark_closed()?;
+        self.emit(RuntimeEventKind::SessionStateChanged {
+            session_id,
+            state: SessionState::Closed,
+        });
+
+        let peer_has_live_session = self.sessions.values().any(|session| {
+            session.id != session_id
+                && session.remote_node_id == peer_id
+                && matches!(
+                    session.state,
+                    SessionState::Opening | SessionState::Ready | SessionState::Suspended
+                )
+        });
+        if !peer_has_live_session {
+            self.set_peer_online(peer_id, false)?;
+        }
         Ok(())
     }
 

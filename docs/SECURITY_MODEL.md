@@ -1057,6 +1057,12 @@ from the TLS binding, and an existing peer is rejected rather than implicitly
 reviving its suspended Sessions. Any failure drops the channel and leaves the
 original Runtime unchanged.
 
+Disconnect cleanup removes transport ownership before Runtime mutation, closes
+only the exact bound Session, invalidates its live Route epochs and releases its
+leases. Another live Session for the same peer prevents the global peer-presence
+flag from being cleared. Repeated cleanup is idempotent and cannot resurrect a
+closed Session.
+
 ADR 1437 separates discovery hints from post-pairing trust metadata. The
 directory retains at most 64 peers and stores only Node identity, bounded UI
 label, TLS server name, SHA-256 peer-certificate fingerprint and an opaque

@@ -254,6 +254,24 @@ impl CatalogControlLink {
     pub fn close(&mut self) {
         self.channel.take();
     }
+
+    /// Drops transport ownership first, then atomically closes the exact bound
+    /// Runtime Session. Repeated cleanup is safe.
+    pub fn close_and_reconcile(
+        &mut self,
+        runtime: &mut NodeRuntime,
+    ) -> Result<(), CatalogLinkError> {
+        self.close();
+        let session = runtime.session(self.binding.session_id)?;
+        if session.local_node_id != self.local_node_id
+            || session.remote_node_id != self.peer_node_id
+        {
+            return Err(CatalogLinkError::BindingMismatch);
+        }
+        runtime.close_session(self.binding.session_id)?;
+        Ok(())
+    }
+
     pub fn is_closed(&self) -> bool {
         self.channel.is_none()
     }

@@ -122,13 +122,13 @@ fn fresh_authenticated_pair_is_transactionally_admitted_into_both_runtimes() {
     let mut windows_runtime = NodeRuntime::new(windows.clone()).unwrap();
     let mut android_runtime = NodeRuntime::new(android.clone()).unwrap();
 
-    let windows_link = CatalogControlLink::admit_accepted_new_peer(
+    let mut windows_link = CatalogControlLink::admit_accepted_new_peer(
         &mut windows_runtime,
         server,
         android.display_name.clone(),
     )
     .unwrap();
-    let android_link = CatalogControlLink::admit_dialed_new_peer(
+    let mut android_link = CatalogControlLink::admit_dialed_new_peer(
         &mut android_runtime,
         client,
         windows.display_name.clone(),
@@ -155,6 +155,23 @@ fn fresh_authenticated_pair_is_transactionally_admitted_into_both_runtimes() {
         assert_eq!(snapshot.sessions[0].id, binding.session_id);
         assert_eq!(snapshot.sessions[0].remote_node_id, peer);
     }
+
+    windows_link
+        .close_and_reconcile(&mut windows_runtime)
+        .unwrap();
+    android_link
+        .close_and_reconcile(&mut android_runtime)
+        .unwrap();
+    assert!(windows_link.is_closed());
+    assert!(android_link.is_closed());
+    assert_eq!(
+        windows_runtime.snapshot().sessions[0].state,
+        capyio_core::SessionState::Closed
+    );
+    assert_eq!(
+        android_runtime.snapshot().sessions[0].state,
+        capyio_core::SessionState::Closed
+    );
 }
 
 #[test]

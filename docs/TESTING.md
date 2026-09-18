@@ -15,7 +15,10 @@ ADR 1456 extends the loopback composition so both initially independent
 Runtimes transactionally admit the shared Session and opposite peer. Tests
 assert exact IDs, one Ready Session, empty provisional resource catalogs and
 rollback for wrong-local and existing-peer cases. Catalog exchange remains
-separately covered; reconnect and process-owned lifecycle remain unproven.
+separately covered. Testkit then closes an active multi-Route Session, requires
+live Routes Offline, preserves a Stopped Route, marks the peer Offline and
+proves repeated close is a no-op. Reconnect and process-owned lifecycle remain
+unproven.
 
 ADR 1449 tests absent-store read-only startup, bounded malformed input,
 wrong-owner rejection, closed credential-handle paths, atomic directory/blob

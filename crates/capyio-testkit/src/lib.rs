@@ -590,8 +590,8 @@ where
 #[cfg(test)]
 mod tests {
     use capyio_core::{
-        CapabilityId, CoreError, Problem, ProblemCategory, ProblemId, ProblemSeverity, RouteState,
-        SessionState,
+        CapabilityId, CoreError, OnlineState, Problem, ProblemCategory, ProblemId, ProblemSeverity,
+        RouteState, SessionState,
     };
     use capyio_runtime::{PortLeasePolicy, RuntimeEventKind};
 
@@ -780,6 +780,45 @@ mod tests {
                 RouteState::Active
             );
         }
+    }
+
+    #[test]
+    fn closing_session_invalidates_live_routes_and_is_idempotent() {
+        let mut lab = DemoLab::new().expect("demo lab");
+        for (index, route_id) in lab.routes.all().into_iter().enumerate() {
+            lab.set_route_active(route_id, true, index as u64 + 1)
+                .expect("start Route");
+        }
+        let stopped = lab.routes.phone_microphone_to_windows;
+        lab.set_route_active(stopped, false, 10)
+            .expect("stop Route");
+
+        lab.runtime
+            .close_session(lab.session_id)
+            .expect("close Session");
+        let snapshot = lab.runtime.snapshot();
+        assert_eq!(snapshot.sessions[0].state, SessionState::Closed);
+        assert_eq!(snapshot.peers[0].online_state, OnlineState::Offline);
+        assert_eq!(
+            lab.runtime.route(stopped).unwrap().state,
+            RouteState::Stopped
+        );
+        for route_id in [
+            lab.routes.windows_system_mix_to_phone,
+            lab.routes.phone_imu_to_gamepad,
+            lab.routes.phone_camera_to_panel,
+        ] {
+            assert_eq!(
+                lab.runtime.route(route_id).unwrap().state,
+                RouteState::Offline
+            );
+        }
+
+        let closed = lab.runtime.snapshot();
+        lab.runtime
+            .close_session(lab.session_id)
+            .expect("repeat close");
+        assert_eq!(lab.runtime.snapshot(), closed);
     }
 
     #[test]
