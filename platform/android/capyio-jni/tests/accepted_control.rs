@@ -1,4 +1,10 @@
-use std::{collections::BTreeSet, net::TcpListener, thread, time::Duration};
+use std::{
+    collections::BTreeSet,
+    io::Write,
+    net::{TcpListener, TcpStream},
+    thread,
+    time::Duration,
+};
 
 use capyio_android_jni::{
     AndroidCatalogRuntimeV1, AndroidControlListenerError, AndroidControlListenerV1,
@@ -100,6 +106,16 @@ fn accepted_authenticated_peer_exchanges_catalogs_and_remains_owned() {
     )
     .unwrap();
     let endpoint = listener.local_addr().unwrap();
+
+    // A closed probe and malformed TLS must consume only their own sockets;
+    // the exact same listener must still accept the paired connection below.
+    for bytes in [&[][..], &[0_u8, 1, 2, 3, 4][..]] {
+        let mut probe = TcpStream::connect(endpoint).unwrap();
+        probe.write_all(bytes).unwrap();
+        drop(probe);
+        assert!(listener.try_accept_and_exchange(&mut android).is_err());
+        assert!(android.snapshot().sessions.is_empty());
+    }
 
     let client_node = windows_node.clone();
     let android_display_name = android_node.display_name.clone();

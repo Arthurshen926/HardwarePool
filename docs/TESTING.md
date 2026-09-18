@@ -1,5 +1,10 @@
 # CapyIO Testing Strategy
 
+ADR 1475 adds `:app:controlRecoveryContractTest` for Android listener failure
+isolation. Invalid peer handshakes must not terminate the accept loop; cleanup
+failure remains terminal and cannot advertise a live listener. Device evidence
+must show an invalid handshake followed by paired mTLS on the same port.
+
 ADR 1474: `:app:capabilityCompositionTest` covers publication-only foreground
 ownership and remote-stop generation isolation. The Y700 background-publication
 and unpublication lifecycle was physically checked; see

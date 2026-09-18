@@ -1,5 +1,32 @@
 # Touchpad closed-loop status — 2026-09-18
 
+## Connection timeout hotfix (ADR 1475)
+
+The user's repeated Windows timeout was reproduced against the actual Android
+port while its foreground Service remained alive. TCP/TLS bytes reached the
+tablet, but its control accept thread was absent. A peer-level exception exited
+the entire Java loop and left the listening socket advertised. Restart alone
+did not prevent the next rejected connection from recreating the defect.
+
+Fixed per-connection exception isolation and explicit native link reconciliation
+without replacing the listener/port or bypassing authentication. A terminal
+worker no longer exposes a valid listen port/discovery state. The precise
+original exception is unknown and is not attributed to a firewall/certificate.
+
+Installed hotfix APK SHA-256:
+`756452D6782622196ECC21BF837C474B2E708E2FAAEA059B2406602E2A20E15A`.
+On the Y700, paired catalog and heartbeat succeeded three times on the same
+listener: after a TCP probe closed without TLS, after malformed TLS bytes, and
+on a subsequent clean reconnect. Each diagnostic returned three capabilities;
+no hardware/data Route was started. The accept thread remained alive afterward.
+The user was asked to retry the Windows settings form against the freshly
+observed control port; diagnostic success is not substituted for that GUI result.
+
+Checks passed: Java `controlRecoveryContractTest`, Android Lint/assemble,
+JNI all-target Clippy, accepted-control tests (now including bad peers before
+valid TLS on the same listener), formatting and document validation. No driver,
+manifest permission, firewall or stored pairing material was changed.
+
 ## Latest physical follow-up: Y700 connection ownership and native data gate
 
 ADB `100.110.59.35:46493` connected. The process survived the earlier ADB loss.

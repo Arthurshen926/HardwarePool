@@ -9,10 +9,10 @@ final class AndroidNativeControlListener implements AutoCloseable {
     private final AndroidNativeCatalogRuntime runtime;
     private final Thread worker;
     private volatile boolean closing;
-    private volatile boolean connected;
+    private final AndroidControlConnectionCycle cycle;
     private volatile boolean discoveryAnnouncing;
     private volatile String failure;
-    private long handle;
+    private volatile long handle;
 
     AndroidNativeControlListener(
             AndroidNativeCatalogRuntime runtime,
@@ -24,6 +24,11 @@ final class AndroidNativeControlListener implements AutoCloseable {
         if (handle == 0) {
             throw new IllegalStateException("native control listener returned an invalid handle");
         }
+        cycle = new AndroidControlConnectionCycle(new AndroidControlConnectionCycle.Connection() {
+            public boolean accept() { return nativeTryAccept(handle, runtime.nativeHandle()); }
+            public boolean service() { return nativeServiceConnection(handle, runtime.nativeHandle()); }
+            public void reset() { nativeDisconnect(handle, runtime.nativeHandle()); }
+        });
         worker = new Thread(this::acceptLoop, "capyio-control-accept");
         worker.setDaemon(true);
         worker.start();
@@ -31,20 +36,22 @@ final class AndroidNativeControlListener implements AutoCloseable {
 
     int port() {
         long current = handle;
-        if (current == 0) throw new IllegalStateException("control listener is closed");
+        if (current == 0 || closing || !worker.isAlive()) {
+            throw new IllegalStateException("control listener worker is unavailable");
+        }
         return nativePort(current);
     }
 
     boolean connected() {
-        return connected;
+        return worker.isAlive() && !closing && cycle.connected();
     }
 
     String failure() {
-        return failure;
+        return failure != null ? failure : cycle.failure();
     }
 
     boolean discoveryAnnouncing() {
-        return discoveryAnnouncing;
+        return worker.isAlive() && !closing && discoveryAnnouncing;
     }
 
     private void acceptLoop() {
@@ -56,13 +63,8 @@ final class AndroidNativeControlListener implements AutoCloseable {
                     discoveryAnnouncing = nativeAnnounce(handle);
                     nextAnnouncementAt = now + 5_000;
                 }
-                if (!connected && nativeTryAccept(handle, runtime.nativeHandle())) {
-                    connected = true;
-                }
-                if (connected) {
-                    connected = nativeServiceConnection(handle, runtime.nativeHandle());
-                }
-                Thread.sleep(100);
+                cycle.step();
+                Thread.sleep(250);
             }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -95,5 +97,6 @@ final class AndroidNativeControlListener implements AutoCloseable {
     private static native boolean nativeAnnounce(long handle);
     private static native boolean nativeTryAccept(long listenerHandle, long runtimeHandle);
     private static native boolean nativeServiceConnection(long listenerHandle, long runtimeHandle);
+    private static native void nativeDisconnect(long listenerHandle, long runtimeHandle);
     private static native void nativeClose(long listenerHandle, long runtimeHandle);
 }

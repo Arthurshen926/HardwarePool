@@ -773,6 +773,58 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nativeDisconnect(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    listener_handle: jlong,
+    runtime_handle: jlong,
+) {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<_> {
+            let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+                let listener_handle = catalog_handle(listener_handle)?;
+                let runtime_handle = catalog_handle(runtime_handle)?;
+                let mut listeners = control_listeners()
+                    .lock()
+                    .map_err(|_| "control listener registry poisoned")?;
+                let owner = listeners
+                    .get_mut(&listener_handle)
+                    .ok_or("unknown control listener")?;
+                if owner
+                    .runtime_handle
+                    .is_some_and(|handle| handle != runtime_handle)
+                {
+                    return Err("control Runtime binding mismatch".into());
+                }
+                secure_touchpad::stop_runtime(runtime_handle, None);
+                let link = owner.link.take();
+                owner.runtime_handle = None;
+                owner.publication_dirty = false;
+                if let Some(mut link) = link {
+                    let mut runtimes = catalog_runtimes()
+                        .lock()
+                        .map_err(|_| "catalog Runtime registry poisoned")?;
+                    let runtime = runtimes
+                        .get_mut(&runtime_handle)
+                        .ok_or("unknown catalog Runtime")?;
+                    link.close_and_reconcile(&mut runtime.runtime)
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            }));
+            if !matches!(result, Ok(Ok(()))) {
+                throw(
+                    env,
+                    "java/lang/IllegalStateException",
+                    "control connection cleanup failed",
+                );
+            }
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nativeClose(
     mut unowned_env: EnvUnowned<'_>,
     _class: JClass<'_>,
