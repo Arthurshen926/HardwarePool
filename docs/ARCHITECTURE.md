@@ -132,6 +132,13 @@ Windows IP Helper inventory. The shared UI defaults only a single available
 address, and the host rechecks membership before opening the listener. It does
 not infer peer identity or reachability from a local interface.
 
+ADR 1454 projects the host-owned paired-directory classification onto each
+fresh Windows discovery candidate as only `unpaired`, `paired` or `revoked`.
+The shared Remote page presents this separately from authenticated connection
+and catalog state. No credential material crosses the DTO, and `paired` remains
+a local metadata match rather than proof that the announcing endpoint owns the
+expected certificate.
+
 `capyio-pairing` classifies each fresh discovery candidate against a bounded
 post-pairing directory. Exact active Node matches yield only a control endpoint,
 TLS server name, certificate fingerprint and opaque platform credential handle;

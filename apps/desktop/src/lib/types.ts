@@ -477,4 +477,5 @@ export interface UiDiscoveryCandidate {
   host: string;
   controlPort: number;
   lastSeenAgeMs: number;
+  pairingState: "unpaired" | "paired" | "revoked";
 }

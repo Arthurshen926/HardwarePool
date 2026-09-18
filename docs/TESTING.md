@@ -51,6 +51,12 @@ listener Stop) and `node --test scripts/discovery_candidates_ui.test.mjs` for
 bounded untrusted candidate readback. These checks do not establish physical
 discovery, pairing or a usable remote resource.
 
+ADR 1454 extends those regressions with active and revoked paired-directory
+records. The native projection must report `paired`, `revoked` and `unpaired`
+without changing authenticated connection/catalog state; the TypeScript parser
+accepts only those closed values. This remains local metadata classification,
+not certificate or Session authentication.
+
 ADR 1445 uses real loopback mTLS connections with synthetic catalogs to test
 bidirectional publication-filtered catalog exchange and Runtime admission,
 deselection updates, peer loss between receive/apply, cross-link work rejection

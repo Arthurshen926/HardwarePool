@@ -23,7 +23,7 @@ use capyio_data_plane::{
 };
 use capyio_discovery::DiscoveryIngress;
 use capyio_discovery_udp::{DiscoveryReceive, DiscoveryUdpSocket};
-use capyio_pairing::PairedPeerDirectory;
+use capyio_pairing::{CandidateTrust, PairedPeerDirectory};
 use capyio_runtime::NodeRuntime;
 use capyio_sensor_server_adapter::{
     AssembleOutcome, SensorKind, SensorServerConnectionConfig, SensorServerEndpoint,
@@ -559,6 +559,7 @@ struct UiDiscoveryCandidate {
     host: String,
     control_port: u16,
     last_seen_age_ms: u64,
+    pairing_state: &'static str,
 }
 
 fn discovery_candidates(
@@ -569,11 +570,20 @@ fn discovery_candidates(
     control
         .discovery_ingress
         .candidates()
-        .map(|candidate| UiDiscoveryCandidate {
-            node_id: candidate.node_id.to_string(),
-            host: candidate.endpoint.ip().to_string(),
-            control_port: candidate.endpoint.port(),
-            last_seen_age_ms: now_ms.saturating_sub(candidate.last_seen_ms),
+        .filter_map(|candidate| {
+            let pairing_state = match control.paired_peers.classify(*candidate, now_ms) {
+                CandidateTrust::Paired(_) => "paired",
+                CandidateTrust::Unpaired => "unpaired",
+                CandidateTrust::Revoked => "revoked",
+                CandidateTrust::Expired => return None,
+            };
+            Some(UiDiscoveryCandidate {
+                node_id: candidate.node_id.to_string(),
+                host: candidate.endpoint.ip().to_string(),
+                control_port: candidate.endpoint.port(),
+                last_seen_age_ms: now_ms.saturating_sub(candidate.last_seen_ms),
+                pairing_state,
+            })
         })
         .collect()
 }
@@ -2174,11 +2184,71 @@ mod tests {
         assert_eq!(observed[0].host, "192.168.1.20");
         assert_eq!(observed[0].control_port, 42420);
         assert_eq!(observed[0].last_seen_age_ms, 100);
+        assert_eq!(observed[0].pairing_state, "unpaired");
         assert!(!control.discovery_listening);
         assert_eq!(control.paired_peers.peers().len(), 0);
         assert_eq!(control.authenticated_connection_count, 0);
         assert!(discovery_candidates(&mut control, 101 + DISCOVERY_CANDIDATE_TTL_MS).is_empty());
         assert_eq!(control.discovery_ingress.candidates().len(), 0);
+    }
+
+    #[test]
+    fn discovered_device_observer_projects_pairing_state_without_authentication() {
+        use capyio_discovery::DiscoveryAnnouncement;
+        use capyio_pairing::{CertificateFingerprint, CredentialHandle, PairedPeerRecord};
+
+        let local = capyio_core::NodeId::new();
+        let active_peer = capyio_core::NodeId::new();
+        let revoked_peer = capyio_core::NodeId::new();
+        let mut control = DesktopControlPlaneState::new(local).unwrap();
+        for (peer, nonce) in [(active_peer, 7), (revoked_peer, 8)] {
+            control
+                .discovery_ingress
+                .ingest(
+                    Ipv4Addr::new(192, 168, 1, nonce as u8).into(),
+                    &DiscoveryAnnouncement::new(peer, 42420, nonce)
+                        .unwrap()
+                        .encode(),
+                    100,
+                )
+                .unwrap();
+            control
+                .paired_peers
+                .add(
+                    PairedPeerRecord::new(
+                        peer,
+                        format!("Peer {nonce}"),
+                        format!("peer-{nonce}.capyio.test"),
+                        CredentialHandle::new(format!("test:{nonce}")).unwrap(),
+                        CertificateFingerprint::new([nonce as u8; 32]).unwrap(),
+                        90,
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+        }
+        control.paired_peers.revoke(revoked_peer, 110).unwrap();
+
+        let observed = discovery_candidates(&mut control, 200);
+        assert_eq!(observed.len(), 2);
+        assert_eq!(
+            observed
+                .iter()
+                .find(|candidate| candidate.node_id == active_peer.to_string())
+                .unwrap()
+                .pairing_state,
+            "paired"
+        );
+        assert_eq!(
+            observed
+                .iter()
+                .find(|candidate| candidate.node_id == revoked_peer.to_string())
+                .unwrap()
+                .pairing_state,
+            "revoked"
+        );
+        assert_eq!(control.authenticated_connection_count, 0);
+        assert!(!control.catalog_exchange_active);
     }
 
     #[test]

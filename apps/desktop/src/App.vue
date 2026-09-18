@@ -547,15 +547,15 @@ function refreshSnapshot(): void {
     <template v-if="view === 'remote'">
       <section v-if="snapshot?.backendMode === 'tauri_demo'" class="info-panel" aria-labelledby="discovered-devices-title">
         <h2 id="discovered-devices-title">发现的设备</h2>
-        <p>以下是网络广播中的候选，不是已连接节点；身份尚未认证，不能据此使用硬件。首次配对入口尚未接通。</p>
+        <p>以下是网络广播中的候选，不是已连接节点。配对状态来自本机目录；即使显示已配对，也必须完成认证连接后才能使用硬件。首次配对入口尚未接通。</p>
         <p v-if="discoveryCandidatesError" role="alert">{{ discoveryCandidatesError }}</p>
         <p v-else-if="!discoveryCandidates.length">{{ controlPlane?.discoveryState === 'listening' ? '暂未发现设备。对端需发布发现广播，且网络需允许组播；当前 Android 版本尚未发布此广播。' : '发现监听未运行或候选已过期。请先到设置选择本机网络并启动发现。' }}</p>
         <ul v-else class="discovery-candidate-list">
           <li v-for="candidate in discoveryCandidates" :key="candidate.nodeId">
-            <strong>未认证设备</strong>
+            <strong>{{ candidate.pairingState === 'paired' ? '已配对，等待认证' : candidate.pairingState === 'revoked' ? '已吊销设备' : '未配对设备' }}</strong>
             <span>{{ candidate.host }} · 控制端口 {{ candidate.controlPort }}</span>
             <small>节点 {{ candidate.nodeId }}</small>
-            <small>最近 {{ Math.floor(candidate.lastSeenAgeMs / 1000) }} 秒内收到广播 · 不代表在线或已配对</small>
+            <small>最近 {{ Math.floor(candidate.lastSeenAgeMs / 1000) }} 秒内收到广播 · 不代表已认证或可用</small>
           </li>
         </ul>
         <button type="button" class="ghost-button" @click="navigate('settings')">发现与连接设置</button>

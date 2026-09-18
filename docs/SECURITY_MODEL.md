@@ -12,6 +12,12 @@ they cannot invoke pairing, connect, grant a resource or start a worker. No
 broadcast-provided name or HTML is rendered, and no nonce or credential reaches
 the DTO. Candidates remain visually separate from admitted resource catalogs.
 
+ADR 1454 appends only the local paired-directory classification to that DTO.
+`paired` is not a claim about the broadcast sender: the endpoint must still
+present the stored exact leaf certificate and complete the expected Node/Session
+binding. `revoked` never becomes connectable, and no handle, fingerprint or
+key material is disclosed to the WebView.
+
 The ADR 1443 Windows discovery interface command is parameter-free and read-only.
 It returns at most 64 local IPv4/index pairs from bounded IP Helper output,
 never credentials, MAC addresses, gateways or DNS settings. Starting a listener
