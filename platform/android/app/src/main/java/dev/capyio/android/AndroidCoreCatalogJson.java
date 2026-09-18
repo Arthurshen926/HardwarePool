@@ -110,13 +110,13 @@ public final class AndroidCoreCatalogJson {
                     "adapter_managed");
             case "android.imu" -> new CatalogPolicy(
                     "dev.capyio.android.imu-local",
-                    "local_pipeline",
+                    "external_protocol",
                     "measurement",
                     "android.sensor.elapsed_realtime",
                     "standard_port");
             case "android.gamepad" -> new CatalogPolicy(
                     "dev.capyio.android.gamepad-local",
-                    "local_pipeline",
+                    "external_protocol",
                     "interactive",
                     "android.uptime_nanos",
                     "standard_port");

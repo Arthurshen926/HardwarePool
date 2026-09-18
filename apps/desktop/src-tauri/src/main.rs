@@ -102,6 +102,38 @@ fn main() {
         }
         return;
     }
+    if broker_command.as_deref() == Some("--verify-paired-route-endpoint") {
+        let node_id = broker_arguments.next();
+        let host = broker_arguments.next();
+        let port = broker_arguments
+            .next()
+            .and_then(|value| value.parse::<u16>().ok());
+        let capability_id = broker_arguments.next();
+        if node_id.is_none()
+            || host.is_none()
+            || port.is_none()
+            || capability_id.is_none()
+            || broker_arguments.next().is_some()
+        {
+            eprintln!(
+                "CAPYIO_ROUTE_VERIFY_FAILED: usage: capyio-desktop --verify-paired-route-endpoint <node-uuid> <ip> <port> <capability-id>"
+            );
+            std::process::exit(2);
+        }
+        match capyio_desktop_lib::verify_paired_route_endpoint_cli(
+            node_id.as_deref().expect("checked Node ID"),
+            host.as_deref().expect("checked host"),
+            port.expect("checked port"),
+            capability_id.as_deref().expect("checked Capability ID"),
+        ) {
+            Ok(route_id) => println!("CAPYIO_ROUTE_VERIFY_PASSED route={route_id}"),
+            Err(error) => {
+                eprintln!("CAPYIO_ROUTE_VERIFY_FAILED: {error}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
     #[cfg(debug_assertions)]
     {
         let mut arguments = std::env::args().skip(1);

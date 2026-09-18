@@ -199,7 +199,11 @@ pub fn windows_node() -> NodeDescriptor {
         "capyio.windows.projection",
         "Windows Projection Adapter",
         AdapterDeploymentMode::Sidecar,
-        [RouteBackend::CapyDataPlane, RouteBackend::LocalPipeline],
+        [
+            RouteBackend::CapyDataPlane,
+            RouteBackend::LocalPipeline,
+            RouteBackend::ExternalProtocol,
+        ],
     );
     let projection_adapter_id = projection_adapter.id;
     node.add_adapter(projection_adapter)

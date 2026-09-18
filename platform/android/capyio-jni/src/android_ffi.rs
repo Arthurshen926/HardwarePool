@@ -9,6 +9,7 @@ use std::{
         Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use jni::{
@@ -580,6 +581,17 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                 let owner = listeners
                     .get_mut(&listener_handle)
                     .ok_or_else(|| "unknown native control listener handle".to_owned())?;
+                let now_ms = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|_| "system clock is before Unix epoch".to_owned())?
+                    .as_millis() as u64;
+                if let Some(runtime) = catalog_runtimes()
+                    .lock()
+                    .map_err(|_| "native catalog Runtime registry is poisoned".to_owned())?
+                    .get_mut(&runtime_handle)
+                {
+                    runtime.runtime.expire_port_leases(now_ms);
+                }
                 let service_result = match owner.link.as_mut() {
                     Some(link) => match link.receive_control_message() {
                         Ok(ReceivedControlMessage::Heartbeat(heartbeat))
@@ -626,6 +638,49 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                             link.apply_catalog(&mut runtime.runtime, catalog)
                                 .map(|_| ())
                                 .map_err(|error| error.to_string())
+                        }
+                        Ok(ReceivedControlMessage::RouteStatus(status)) => {
+                            let route = {
+                                let mut runtimes = catalog_runtimes().lock().map_err(|_| {
+                                    "native catalog Runtime registry is poisoned".to_owned()
+                                })?;
+                                let runtime =
+                                    runtimes.get_mut(&runtime_handle).ok_or_else(|| {
+                                        "unknown native catalog Runtime handle".to_owned()
+                                    })?;
+                                link.apply_route_status(&mut runtime.runtime, &status, true)
+                                    .map_err(|error| error.to_string())?
+                            };
+                            link.send_route_status(&route)
+                                .map_err(|error| error.to_string())
+                        }
+                        Ok(ReceivedControlMessage::PortLeaseRequest(request)) => {
+                            let mut runtimes = catalog_runtimes().lock().map_err(|_| {
+                                "native catalog Runtime registry is poisoned".to_owned()
+                            })?;
+                            let runtime = runtimes.get_mut(&runtime_handle).ok_or_else(|| {
+                                "unknown native catalog Runtime handle".to_owned()
+                            })?;
+                            link.answer_port_lease_request(&mut runtime.runtime, request, now_ms)
+                                .map_err(|error| error.to_string())
+                        }
+                        Ok(ReceivedControlMessage::RouteCommand(command)) => {
+                            let route = {
+                                let mut runtimes = catalog_runtimes().lock().map_err(|_| {
+                                    "native catalog Runtime registry is poisoned".to_owned()
+                                })?;
+                                let runtime =
+                                    runtimes.get_mut(&runtime_handle).ok_or_else(|| {
+                                        "unknown native catalog Runtime handle".to_owned()
+                                    })?;
+                                link.apply_route_command(&mut runtime.runtime, &command, now_ms)
+                                    .map_err(|error| error.to_string())?
+                            };
+                            link.send_route_status(&route)
+                                .map_err(|error| error.to_string())
+                        }
+                        Ok(ReceivedControlMessage::PortLeaseResponse(_)) => {
+                            Err("dialing peer sent an unsolicited Port lease response".to_owned())
                         }
                         Ok(ReceivedControlMessage::Heartbeat(_)) => {
                             Err("dialing peer sent an unexpected heartbeat acknowledgement"

@@ -231,8 +231,12 @@ Frontend uses `corepack pnpm typecheck` and `corepack pnpm build`.
   correlation, rejects invalid TTL/response shapes, and the admitted host can
   acquire, renew and release only an owner-local Port on its bound Ready
   Session; non-local requests and replays fail closed;
-- the unified admitted-host dispatcher routes only CatalogSnapshot and
-  PortLeaseRequest and rejects currently unsupported Envelope payloads;
+- the unified admitted-host dispatcher routes CatalogSnapshot and
+  PortLeaseRequest while the authenticated link additionally validates typed
+  RouteStatus, RouteCommand and PortLeaseResponse messages;
+- the live-link integration test completes a real mutual-TLS pending Route
+  proposal, independent authorization, exclusive owner lease and lease-gated
+  Start with exact Session/Route/Port correlation;
 - the generic control TLS channel requires mutual TLS 1.3 with its dedicated
   ALPN, exact Session/server/client Node binding, bounded valid Envelopes and
   carries an owner lease request through the admitted control host end to end;

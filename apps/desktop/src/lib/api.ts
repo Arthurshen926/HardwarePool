@@ -121,6 +121,7 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
     }
     return this.getSnapshot();
   }
+  setRemoteCapabilityUse(): Promise<UiSnapshot> { return this.readOnly(); }
   resetDemo(): Promise<UiSnapshot> { return this.readOnly(); }
   getLiveImu(): Promise<UiLiveImu | null> { return Promise.resolve(null); }
   startLiveImu(): Promise<UiLiveImu> { return this.readOnly(); }
@@ -329,6 +330,12 @@ class TauriCapyIOApi implements CapyIOApi {
   setLocalCapabilityShared(capabilityId: string, selected: boolean): Promise<UiSnapshot> {
     return invoke<UiSnapshot>("set_local_capability_shared", {
       request: { capabilityId, selected },
+    });
+  }
+
+  setRemoteCapabilityUse(capabilityId: string, active: boolean): Promise<UiSnapshot> {
+    return invoke<UiSnapshot>("set_remote_capability_use", {
+      request: { capabilityId, active },
     });
   }
 

@@ -20,7 +20,7 @@ use capyio_control_tls::{
 use capyio_core::{
     AdapterDeploymentMode, AuthorizationState, Availability, CapabilityClass, CapabilityId,
     NodeDescriptor, NodeId, OnlineState, PermissionRequirement, PortDirection, PortRef, QosMode,
-    Route, RouteId, RouteState, SessionId,
+    Route, RouteBackend, RouteId, RouteState, SessionId,
 };
 use capyio_data_plane::{
     BoundedFanout, BoundedJsonlRecorder, ImuSampleV1, NumericImuPanel, RecorderOutcome,
@@ -29,6 +29,9 @@ use capyio_data_plane::{
 use capyio_discovery::DiscoveryIngress;
 use capyio_discovery_udp::{DiscoveryReceive, DiscoveryUdpSocket};
 use capyio_pairing::{CandidateTrust, PairedControlCandidate, PairedPeerDirectory, PairingState};
+use capyio_protocol::{
+    MAX_PORT_LEASE_TTL_MS, PortLeaseAction, PortLeaseOutcome, RouteCommandAction,
+};
 use capyio_runtime::NodeRuntime;
 use capyio_sensor_server_adapter::{
     AssembleOutcome, SensorKind, SensorServerConnectionConfig, SensorServerEndpoint,
@@ -171,6 +174,109 @@ pub fn verify_paired_control_endpoint_cli(
     link.close_and_reconcile(&mut node.runtime)
         .map_err(|error| error.to_string())?;
     Ok(count)
+}
+
+/// Physical alpha gate for the unified remote-resource action. It performs the
+/// same authenticated catalog, Route proposal, owner lease, Start, Stop and
+/// release sequence as the desktop UI, but never configures a feature data
+/// endpoint or installs a driver.
+pub fn verify_paired_route_endpoint_cli(
+    target_node_id: &str,
+    host: &str,
+    port: u16,
+    capability_id: &str,
+) -> Result<RouteId, String> {
+    let peer_id = NodeId::from_str(target_node_id)
+        .map_err(|_| "target Node ID must be a canonical UUID".to_owned())?;
+    let capability_selector = capability_id.to_owned();
+    let address = SocketAddr::new(
+        IpAddr::from_str(host).map_err(|_| "control host must be a numeric IP".to_owned())?,
+        port,
+    );
+    if port == 0 || address.ip().is_unspecified() || address.ip().is_multicast() {
+        return Err("control endpoint is invalid".to_owned());
+    }
+    let node = DesktopNodeState::demo()?;
+    let local_node_id = node.runtime.snapshot().local_node.id;
+    let mut control = DesktopControlPlaneState::new(local_node_id)?;
+    control.attach_default_pairing_store(local_node_id);
+    let plan = control.resolve_manual_control_dial(peer_id, address)?;
+    let bundle = plan
+        .store
+        .load_control_credential(&plan.candidate.credential_handle)
+        .map_err(|error| error.to_string())?;
+    let identity =
+        ControlTlsClientIdentity::from_bundle(plan.candidate.peer_certificate_sha256, bundle);
+    let channel = AuthenticatedControlClientChannel::connect_fresh_session(
+        ControlTlsEndpoint {
+            address,
+            io_timeout: Duration::from_secs(5),
+        },
+        &plan.candidate.server_name,
+        identity,
+        ControlTlsNodeBinding::new(peer_id, local_node_id).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    let node = Arc::new(Mutex::new(node));
+    let mut link = {
+        let mut node_guard = node
+            .lock()
+            .map_err(|_| "Node state lock poisoned".to_owned())?;
+        CatalogControlLink::admit_dialed_peer(&mut node_guard.runtime, channel, plan.display_name)
+            .map_err(|error| error.to_string())?
+    };
+    let prepared = {
+        let node_guard = node
+            .lock()
+            .map_err(|_| "Node state lock poisoned".to_owned())?;
+        link.prepare_catalog(&node_guard.runtime, &BTreeSet::new())
+            .map_err(|error| error.to_string())?
+    };
+    link.send_catalog(prepared)
+        .map_err(|error| error.to_string())?;
+    let catalog = link.receive_catalog().map_err(|error| error.to_string())?;
+    {
+        let mut node_guard = node
+            .lock()
+            .map_err(|_| "Node state lock poisoned".to_owned())?;
+        link.apply_catalog(&mut node_guard.runtime, catalog)
+            .map_err(|error| error.to_string())?;
+    }
+    let capability_id = {
+        let node_guard = node
+            .lock()
+            .map_err(|_| "Node state lock poisoned".to_owned())?;
+        let peer = node_guard
+            .runtime
+            .snapshot()
+            .peers
+            .into_iter()
+            .find(|peer| peer.id == peer_id)
+            .ok_or_else(|| "authenticated peer catalog is absent".to_owned())?;
+        CapabilityId::from_str(&capability_selector)
+            .ok()
+            .or_else(|| {
+                peer.capabilities.values().find_map(|capability| {
+                    (capability_class_label(&capability.class)
+                        .eq_ignore_ascii_case(&capability_selector)
+                        || capability
+                            .display_name
+                            .eq_ignore_ascii_case(&capability_selector))
+                    .then_some(capability.id)
+                })
+            })
+            .ok_or_else(|| "Capability selector is absent from the peer catalog".to_owned())?
+    };
+    let (route_id, remote_port) = start_remote_capability_route(&mut link, &node, capability_id)?;
+    stop_remote_capability_route(&mut link, &node, route_id, remote_port)?;
+    {
+        let mut node_guard = node
+            .lock()
+            .map_err(|_| "Node state lock poisoned".to_owned())?;
+        link.close_and_reconcile(&mut node_guard.runtime)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(route_id)
 }
 
 #[cfg(not(windows))]
@@ -429,6 +535,14 @@ struct DiscoveryController {
 
 enum ControlLinkCommand {
     Publish,
+    StartRemoteCapability {
+        capability_id: CapabilityId,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    StopRemoteCapability {
+        capability_id: CapabilityId,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
     Stop,
 }
 
@@ -438,6 +552,223 @@ struct ControlLinkController {
     active: Arc<AtomicBool>,
     commands: SyncSender<ControlLinkCommand>,
     worker: Option<JoinHandle<Result<(), String>>>,
+}
+
+fn receive_route_status_for(
+    link: &mut CatalogControlLink,
+    node: &Arc<Mutex<DesktopNodeState>>,
+    route_id: RouteId,
+) -> Result<Route, String> {
+    for _ in 0..8 {
+        match link
+            .receive_control_message()
+            .map_err(|error| error.to_string())?
+        {
+            ReceivedControlMessage::RouteStatus(status) if status.route.id == route_id => {
+                let peer_route = status.route.clone();
+                let mut node = node
+                    .lock()
+                    .map_err(|_| "Node state lock poisoned".to_owned())?;
+                link.apply_route_status(&mut node.runtime, &status, true)
+                    .map_err(|error| error.to_string())?;
+                return Ok(peer_route);
+            }
+            ReceivedControlMessage::Catalog(catalog) => {
+                let mut node = node
+                    .lock()
+                    .map_err(|_| "Node state lock poisoned".to_owned())?;
+                link.apply_catalog(&mut node.runtime, catalog)
+                    .map_err(|error| error.to_string())?;
+            }
+            ReceivedControlMessage::Heartbeat(heartbeat) if !heartbeat.acknowledgement => {
+                link.send_heartbeat(heartbeat.sequence, true)
+                    .map_err(|error| error.to_string())?;
+            }
+            _ => return Err("peer returned an unexpected Route control message".to_owned()),
+        }
+    }
+    Err("peer Route response limit exceeded".to_owned())
+}
+
+fn start_remote_capability_route(
+    link: &mut CatalogControlLink,
+    node: &Arc<Mutex<DesktopNodeState>>,
+    capability_id: CapabilityId,
+) -> Result<(RouteId, PortRef), String> {
+    let (route, remote_port) = {
+        let mut node = node
+            .lock()
+            .map_err(|_| "Node state lock poisoned".to_owned())?;
+        let snapshot = node.runtime.snapshot();
+        let peer = snapshot
+            .peers
+            .iter()
+            .find(|peer| peer.id == link.peer_node_id())
+            .ok_or_else(|| "authenticated peer catalog is unavailable".to_owned())?;
+        let capability = peer
+            .capabilities
+            .get(&capability_id)
+            .ok_or_else(|| "selected remote Capability is no longer published".to_owned())?;
+        let source = capability
+            .ports
+            .values()
+            .find(|port| port.direction == PortDirection::Source)
+            .ok_or_else(|| "selected remote Capability has no Source Port".to_owned())?;
+        let remote_port = PortRef {
+            node_id: peer.id,
+            capability_id,
+            port_id: source.id,
+        };
+        let local_port = snapshot
+            .local_node
+            .capabilities
+            .values()
+            .flat_map(|capability| {
+                capability
+                    .ports
+                    .values()
+                    .map(move |port| (capability.id, port))
+            })
+            .find(|(_, port)| {
+                port.direction == PortDirection::Sink
+                    && port.profile == source.profile
+                    && port
+                        .formats
+                        .iter()
+                        .any(|format| source.formats.contains(format))
+                    && port
+                        .qos_modes
+                        .iter()
+                        .any(|mode| source.qos_modes.contains(mode))
+            })
+            .map(|(capability_id, port)| PortRef {
+                node_id: snapshot.local_node.id,
+                capability_id,
+                port_id: port.id,
+            })
+            .ok_or_else(|| {
+                format!(
+                    "Windows has no compatible Sink for {}/{}",
+                    source.profile.name, source.profile.major
+                )
+            })?;
+        let mut last_error = None;
+        let mut route_id = None;
+        for backend in [
+            RouteBackend::CapyDataPlane,
+            RouteBackend::AdapterManaged,
+            RouteBackend::ExternalProtocol,
+        ] {
+            match node
+                .runtime
+                .create_route(link.session_id(), remote_port, local_port, backend)
+            {
+                Ok(created) => {
+                    route_id = Some(created);
+                    break;
+                }
+                Err(error) => last_error = Some(error.to_string()),
+            }
+        }
+        let route_id = route_id.ok_or_else(|| {
+            last_error.unwrap_or_else(|| "no compatible Route backend".to_owned())
+        })?;
+        (
+            node.runtime
+                .route(route_id)
+                .map_err(|error| error.to_string())?
+                .clone(),
+            remote_port,
+        )
+    };
+    link.send_route_status(&route)
+        .map_err(|error| error.to_string())?;
+    let accepted = receive_route_status_for(link, node, route.id)?;
+    if !matches!(
+        accepted.authorization,
+        AuthorizationState::Authorized { .. }
+    ) {
+        return Err("remote node denied Route authorization".to_owned());
+    }
+    let request_id = link
+        .send_port_lease_request(
+            route.id,
+            remote_port,
+            PortLeaseAction::Acquire,
+            MAX_PORT_LEASE_TTL_MS,
+        )
+        .map_err(|error| error.to_string())?;
+    let response = match link
+        .receive_control_message()
+        .map_err(|error| error.to_string())?
+    {
+        ReceivedControlMessage::PortLeaseResponse(response)
+            if response.request_message_id == request_id
+                && response.route_id == route.id
+                && response.port == remote_port =>
+        {
+            response
+        }
+        _ => return Err("remote node returned an invalid Port lease response".to_owned()),
+    };
+    if !matches!(
+        response.outcome,
+        PortLeaseOutcome::Acquired | PortLeaseOutcome::Renewed
+    ) {
+        return Err(match response.outcome {
+            PortLeaseOutcome::Conflict => "remote hardware is already occupied".to_owned(),
+            _ => "remote node denied the hardware lease".to_owned(),
+        });
+    }
+    link.send_route_command(route.id, RouteCommandAction::Start)
+        .map_err(|error| error.to_string())?;
+    let remote = receive_route_status_for(link, node, route.id)?;
+    if remote.state != RouteState::Active {
+        return Err("remote Route did not become active".to_owned());
+    }
+    let now_ms = unix_now_ms()?;
+    node.lock()
+        .map_err(|_| "Node state lock poisoned".to_owned())?
+        .runtime
+        .set_route_active(route.id, true, now_ms)
+        .map_err(|error| error.to_string())?;
+    Ok((route.id, remote_port))
+}
+
+fn stop_remote_capability_route(
+    link: &mut CatalogControlLink,
+    node: &Arc<Mutex<DesktopNodeState>>,
+    route_id: RouteId,
+    remote_port: PortRef,
+) -> Result<(), String> {
+    let request_id = link
+        .send_port_lease_request(route_id, remote_port, PortLeaseAction::Release, 0)
+        .map_err(|error| error.to_string())?;
+    match link
+        .receive_control_message()
+        .map_err(|error| error.to_string())?
+    {
+        ReceivedControlMessage::PortLeaseResponse(response)
+            if response.request_message_id == request_id
+                && response.outcome == PortLeaseOutcome::Released => {}
+        _ => return Err("remote node did not release the hardware lease".to_owned()),
+    }
+    link.send_route_command(route_id, RouteCommandAction::Stop)
+        .map_err(|error| error.to_string())?;
+    let _ = receive_route_status_for(link, node, route_id)?;
+    node.lock()
+        .map_err(|_| "Node state lock poisoned".to_owned())?
+        .runtime
+        .set_route_active(route_id, false, unix_now_ms()?)
+        .map_err(|error| error.to_string())
+}
+
+fn unix_now_ms() -> Result<u64, String> {
+    let value = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "system clock is before Unix epoch".to_owned())?
+        .as_millis();
+    u64::try_from(value).map_err(|_| "system clock exceeds Runtime range".to_owned())
 }
 
 impl ControlLinkController {
@@ -455,6 +786,7 @@ impl ControlLinkController {
             .spawn(move || {
                 let mut sequence = 1_u64;
                 let mut outcome = Ok(());
+                let mut managed_routes = BTreeMap::<CapabilityId, (RouteId, PortRef)>::new();
                 loop {
                     match receiver.recv_timeout(Duration::from_secs(2)) {
                         Ok(ControlLinkCommand::Publish) => {
@@ -481,6 +813,42 @@ impl ControlLinkController {
                             }
                             continue;
                         }
+                        Ok(ControlLinkCommand::StartRemoteCapability {
+                            capability_id,
+                            reply,
+                        }) => {
+                            let result = if managed_routes.contains_key(&capability_id) {
+                                Ok(())
+                            } else {
+                                start_remote_capability_route(&mut link, &node, capability_id).map(
+                                    |route| {
+                                        managed_routes.insert(capability_id, route);
+                                    },
+                                )
+                            };
+                            let failed = result.is_err();
+                            let _ = reply.send(result);
+                            if failed {
+                                continue;
+                            }
+                            continue;
+                        }
+                        Ok(ControlLinkCommand::StopRemoteCapability {
+                            capability_id,
+                            reply,
+                        }) => {
+                            let result = match managed_routes.get(&capability_id).copied() {
+                                Some((route_id, port)) => {
+                                    stop_remote_capability_route(&mut link, &node, route_id, port)
+                                }
+                                None => Ok(()),
+                            };
+                            if result.is_ok() {
+                                managed_routes.remove(&capability_id);
+                            }
+                            let _ = reply.send(result);
+                            continue;
+                        }
                         Ok(ControlLinkCommand::Stop)
                         | Err(mpsc::RecvTimeoutError::Disconnected) => {
                             break;
@@ -490,6 +858,10 @@ impl ControlLinkController {
                     if let Err(error) = link.send_heartbeat(sequence, false) {
                         outcome = Err(format!("control heartbeat send failed: {error}"));
                         break;
+                    }
+                    if let Ok(mut node) = node.lock() {
+                        node.runtime
+                            .expire_port_leases(unix_now_ms().unwrap_or(u64::MAX));
                     }
                     loop {
                         match link.receive_control_message() {
@@ -515,6 +887,70 @@ impl ControlLinkController {
                             Ok(ReceivedControlMessage::Heartbeat(_)) => {
                                 outcome =
                                     Err("peer returned a mismatched control heartbeat".to_owned());
+                                break;
+                            }
+                            Ok(ReceivedControlMessage::PortLeaseRequest(request)) => {
+                                let answered = node
+                                    .lock()
+                                    .map_err(|_| "Node state lock poisoned".to_owned())
+                                    .and_then(|mut node| {
+                                        link.answer_port_lease_request(
+                                            &mut node.runtime,
+                                            request,
+                                            unix_now_ms()?,
+                                        )
+                                        .map_err(|error| error.to_string())
+                                    });
+                                if let Err(error) = answered {
+                                    outcome = Err(format!("Port lease response failed: {error}"));
+                                    break;
+                                }
+                            }
+                            Ok(ReceivedControlMessage::RouteStatus(status)) => {
+                                let applied = node
+                                    .lock()
+                                    .map_err(|_| "Node state lock poisoned".to_owned())
+                                    .and_then(|mut node| {
+                                        link.apply_route_status(&mut node.runtime, &status, true)
+                                            .map(|_| ())
+                                            .map_err(|error| error.to_string())
+                                    });
+                                if let Err(error) = applied {
+                                    outcome = Err(format!("peer Route status failed: {error}"));
+                                    break;
+                                }
+                            }
+                            Ok(ReceivedControlMessage::RouteCommand(command)) => {
+                                let route = node
+                                    .lock()
+                                    .map_err(|_| "Node state lock poisoned".to_owned())
+                                    .and_then(|mut node| {
+                                        link.apply_route_command(
+                                            &mut node.runtime,
+                                            &command,
+                                            unix_now_ms()?,
+                                        )
+                                        .map_err(|error| error.to_string())
+                                    });
+                                match route {
+                                    Ok(route) => {
+                                        if let Err(error) = link.send_route_status(&route) {
+                                            outcome =
+                                                Err(format!("Route status send failed: {error}"));
+                                            break;
+                                        }
+                                    }
+                                    Err(error) => {
+                                        outcome =
+                                            Err(format!("peer Route command failed: {error}"));
+                                        break;
+                                    }
+                                }
+                            }
+                            Ok(ReceivedControlMessage::PortLeaseResponse(_)) => {
+                                outcome =
+                                    Err("peer returned an unsolicited Port lease response"
+                                        .to_owned());
                                 break;
                             }
                             Err(error) => {
@@ -561,9 +997,33 @@ impl ControlLinkController {
     fn publish_latest(&self) {
         match self.commands.try_send(ControlLinkCommand::Publish) {
             Ok(()) | Err(mpsc::TrySendError::Full(ControlLinkCommand::Publish)) => {}
-            Err(mpsc::TrySendError::Disconnected(_))
-            | Err(mpsc::TrySendError::Full(ControlLinkCommand::Stop)) => {}
+            Err(mpsc::TrySendError::Disconnected(_)) | Err(mpsc::TrySendError::Full(_)) => {}
         }
+    }
+
+    fn set_remote_capability_use(
+        &self,
+        capability_id: CapabilityId,
+        active: bool,
+    ) -> Result<(), String> {
+        let (reply, result) = mpsc::channel();
+        let command = if active {
+            ControlLinkCommand::StartRemoteCapability {
+                capability_id,
+                reply,
+            }
+        } else {
+            ControlLinkCommand::StopRemoteCapability {
+                capability_id,
+                reply,
+            }
+        };
+        self.commands
+            .send(command)
+            .map_err(|_| "authenticated control connection is closed".to_owned())?;
+        result
+            .recv_timeout(Duration::from_secs(20))
+            .map_err(|_| "remote Route request timed out".to_owned())?
     }
 
     fn stop_and_join(mut self) -> Result<(), String> {
@@ -683,6 +1143,13 @@ struct SetRouteRequest {
 struct SetLocalCapabilitySharedRequest {
     capability_id: String,
     selected: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetRemoteCapabilityUseRequest {
+    capability_id: String,
+    active: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1311,6 +1778,38 @@ fn set_local_capability_shared(
             controller.publish_latest();
         }
     }
+    get_snapshot(state)
+}
+
+#[tauri::command]
+fn set_remote_capability_use(
+    request: SetRemoteCapabilityUseRequest,
+    state: State<'_, AppState>,
+) -> Result<UiSnapshot, String> {
+    let capability_id = CapabilityId::from_str(&request.capability_id)
+        .map_err(|_| "invalid Capability ID".to_owned())?;
+    let peer_id = {
+        let node = state.node.lock().map_err(|_| "Node state lock poisoned")?;
+        node.runtime
+            .snapshot()
+            .peers
+            .iter()
+            .find(|peer| peer.capabilities.contains_key(&capability_id))
+            .map(|peer| peer.id)
+            .ok_or_else(|| {
+                "remote Capability is absent from the authenticated catalog".to_owned()
+            })?
+    };
+    let links = state
+        .control_links
+        .lock()
+        .map_err(|_| "control-link owner lock poisoned".to_owned())?;
+    let controller = links
+        .get(&peer_id)
+        .filter(|controller| controller.is_active())
+        .ok_or_else(|| "remote Node has no active authenticated control connection".to_owned())?;
+    controller.set_remote_capability_use(capability_id, request.active)?;
+    drop(links);
     get_snapshot(state)
 }
 
@@ -2027,6 +2526,7 @@ pub fn run() {
             stop_discovery,
             set_route,
             set_local_capability_shared,
+            set_remote_capability_use,
             reset_demo,
             get_live_imu,
             start_live_imu,

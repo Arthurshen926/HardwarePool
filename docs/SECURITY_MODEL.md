@@ -1063,6 +1063,16 @@ leases. Another live Session for the same peer prevents the global peer-presence
 flag from being cleared. Repeated cleanup is idempotent and cannot resurrect a
 closed Session.
 
+ADR 1471 carries Route and lease operations on that same authenticated link.
+An incoming Route proposal must be Draft/Pending, use the exact bound Session
+and resolve one endpoint on each admitted Node. Android's alpha authorization
+policy is limited to its current publication-filtered catalog. The Port owner
+sets an exclusive policy and is the only side that can grant the finite lease;
+Start fails without a non-expired owner-local claim. Catalog visibility,
+authentication and Route authorization remain distinct decisions. The
+five-minute alpha lease is not automatically renewed, and Route control does
+not imply that a feature Adapter's separate data endpoint was configured.
+
 ADR 1457 exposes only a Node ID in the Windows WebView command. Endpoint,
 server name, exact leaf fingerprint and credential handle are re-derived from a
 fresh discovery observation plus active paired record; private material is

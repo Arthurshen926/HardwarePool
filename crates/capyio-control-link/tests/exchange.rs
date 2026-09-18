@@ -5,7 +5,10 @@ use capyio_control_tls::{
     AuthenticatedControlServerChannel, ControlTlsBinding, ControlTlsClientIdentity,
     ControlTlsEndpoint, ControlTlsNodeBinding, ControlTlsServerIdentity,
 };
-use capyio_core::{NodeDescriptor, SessionId};
+use capyio_core::{NodeDescriptor, PortDirection, PortRef, RouteBackend, RouteState, SessionId};
+use capyio_protocol::{
+    MIN_PORT_LEASE_TTL_MS, PortLeaseAction, PortLeaseOutcome, RouteCommandAction,
+};
 use capyio_runtime::NodeRuntime;
 use capyio_testkit::{android_node, windows_node};
 use rcgen::{
@@ -75,15 +78,124 @@ fn catalog_update_can_be_dispatched_while_a_heartbeat_acknowledgement_is_pending
 
     let catalog = match client.receive_control_message().unwrap() {
         ReceivedControlMessage::Catalog(catalog) => catalog,
-        ReceivedControlMessage::Heartbeat(_) => panic!("catalog must retain wire order"),
+        _ => panic!("catalog must retain wire order"),
     };
     client.apply_catalog(&mut android, catalog).unwrap();
     let acknowledgement = match client.receive_control_message().unwrap() {
         ReceivedControlMessage::Heartbeat(heartbeat) => heartbeat,
-        ReceivedControlMessage::Catalog(_) => panic!("heartbeat acknowledgement must follow"),
+        _ => panic!("heartbeat acknowledgement must follow"),
     };
     assert_eq!(acknowledgement.sequence, 9);
     assert!(acknowledgement.acknowledgement);
+}
+
+#[test]
+fn authenticated_route_authorization_lease_and_start_round_trip() {
+    let (mut windows_link, mut android_link, mut windows, mut android) = connected_pair();
+    let android_node = android.snapshot().local_node;
+    let windows_node = windows.snapshot().local_node;
+    let (source_capability, source_port) = android_node
+        .capabilities
+        .values()
+        .flat_map(|capability| {
+            capability
+                .ports
+                .values()
+                .map(move |port| (capability.id, port))
+        })
+        .find(|(_, port)| {
+            port.direction == PortDirection::Source && port.profile.name == "capyio.audio.frames"
+        })
+        .unwrap();
+    let (sink_capability, sink_port) = windows_node
+        .capabilities
+        .values()
+        .flat_map(|capability| {
+            capability
+                .ports
+                .values()
+                .map(move |port| (capability.id, port))
+        })
+        .find(|(_, port)| {
+            port.direction == PortDirection::Sink
+                && port.profile == source_port.profile
+                && port
+                    .formats
+                    .iter()
+                    .any(|format| source_port.formats.contains(format))
+        })
+        .unwrap();
+    let source = PortRef {
+        node_id: android_node.id,
+        capability_id: source_capability,
+        port_id: source_port.id,
+    };
+    let sink = PortRef {
+        node_id: windows_node.id,
+        capability_id: sink_capability,
+        port_id: sink_port.id,
+    };
+    let route_id = windows
+        .create_route(
+            windows_link.session_id(),
+            source,
+            sink,
+            RouteBackend::CapyDataPlane,
+        )
+        .unwrap();
+    windows_link
+        .send_route_status(windows.route(route_id).unwrap())
+        .unwrap();
+
+    let proposal = match android_link.receive_control_message().unwrap() {
+        ReceivedControlMessage::RouteStatus(status) => status,
+        _ => panic!("expected Route proposal"),
+    };
+    let accepted = android_link
+        .apply_route_status(&mut android, &proposal, true)
+        .unwrap();
+    android_link.send_route_status(&accepted).unwrap();
+    let accepted = match windows_link.receive_control_message().unwrap() {
+        ReceivedControlMessage::RouteStatus(status) => status,
+        _ => panic!("expected Route authorization"),
+    };
+    windows_link
+        .apply_route_status(&mut windows, &accepted, true)
+        .unwrap();
+
+    let request_id = windows_link
+        .send_port_lease_request(
+            route_id,
+            source,
+            PortLeaseAction::Acquire,
+            MIN_PORT_LEASE_TTL_MS,
+        )
+        .unwrap();
+    let request = match android_link.receive_control_message().unwrap() {
+        ReceivedControlMessage::PortLeaseRequest(request) => request,
+        _ => panic!("expected lease request"),
+    };
+    android_link
+        .answer_port_lease_request(&mut android, request, 1_000)
+        .unwrap();
+    let response = match windows_link.receive_control_message().unwrap() {
+        ReceivedControlMessage::PortLeaseResponse(response) => response,
+        _ => panic!("expected lease response"),
+    };
+    assert_eq!(response.request_message_id, request_id);
+    assert_eq!(response.outcome, PortLeaseOutcome::Acquired);
+
+    windows_link
+        .send_route_command(route_id, RouteCommandAction::Start)
+        .unwrap();
+    let command = match android_link.receive_control_message().unwrap() {
+        ReceivedControlMessage::RouteCommand(command) => command,
+        _ => panic!("expected Route start"),
+    };
+    let active = android_link
+        .apply_route_command(&mut android, &command, 1_001)
+        .unwrap();
+    assert_eq!(active.state, RouteState::Active);
 }
 
 fn fresh_raw_pair() -> (

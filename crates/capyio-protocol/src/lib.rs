@@ -15,11 +15,13 @@ pub use codec::{
     MAX_CATALOG_ADAPTERS, MAX_CATALOG_CAPABILITIES, MAX_CATALOG_FORMATS_PER_PORT,
     MAX_CATALOG_METADATA_ENTRIES, MAX_CATALOG_PORTS_PER_CAPABILITY, MAX_CATALOG_PROTOCOL_VERSIONS,
     MAX_CATALOG_STRING_BYTES, MAX_CONTROL_ENVELOPE_BYTES, MAX_PORT_LEASE_TTL_MS,
-    MIN_PORT_LEASE_TTL_MS, PortLeaseAction, PortLeaseOutcome, ValidatedCatalogSnapshot,
-    ValidatedControlHeartbeat, ValidatedPortLeaseRequest, ValidatedPortLeaseResponse,
+    MIN_PORT_LEASE_TTL_MS, PortLeaseAction, PortLeaseOutcome, RouteCommandAction,
+    ValidatedCatalogSnapshot, ValidatedControlHeartbeat, ValidatedPortLeaseRequest,
+    ValidatedPortLeaseResponse, ValidatedRouteCommand, ValidatedRouteStatus,
     decode_catalog_snapshot, decode_control_heartbeat, decode_envelope, decode_port_lease_request,
-    decode_port_lease_response, encode_catalog_snapshot, encode_control_heartbeat, encode_envelope,
-    encode_envelope_checked, encode_port_lease_request, encode_port_lease_response, new_envelope,
+    decode_port_lease_response, decode_route_command, decode_route_status, encode_catalog_snapshot,
+    encode_control_heartbeat, encode_envelope, encode_envelope_checked, encode_port_lease_request,
+    encode_port_lease_response, encode_route_command, encode_route_status, new_envelope,
     validate_envelope, validate_envelope_version,
 };
 pub use error::ProtocolError;

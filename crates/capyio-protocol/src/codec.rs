@@ -42,6 +42,27 @@ pub enum PortLeaseOutcome {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RouteCommandAction {
+    Start,
+    Stop,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ValidatedRouteCommand {
+    pub message_id: MessageId,
+    pub session_id: SessionId,
+    pub route_id: RouteId,
+    pub action: RouteCommandAction,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ValidatedRouteStatus {
+    pub message_id: MessageId,
+    pub session_id: SessionId,
+    pub route: capyio_core::Route,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ValidatedPortLeaseRequest {
     pub message_id: MessageId,
     pub session_id: SessionId,
@@ -231,6 +252,100 @@ pub fn encode_port_lease_request(
         }),
     );
     encode_envelope_checked(&envelope)
+}
+
+pub fn encode_route_command(
+    session_id: SessionId,
+    route_id: RouteId,
+    action: RouteCommandAction,
+) -> Result<Vec<u8>, ProtocolError> {
+    let action = match action {
+        RouteCommandAction::Start => v1::RouteCommandAction::Start as i32,
+        RouteCommandAction::Stop => v1::RouteCommandAction::Stop as i32,
+    };
+    let envelope = new_envelope(
+        Some(session_id),
+        v1::envelope::Payload::RouteCommand(v1::RouteCommand {
+            route_id: route_id.to_string(),
+            action,
+        }),
+    );
+    encode_envelope_checked(&envelope)
+}
+
+pub fn decode_route_command(bytes: &[u8]) -> Result<ValidatedRouteCommand, ProtocolError> {
+    let envelope = decode_envelope(bytes)?;
+    let (message_id, session_id) = parse_bound_envelope_ids(&envelope)?;
+    let command = match envelope.payload {
+        Some(v1::envelope::Payload::RouteCommand(command)) => command,
+        _ => {
+            return Err(ProtocolError::UnexpectedPayload {
+                expected: "route_command",
+            });
+        }
+    };
+    let route_id = parse_id("route_command.route_id", &command.route_id)?;
+    let action = match v1::RouteCommandAction::try_from(command.action) {
+        Ok(v1::RouteCommandAction::Start) => RouteCommandAction::Start,
+        Ok(v1::RouteCommandAction::Stop) => RouteCommandAction::Stop,
+        _ => {
+            return Err(ProtocolError::InvalidEnum {
+                field: "route_command.action",
+                value: command.action,
+            });
+        }
+    };
+    Ok(ValidatedRouteCommand {
+        message_id,
+        session_id,
+        route_id,
+        action,
+    })
+}
+
+pub fn encode_route_status(
+    session_id: SessionId,
+    route: &capyio_core::Route,
+) -> Result<Vec<u8>, ProtocolError> {
+    if route.session_id != session_id {
+        return Err(ProtocolError::InvalidRouteControl(
+            "Route belongs to another Session",
+        ));
+    }
+    let envelope = new_envelope(
+        Some(session_id),
+        v1::envelope::Payload::RouteStatus(Box::new(v1::RouteStatus {
+            route: Some(route.try_into()?),
+        })),
+    );
+    encode_envelope_checked(&envelope)
+}
+
+pub fn decode_route_status(bytes: &[u8]) -> Result<ValidatedRouteStatus, ProtocolError> {
+    let envelope = decode_envelope(bytes)?;
+    let (message_id, session_id) = parse_bound_envelope_ids(&envelope)?;
+    let status = match envelope.payload {
+        Some(v1::envelope::Payload::RouteStatus(status)) => status,
+        _ => {
+            return Err(ProtocolError::UnexpectedPayload {
+                expected: "route_status",
+            });
+        }
+    };
+    let route: capyio_core::Route = status
+        .route
+        .ok_or(ProtocolError::MissingField("route_status.route"))?
+        .try_into()?;
+    if route.session_id != session_id {
+        return Err(ProtocolError::InvalidRouteControl(
+            "Route belongs to another Session",
+        ));
+    }
+    Ok(ValidatedRouteStatus {
+        message_id,
+        session_id,
+        route,
+    })
 }
 
 pub fn decode_port_lease_request(bytes: &[u8]) -> Result<ValidatedPortLeaseRequest, ProtocolError> {
@@ -591,6 +706,7 @@ pub fn new_envelope(session_id: Option<SessionId>, payload: v1::envelope::Payloa
 #[cfg(test)]
 mod tests {
     use capyio_core::{CapabilityId, NodeId, PortId, RouteId};
+    use capyio_testkit::DemoLab;
 
     use super::*;
 
@@ -671,6 +787,28 @@ mod tests {
         assert_eq!(response.request_message_id, request.message_id);
         assert_eq!(response.outcome, PortLeaseOutcome::Acquired);
         assert_eq!(response.expires_at_ms, Some(10_000));
+    }
+
+    #[test]
+    fn route_status_and_command_round_trip_with_session_binding() {
+        let lab = DemoLab::new().expect("demo Runtime");
+        let route_id = lab.routes.phone_microphone_to_windows;
+        let route = lab.runtime.route(route_id).expect("demo Route");
+        let status = decode_route_status(
+            &encode_route_status(lab.session_id, route).expect("encode Route status"),
+        )
+        .expect("decode Route status");
+        assert_eq!(status.session_id, lab.session_id);
+        assert_eq!(status.route, route.clone());
+
+        let command = decode_route_command(
+            &encode_route_command(lab.session_id, route_id, RouteCommandAction::Start)
+                .expect("encode Route command"),
+        )
+        .expect("decode Route command");
+        assert_eq!(command.session_id, lab.session_id);
+        assert_eq!(command.route_id, route_id);
+        assert_eq!(command.action, RouteCommandAction::Start);
     }
 
     #[test]

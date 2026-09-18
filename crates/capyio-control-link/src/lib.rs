@@ -14,13 +14,18 @@ use capyio_control_tls::{
     ControlTlsError,
 };
 use capyio_core::{
-    CapabilityId, MessageId, NodeDescriptor, NodeId, Platform, ProtocolVersion, SessionState,
+    AuthorizationState, CapabilityId, MessageId, NodeDescriptor, NodeId, Platform, PortRef,
+    ProtocolVersion, Route, RouteId, RouteState, SessionState,
 };
 use capyio_protocol::{
-    ValidatedControlHeartbeat, decode_catalog_snapshot, decode_control_heartbeat,
-    encode_control_heartbeat,
+    PortLeaseAction, RouteCommandAction, ValidatedControlHeartbeat, ValidatedPortLeaseRequest,
+    ValidatedPortLeaseResponse, ValidatedRouteCommand, ValidatedRouteStatus,
+    decode_catalog_snapshot, decode_control_heartbeat, decode_envelope, decode_port_lease_request,
+    decode_port_lease_response, decode_route_command, decode_route_status,
+    encode_control_heartbeat, encode_port_lease_request, encode_route_command, encode_route_status,
+    v1,
 };
-use capyio_runtime::{NodeRuntime, RuntimeError};
+use capyio_runtime::{NodeRuntime, PortLeasePolicy, RuntimeError};
 use thiserror::Error;
 
 enum Channel {
@@ -58,9 +63,36 @@ pub struct ReceivedCatalog {
 pub enum ReceivedControlMessage {
     Catalog(ReceivedCatalog),
     Heartbeat(ValidatedControlHeartbeat),
+    RouteCommand(ValidatedRouteCommand),
+    RouteStatus(ValidatedRouteStatus),
+    PortLeaseRequest(ReceivedPortLeaseRequest),
+    PortLeaseResponse(ValidatedPortLeaseResponse),
+}
+
+pub struct ReceivedPortLeaseRequest {
+    instance_id: MessageId,
+    binding: ControlTlsBinding,
+    request: ValidatedPortLeaseRequest,
+    bytes: Vec<u8>,
+}
+
+impl ReceivedPortLeaseRequest {
+    #[must_use]
+    pub const fn request(&self) -> ValidatedPortLeaseRequest {
+        self.request
+    }
 }
 
 impl CatalogControlLink {
+    #[must_use]
+    pub const fn session_id(&self) -> capyio_core::SessionId {
+        self.binding.session_id
+    }
+
+    #[must_use]
+    pub const fn peer_node_id(&self) -> NodeId {
+        self.peer_node_id
+    }
     /// Admits either the first connection or an explicit reconnect after every
     /// earlier Session for this peer is closed.
     pub fn admit_dialed_peer(
@@ -262,7 +294,7 @@ impl CatalogControlLink {
     pub fn receive_catalog(&mut self) -> Result<ReceivedCatalog, CatalogLinkError> {
         match self.receive_control_message()? {
             ReceivedControlMessage::Catalog(catalog) => Ok(catalog),
-            ReceivedControlMessage::Heartbeat(_) => {
+            _ => {
                 self.close();
                 Err(CatalogLinkError::UnexpectedPeerControlMessage)
             }
@@ -283,27 +315,226 @@ impl CatalogControlLink {
                 return Err(error.into());
             }
         };
-        if let Ok(heartbeat) = decode_control_heartbeat(&bytes) {
-            if heartbeat.session_id != self.binding.session_id {
-                self.close();
-                return Err(CatalogLinkError::BindingMismatch);
+        let envelope =
+            decode_envelope(&bytes).map_err(|_| CatalogLinkError::InvalidPeerControlMessage)?;
+        let message = match envelope.payload {
+            Some(v1::envelope::Payload::ControlHeartbeat(_)) => {
+                ReceivedControlMessage::Heartbeat(decode_control_heartbeat(&bytes)?)
             }
-            return Ok(ReceivedControlMessage::Heartbeat(heartbeat));
-        }
-        let Ok(catalog) = decode_catalog_snapshot(&bytes) else {
-            self.close();
-            return Err(CatalogLinkError::InvalidPeerControlMessage);
+            Some(v1::envelope::Payload::CatalogSnapshot(_)) => {
+                let catalog = decode_catalog_snapshot(&bytes)?;
+                if catalog.session_id != self.binding.session_id
+                    || catalog.node.id != self.peer_node_id
+                {
+                    self.close();
+                    return Err(CatalogLinkError::InvalidPeerCatalog);
+                }
+                return Ok(ReceivedControlMessage::Catalog(ReceivedCatalog {
+                    instance_id: self.instance_id,
+                    binding: self.binding,
+                    peer_node_id: self.peer_node_id,
+                    bytes,
+                }));
+            }
+            Some(v1::envelope::Payload::RouteCommand(_)) => {
+                ReceivedControlMessage::RouteCommand(decode_route_command(&bytes)?)
+            }
+            Some(v1::envelope::Payload::RouteStatus(_)) => {
+                ReceivedControlMessage::RouteStatus(decode_route_status(&bytes)?)
+            }
+            Some(v1::envelope::Payload::PortLeaseRequest(_)) => {
+                let request = decode_port_lease_request(&bytes)?;
+                if request.session_id != self.binding.session_id {
+                    self.close();
+                    return Err(CatalogLinkError::BindingMismatch);
+                }
+                return Ok(ReceivedControlMessage::PortLeaseRequest(
+                    ReceivedPortLeaseRequest {
+                        instance_id: self.instance_id,
+                        binding: self.binding,
+                        request,
+                        bytes,
+                    },
+                ));
+            }
+            Some(v1::envelope::Payload::PortLeaseResponse(_)) => {
+                ReceivedControlMessage::PortLeaseResponse(decode_port_lease_response(&bytes)?)
+            }
+            _ => {
+                self.close();
+                return Err(CatalogLinkError::InvalidPeerControlMessage);
+            }
         };
-        if catalog.session_id != self.binding.session_id || catalog.node.id != self.peer_node_id {
+        let session_id = match &message {
+            ReceivedControlMessage::Heartbeat(value) => value.session_id,
+            ReceivedControlMessage::RouteCommand(value) => value.session_id,
+            ReceivedControlMessage::RouteStatus(value) => value.session_id,
+            ReceivedControlMessage::PortLeaseResponse(value) => value.session_id,
+            ReceivedControlMessage::Catalog(_) | ReceivedControlMessage::PortLeaseRequest(_) => {
+                unreachable!()
+            }
+        };
+        if session_id != self.binding.session_id {
             self.close();
-            return Err(CatalogLinkError::InvalidPeerCatalog);
+            return Err(CatalogLinkError::BindingMismatch);
         }
-        Ok(ReceivedControlMessage::Catalog(ReceivedCatalog {
-            instance_id: self.instance_id,
-            binding: self.binding,
-            peer_node_id: self.peer_node_id,
-            bytes,
-        }))
+        Ok(message)
+    }
+
+    fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), CatalogLinkError> {
+        let result = match self.channel.as_mut().ok_or(CatalogLinkError::Closed)? {
+            Channel::Dialed(channel) => channel.send_envelope(bytes),
+            Channel::Accepted(channel) => channel.send_envelope(bytes),
+        };
+        if result.is_err() {
+            self.close();
+        }
+        result.map_err(Into::into)
+    }
+
+    pub fn send_route_status(&mut self, route: &Route) -> Result<(), CatalogLinkError> {
+        self.send_bytes(&encode_route_status(self.binding.session_id, route)?)
+    }
+
+    pub fn send_route_command(
+        &mut self,
+        route_id: RouteId,
+        action: RouteCommandAction,
+    ) -> Result<(), CatalogLinkError> {
+        self.send_bytes(&encode_route_command(
+            self.binding.session_id,
+            route_id,
+            action,
+        )?)
+    }
+
+    pub fn send_port_lease_request(
+        &mut self,
+        route_id: RouteId,
+        port: PortRef,
+        action: PortLeaseAction,
+        ttl_ms: u64,
+    ) -> Result<MessageId, CatalogLinkError> {
+        let bytes =
+            encode_port_lease_request(self.binding.session_id, route_id, port, action, ttl_ms)?;
+        let message_id = decode_port_lease_request(&bytes)?.message_id;
+        self.send_bytes(&bytes)?;
+        Ok(message_id)
+    }
+
+    pub fn answer_port_lease_request(
+        &mut self,
+        runtime: &mut NodeRuntime,
+        received: ReceivedPortLeaseRequest,
+        now_ms: u64,
+    ) -> Result<(), CatalogLinkError> {
+        if received.instance_id != self.instance_id || received.binding != self.binding {
+            return Err(CatalogLinkError::BindingMismatch);
+        }
+        let response = self
+            .host
+            .handle_port_lease_request(runtime, &received.bytes, now_ms)?;
+        self.send_bytes(&response)
+    }
+
+    /// Mirrors a peer Route proposal/status into this Runtime. A new proposal
+    /// must be a Draft, unauthorized Route for this exact authenticated
+    /// Session. `authorize_local_use` is a platform policy decision (for
+    /// example an explicitly published Capability), never a transport default.
+    pub fn apply_route_status(
+        &self,
+        runtime: &mut NodeRuntime,
+        status: &ValidatedRouteStatus,
+        authorize_local_use: bool,
+    ) -> Result<Route, CatalogLinkError> {
+        self.validate_runtime(runtime)?;
+        if status.session_id != self.binding.session_id
+            || status.route.session_id != self.binding.session_id
+        {
+            return Err(CatalogLinkError::BindingMismatch);
+        }
+        let incoming = &status.route;
+        let local_endpoint = if incoming.source.node_id == self.local_node_id {
+            incoming.source
+        } else if incoming.sink.node_id == self.local_node_id {
+            incoming.sink
+        } else {
+            return Err(CatalogLinkError::InvalidPeerRoute);
+        };
+        if let Ok(existing) = runtime.route(incoming.id) {
+            if existing.session_id != incoming.session_id
+                || existing.source != incoming.source
+                || existing.sink != incoming.sink
+                || existing.backend != incoming.backend
+            {
+                return Err(CatalogLinkError::InvalidPeerRoute);
+            }
+        } else {
+            if incoming.state != RouteState::Draft
+                || incoming.authorization != AuthorizationState::Pending
+            {
+                return Err(CatalogLinkError::InvalidPeerRoute);
+            }
+            runtime.create_route_with_id(
+                incoming.id,
+                incoming.session_id,
+                incoming.source,
+                incoming.sink,
+                incoming.backend,
+            )?;
+        }
+        if authorize_local_use {
+            if runtime.route(incoming.id)?.authorization == AuthorizationState::Pending {
+                runtime.authorize_route(incoming.id, None)?;
+            }
+            if runtime
+                .route_port_lease_claim(incoming.id, local_endpoint)
+                .is_none()
+            {
+                match runtime
+                    .set_local_port_lease_policy(local_endpoint, PortLeasePolicy::Exclusive)
+                {
+                    Ok(())
+                    | Err(RuntimeError::Lease(capyio_runtime::PortLeaseError::PolicyInUse(_))) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        Ok(runtime.route(incoming.id)?.clone())
+    }
+
+    pub fn apply_route_command(
+        &self,
+        runtime: &mut NodeRuntime,
+        command: &ValidatedRouteCommand,
+        now_ms: u64,
+    ) -> Result<Route, CatalogLinkError> {
+        self.validate_runtime(runtime)?;
+        if command.session_id != self.binding.session_id {
+            return Err(CatalogLinkError::BindingMismatch);
+        }
+        if matches!(command.action, RouteCommandAction::Start) {
+            let route = runtime.route(command.route_id)?;
+            let local_endpoint = if route.source.node_id == self.local_node_id {
+                route.source
+            } else if route.sink.node_id == self.local_node_id {
+                route.sink
+            } else {
+                return Err(CatalogLinkError::InvalidPeerRoute);
+            };
+            let claim = runtime
+                .route_port_lease_claim(command.route_id, local_endpoint)
+                .ok_or(CatalogLinkError::RouteLeaseRequired)?;
+            if claim.expires_at_ms <= now_ms {
+                return Err(CatalogLinkError::RouteLeaseRequired);
+            }
+        }
+        runtime.set_route_active(
+            command.route_id,
+            matches!(command.action, RouteCommandAction::Start),
+            now_ms,
+        )?;
+        Ok(runtime.route(command.route_id)?.clone())
     }
 
     pub fn send_heartbeat(
@@ -325,7 +556,7 @@ impl CatalogControlLink {
     pub fn receive_heartbeat(&mut self) -> Result<ValidatedControlHeartbeat, CatalogLinkError> {
         match self.receive_control_message()? {
             ReceivedControlMessage::Heartbeat(heartbeat) => Ok(heartbeat),
-            ReceivedControlMessage::Catalog(_) => {
+            _ => {
                 self.close();
                 Err(CatalogLinkError::UnexpectedPeerControlMessage)
             }
@@ -396,6 +627,10 @@ pub enum CatalogLinkError {
     PeerAlreadyPresent,
     #[error("peer catalog is malformed, unsupported or belongs to another Session/Node")]
     InvalidPeerCatalog,
+    #[error("peer Route is not a valid proposal/status for this authenticated Session")]
+    InvalidPeerRoute,
+    #[error("peer Route start requires an active owner-authoritative local Port lease")]
+    RouteLeaseRequired,
     #[error("peer control message is malformed or unsupported")]
     InvalidPeerControlMessage,
     #[error("peer sent a valid control message that is not allowed in this exchange step")]

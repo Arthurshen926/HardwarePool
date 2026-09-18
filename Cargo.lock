@@ -467,6 +467,7 @@ dependencies = [
  "capyio-micyou-adapter",
  "capyio-micyou-host-config",
  "capyio-pairing",
+ "capyio-protocol",
  "capyio-runtime",
  "capyio-sensor-server-adapter",
  "capyio-testkit",

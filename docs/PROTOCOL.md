@@ -73,13 +73,17 @@ control envelopes.
 - `OpenSessionRequest/Response`;
 - `RouteDescriptor`: Source/Sink Port references, backend, compatible and
   selected format/QoS, authorization, epoch, state and diagnostics;
-- `RouteCommand`: start/stop intent in the current foundation envelope;
-- `RouteStatus`: selected values, state and diagnostic reference;
+- `RouteCommand`: session-bound start/stop intent for an existing mirrored
+  Route;
+- `RouteStatus`: a session-bound pending proposal or current mirrored Route
+  state, authorization, selected values and diagnostic reference;
 - `ProblemDescriptor`: structured, typed diagnostic context.
 
-Prepare and authorization transitions currently execute through the local
-Runtime/Adapter-control seam. Adding them to the Node-to-Node envelope is later
-protocol work and must append fields/messages rather than reusing numbers.
+ADR 1471 admits these existing messages on the live authenticated control link.
+A new peer proposal must be Draft/Pending and resolve to the exact TLS-bound
+Session and its two Nodes. Each platform independently authorizes its mirror;
+Start additionally requires a live owner-authoritative lease for the local Port.
+This transition does not carry payload data or bind a concrete Adapter endpoint.
 
 One Route is one direction. Duplex behavior uses multiple Routes.
 

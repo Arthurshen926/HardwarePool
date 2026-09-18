@@ -20,5 +20,28 @@ Observed after `adb install -r`:
   was active. This is not a touchpad end-to-end pass.
 
 No audio/video recording was retained. This run does not prove media contents,
-Windows projection, display frames, first-pairing import, authenticated catalog
-exchange or cross-device Route throughput.
+Windows projection, display frames or cross-device data throughput.
+
+## 2026-09-18 control-plane follow-up
+
+The same TB323FU was upgraded in place over authorized wireless ADB. The final
+APK retained the Node ID and all three runtime permissions. Its shared UI again
+exposed seven real capabilities; IMU was selected for the final Route gate (an
+earlier pass also published microphone, camera, gamepad and touchpad). The
+native listener reported its actual ephemeral control port through the Settings
+snapshot.
+
+The Windows headless physical gates then proved:
+
+- paired leaf-pinned mTLS, catalog exchange and heartbeat with seven admitted
+  capabilities (`CAPYIO_CONTROL_VERIFY_PASSED capabilities=7`);
+- an IMU Route proposal over that same connection, independent authorization,
+  owner-authoritative exclusive lease, Start, Stop and Release
+  (`CAPYIO_ROUTE_VERIFY_PASSED`);
+- after disconnect, Android reported zero authenticated connections, zero Routes
+  and zero leases.
+
+This follow-up proves the unified control transaction, not IMU sample delivery.
+Existing feature-specific transports still require their Adapter endpoints to
+be bound to the accepted Route before “connect once, all data flows” can be
+claimed.

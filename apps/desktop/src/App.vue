@@ -66,6 +66,7 @@ const selectedCatalogCapability = computed(() => (snapshot.value?.capabilities ?
 const selectedCatalogNode = computed(() => (snapshot.value?.nodes ?? []).find(node => node.id === selectedCatalogCapability.value?.nodeId));
 const selectedCatalogRoutes = computed(() => (snapshot.value?.routes ?? []).filter(route => route.sourceCapabilityId === selectedCatalogCapability.value?.id || route.sinkCapabilityId === selectedCatalogCapability.value?.id));
 const selectedCatalogActiveRoutes = computed(() => selectedCatalogRoutes.value.filter(route => route.active));
+const selectedRemoteCapabilityInUse = computed(() => !selectedCatalogCapability.value?.local && selectedCatalogActiveRoutes.value.length > 0);
 const selectedCatalogLeases = computed(() => (snapshot.value?.portLeases ?? []).filter(lease => lease.capabilityId === selectedCatalogCapability.value?.id));
 const pageTitle = computed(() => ({ local: "本机共享", remote: "远程资源", settings: "设置", quick: selectedAction.value ? actionPresentation(selectedAction.value).title : "资源操作", capability: selectedCatalogCapability.value?.displayName ?? "资源详情", workspace: "开发诊断", controller: "手柄与体感", touchpad: "触控板", display: "显示共享", imu: "兼容 IMU 接入", "audio-settings": "音频连接设置" })[view.value]);
 const isPrimaryView = computed(() => isHomeView(view.value));
@@ -141,6 +142,7 @@ const quickActions = ref<UiQuickAction[]>([]);
 const audioEndpoints = ref<UiAudioEndpointCatalog | null>(null);
 const busyActionId = ref<string | null>(null);
 const busyCapabilityId = ref<string | null>(null);
+const remoteUseBusy = ref(false);
 const catalogRefreshing = ref(false);
 const catalogUpdatedAt = ref<Date | null>(null);
 let livePoll: ReturnType<typeof setInterval> | null = null;
@@ -503,6 +505,17 @@ async function toggleCapability(capability: UiCapability, selected: boolean): Pr
   finally { busyCapabilityId.value = null; }
 }
 
+async function toggleRemoteCapabilityUse(): Promise<void> {
+  const capability = selectedCatalogCapability.value;
+  if (!capability || capability.local || remoteUseBusy.value) return;
+  remoteUseBusy.value = true;
+  errorMessage.value = "";
+  try {
+    snapshot.value = await api.setRemoteCapabilityUse(capability.id, !selectedRemoteCapabilityInUse.value);
+  } catch (error) { errorMessage.value = normalizeError(error); }
+  finally { remoteUseBusy.value = false; }
+}
+
 async function resetDemo(): Promise<void> {
   loading.value = true;
   errorMessage.value = "";
@@ -681,7 +694,7 @@ function refreshSnapshot(): void {
 
     <template v-if="view === 'local'">
       <CapabilityCatalog catalog-id="local-resources" eyebrow="本机硬件" title="硬件资源" description="选择要共享的资源，打开详情配置和使用。连接已认证设备后，勾选变化会自动同步资源目录，但不会自动启动采集或授权使用。" :capabilities="realLocalCapabilities" :busy-id="busyCapabilityId" :action-bindings="localBindings" @toggle="toggleCapability" @open="openAction" @inspect="inspectCapability" />
-      <p v-if="!androidNode" class="info-panel">Windows 的真实本机硬件目录尚未接入。演示目录位于设置中的开发诊断。</p>
+      <p v-if="!androidNode && !realLocalCapabilities.length" class="info-panel">当前未探测到可发布的 Windows 宿主适配器资源。兼容 fixture 位于设置中的开发诊断，不会作为真实硬件显示。</p>
     </template>
     <template v-if="view === 'remote'">
       <section v-if="snapshot?.backendMode === 'tauri_demo'" class="info-panel" aria-labelledby="discovered-devices-title">
@@ -715,7 +728,7 @@ function refreshSnapshot(): void {
         <p>{{ controlPlane?.discoveryState === 'listening' ? '局域网发现正在运行。发现候选不代表已认证；配对记录、证书校验和目录交换全部成功后才会显示连接。' : '尚未建立统一设备连接。可在设置中查看发现状态，或使用下方已有功能连接入口。' }}</p>
         <button class="ghost-button" type="button" @click="navigate('settings')">查看连接设置</button>
       </section>
-      <CapabilityCatalog v-for="group in realPeerGroups" :key="group.node.id" :catalog-id="`peer-${group.node.id}`" :eyebrow="group.node.online ? '远程设备 · 在线' : '远程设备 · 离线目录'" :title="group.node.displayName" :description="group.node.online ? '资源状态来自已接纳目录；跨设备使用者与独占占用信息尚未提供。' : '保留最后接纳的目录用于诊断；节点离线时不可发起新使用。'" :capabilities="group.capabilities" :busy-id="busyCapabilityId" @toggle="toggleCapability" @inspect="inspectCapability" />
+      <CapabilityCatalog v-for="group in realPeerGroups" :key="group.node.id" :catalog-id="`peer-${group.node.id}`" :eyebrow="group.node.online ? '远程设备 · 在线' : '远程设备 · 离线目录'" :title="group.node.displayName" :description="group.node.online ? '资源状态来自已接纳目录；打开资源可申请 Route 与宿主端独占租约。' : '保留最后接纳的目录用于诊断；节点离线时不可发起新使用。'" :capabilities="group.capabilities" :busy-id="busyCapabilityId" @toggle="toggleCapability" @inspect="inspectCapability" />
     </template>
     <section v-if="view === 'capability' && selectedCatalogCapability" class="info-panel resource-detail" aria-labelledby="capability-detail-title">
       <div class="resource-detail__heading">
@@ -730,7 +743,7 @@ function refreshSnapshot(): void {
         <div><dt>节点状态</dt><dd>{{ selectedCatalogNode?.online ? '在线' : '离线或未确认' }}</dd></div>
         <div><dt>使用状态</dt><dd>{{ selectedCatalogCapability.availability === 'busy' ? '宿主报告忙碌' : selectedCatalogCapability.availability === 'available' ? '目录报告可用' : '当前不可直接使用' }}</dd></div>
         <div><dt>本节点已知使用状态</dt><dd>{{ selectedCatalogLeases.length ? `${selectedCatalogLeases.length} 个所有者权威租约` : selectedCatalogActiveRoutes.length ? `${selectedCatalogActiveRoutes.length} 条活动 Route；没有可见租约` : '没有活动 Route；远程资源不等于全局空闲' }}</dd></div>
-        <div><dt>远程授权</dt><dd>{{ selectedCatalogCapability.local ? '由本机启动流程确认' : '尚无可执行的远程授权与 Route 控制入口' }}</dd></div>
+        <div><dt>远程授权</dt><dd>{{ selectedCatalogCapability.local ? '由本机启动流程确认' : selectedRemoteCapabilityInUse ? '已获得 Route 授权和宿主租约' : '可通过下方按钮申请' }}</dd></div>
       </dl>
       <template v-if="selectedCatalogRoutes.length">
         <h3>本节点已知 Route</h3>
@@ -751,7 +764,10 @@ function refreshSnapshot(): void {
           <div><strong>{{ port.displayName }}</strong><small>{{ port.profile }} · {{ port.formats.join(', ') || '格式由适配器协商' }}</small></div>
         </li>
       </ul>
-      <p v-if="!selectedCatalogCapability.local" class="resource-detail__notice">此页只展示已经被 Runtime 接纳的资源目录。建立连接、获得授权并创建兼容 Route 后，才可在这里提供启动操作；当前不会根据“在线”状态推断可用权限。</p>
+      <div v-if="!selectedCatalogCapability.local" class="resource-detail-links" aria-label="远程资源控制">
+        <button class="primary-button" type="button" :disabled="remoteUseBusy || !selectedCatalogNode?.online || selectedCatalogCapability.availability === 'offline'" @click="toggleRemoteCapabilityUse">{{ remoteUseBusy ? '正在协商…' : selectedRemoteCapabilityInUse ? '停止使用' : '申请并使用' }}</button>
+      </div>
+      <p v-if="!selectedCatalogCapability.local" class="resource-detail__notice">“申请并使用”会在当前认证连接上创建双方一致的 Route、取得宿主端独占租约并发送启动命令。初版仍由各功能适配器承载数据；没有兼容 Windows Sink 的资源会明确拒绝，不会伪装成功。</p>
     </section>
     <section v-else-if="view === 'capability'" class="info-panel empty-state">
       <h2>资源已不可用</h2>

@@ -45,6 +45,8 @@ pub enum ProtocolError {
 
     #[error("invalid Port lease request: {0}")]
     InvalidPortLease(&'static str),
+    #[error("invalid Route control message: {0}")]
+    InvalidRouteControl(&'static str),
     #[error("control heartbeat sequence must be non-zero")]
     InvalidControlHeartbeat,
 

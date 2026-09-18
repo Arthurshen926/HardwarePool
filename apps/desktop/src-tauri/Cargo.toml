@@ -32,6 +32,7 @@ capyio-input = { path = "../../../crates/capyio-input" }
 capyio-micyou-adapter = { path = "../../../adapters/micyou" }
 capyio-micyou-host-config = { path = "../../../platform/windows/micyou-host-config" }
 capyio-pairing = { path = "../../../crates/capyio-pairing" }
+capyio-protocol = { path = "../../../crates/capyio-protocol" }
 capyio-runtime = { path = "../../../crates/capyio-runtime" }
 capyio-sensor-server-adapter = { path = "../../../adapters/sensor-server" }
 capyio-testkit = { path = "../../../crates/capyio-testkit" }

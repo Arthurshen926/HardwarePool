@@ -239,6 +239,10 @@ export class BrowserMockCapyIOApi implements CapyIOApi {
     return structuredClone(this.snapshot);
   }
 
+  async setRemoteCapabilityUse(_capabilityId: string, _active: boolean): Promise<UiSnapshot> {
+    throw new Error("Browser mock has no authenticated remote control connection");
+  }
+
   async resetDemo(): Promise<UiSnapshot> {
     this.snapshot = initialSnapshot();
     this.nextSequence = 3;
