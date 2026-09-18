@@ -6,6 +6,8 @@ use crate::PortLeaseError;
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("replacement local catalog Node identity does not match this Runtime")]
+    LocalCatalogNodeMismatch,
     #[error("peer {0} is unknown")]
     UnknownPeer(NodeId),
     #[error("peer {0} is offline")]

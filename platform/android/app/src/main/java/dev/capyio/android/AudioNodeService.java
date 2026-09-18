@@ -736,7 +736,7 @@ public final class AudioNodeService extends Service {
         if (candidate.equals(nativeCatalogJson)) {
             return;
         }
-        catalogRuntime.replaceDisconnectedCatalog(candidate);
+        catalogRuntime.replaceCatalog(candidate);
         nativeCatalogJson = candidate;
     }
 

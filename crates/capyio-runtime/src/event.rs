@@ -15,6 +15,9 @@ pub struct RuntimeEvent {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RuntimeEventKind {
+    LocalCatalogReplaced {
+        node_id: NodeId,
+    },
     PeerRegistered {
         peer_id: NodeId,
     },

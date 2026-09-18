@@ -136,6 +136,31 @@ impl NodeRuntime {
         Ok(())
     }
 
+    /// Atomically replaces the host-owned local inventory without discarding
+    /// peers, Sessions or Routes. Only incompatible dependent Routes go Offline.
+    /// An identical replacement is idempotent and emits no duplicate event.
+    pub fn replace_local_catalog(
+        &mut self,
+        mut descriptor: NodeDescriptor,
+    ) -> Result<(), RuntimeError> {
+        descriptor.validate()?;
+        if descriptor.id != self.local_node.id {
+            return Err(RuntimeError::LocalCatalogNodeMismatch);
+        }
+        descriptor.online_state = self.local_node.online_state;
+        if descriptor == self.local_node {
+            return Ok(());
+        }
+        let mut candidate = self.clone();
+        let previous = std::mem::replace(&mut candidate.local_node, descriptor);
+        candidate.reconcile_node_catalog_change(previous.id, &previous)?;
+        candidate.emit(RuntimeEventKind::LocalCatalogReplaced {
+            node_id: previous.id,
+        });
+        *self = candidate;
+        Ok(())
+    }
+
     pub fn create_route(
         &mut self,
         session_id: SessionId,
@@ -878,6 +903,19 @@ impl NodeRuntime {
         descriptor.validate()?;
         self.peers.insert(peer_id, descriptor);
 
+        self.reconcile_node_catalog_change(peer_id, &previous)?;
+        self.emit(RuntimeEventKind::PeerCatalogAccepted {
+            session_id,
+            peer_id,
+        });
+        Ok(())
+    }
+
+    fn reconcile_node_catalog_change(
+        &mut self,
+        peer_id: NodeId,
+        previous: &NodeDescriptor,
+    ) -> Result<(), RuntimeError> {
         let affected = self
             .routes
             .values()
@@ -924,10 +962,6 @@ impl NodeRuntime {
                 self.invalidate_route_for_catalog(route_id, peer_id, adapter_id, issue)?;
             }
         }
-        self.emit(RuntimeEventKind::PeerCatalogAccepted {
-            session_id,
-            peer_id,
-        });
         Ok(())
     }
 

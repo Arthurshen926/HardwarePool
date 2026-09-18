@@ -889,6 +889,88 @@ mod tests {
     }
 
     #[test]
+    fn local_catalog_replacement_preserves_sessions_and_unaffected_routes() {
+        let mut lab = DemoLab::new().unwrap();
+        lab.set_microphone_active(true, 1).unwrap();
+        lab.set_speaker_active(true, 1).unwrap();
+        let affected = lab
+            .runtime
+            .route(lab.routes.phone_microphone_to_windows)
+            .unwrap()
+            .clone();
+        let unaffected = lab
+            .runtime
+            .route(lab.routes.windows_system_mix_to_phone)
+            .unwrap()
+            .clone();
+        lab.runtime
+            .set_local_port_lease_policy(affected.sink, PortLeasePolicy::Exclusive)
+            .unwrap();
+        lab.runtime
+            .acquire_route_port_lease(affected.id, affected.sink, 90, 2)
+            .unwrap();
+        let before = lab.runtime.snapshot();
+        let original = before.local_node.clone();
+        let mut changed = original.clone();
+        changed.capabilities.remove(&affected.sink.capability_id);
+        for adapter in changed.adapter_instances.values_mut() {
+            adapter
+                .owned_capabilities
+                .retain(|id| *id != affected.sink.capability_id);
+        }
+        lab.runtime.replace_local_catalog(changed).unwrap();
+        assert_catalog_invalidated(&lab, affected.id, "CAPY.ROUTE.ENDPOINT_REMOVED");
+        assert!(lab.runtime.route(affected.id).unwrap().epoch > affected.epoch);
+        assert_eq!(lab.runtime.route(unaffected.id).unwrap(), &unaffected);
+        assert_eq!(lab.runtime.snapshot().sessions, before.sessions);
+        assert_eq!(lab.runtime.snapshot().peers, before.peers);
+        assert!(lab.runtime.snapshot().port_leases.is_empty());
+        lab.runtime.replace_local_catalog(original).unwrap();
+        assert_eq!(
+            lab.runtime.route(affected.id).unwrap().state,
+            RouteState::Offline
+        );
+        assert_eq!(lab.runtime.route(unaffected.id).unwrap(), &unaffected);
+    }
+
+    #[test]
+    fn local_catalog_metadata_and_identical_updates_never_restart_routes() {
+        let mut lab = DemoLab::new().unwrap();
+        lab.set_microphone_active(true, 1).unwrap();
+        let before = lab.runtime.snapshot();
+        lab.runtime
+            .replace_local_catalog(before.local_node.clone())
+            .unwrap();
+        assert_eq!(lab.runtime.snapshot(), before);
+        let mut catalog = before.local_node.clone();
+        catalog.display_name = "Updated local name".into();
+        lab.runtime.replace_local_catalog(catalog).unwrap();
+        let after = lab.runtime.snapshot();
+        assert_eq!(after.routes, before.routes);
+        assert_eq!(after.sessions, before.sessions);
+        assert_eq!(after.peers, before.peers);
+        assert!(matches!(
+            after.events.last().unwrap().kind,
+            RuntimeEventKind::LocalCatalogReplaced { .. }
+        ));
+    }
+
+    #[test]
+    fn local_catalog_wrong_identity_and_invalid_ownership_are_atomic() {
+        let mut lab = DemoLab::new().unwrap();
+        let before = lab.runtime.snapshot();
+        assert!(matches!(
+            lab.runtime.replace_local_catalog(android_node()),
+            Err(RuntimeError::LocalCatalogNodeMismatch)
+        ));
+        assert_eq!(lab.runtime.snapshot(), before);
+        let mut invalid = before.local_node.clone();
+        invalid.adapter_instances.clear();
+        assert!(lab.runtime.replace_local_catalog(invalid).is_err());
+        assert_eq!(lab.runtime.snapshot(), before);
+    }
+
+    #[test]
     fn peer_catalog_rejects_wrong_identity_without_mutation() {
         let mut lab = DemoLab::new().expect("demo lab");
         let before = lab.runtime.snapshot();

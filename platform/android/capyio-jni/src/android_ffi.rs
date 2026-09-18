@@ -256,7 +256,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeCatalogRuntime_nativ
                 runtimes
                     .get_mut(&handle)
                     .ok_or_else(|| "unknown native catalog Runtime handle".to_owned())?
-                    .replace_disconnected_catalog(&json)
+                    .replace_catalog(&json)
                     .map_err(|error| error.to_string())
             }));
             Ok(match result {

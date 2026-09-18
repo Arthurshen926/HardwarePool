@@ -66,6 +66,12 @@ Protobuf, codecs, drivers or concrete network transport.
 
 ### Runtime
 
+ADR 1447 permits atomic complete local-catalog replacement with a stable local
+Node identity. It preserves existing peers and Sessions and reuses endpoint
+reconciliation to offline only dependent incompatible Routes. Android Service
+and JNI use this path for publication changes instead of reconstructing a
+disconnected Runtime; identical updates are no-ops.
+
 - owns the local catalog and peer catalogs;
 - accepts a complete peer catalog only through a Ready Session bound to that
   exact remote Node identity; the replacement and all dependent Route

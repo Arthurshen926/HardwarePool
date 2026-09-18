@@ -1,5 +1,12 @@
 # CapyIO Testing Strategy
 
+ADR 1447 adds Testkit local-catalog replacement cases and an Android JNI host
+test with an existing peer/Session. They verify identity/ownership rejection,
+idempotent updates, independent Route preservation, epoch invalidation, affected
+lease cleanup and no automatic restart. Run `cargo test -p capyio-testkit` and
+`cargo test -p capyio-android-jni`; Android `capyioCheck` validates the native
+build and Service call site. Connected physical acceptance remains separate.
+
 ADR 1446 adds the desktop candidate observer regression (including expiry after
 listener Stop) and `node --test scripts/discovery_candidates_ui.test.mjs` for
 bounded untrusted candidate readback. These checks do not establish physical

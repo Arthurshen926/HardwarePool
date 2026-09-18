@@ -1,6 +1,6 @@
 package dev.capyio.android;
 
-/** Narrow owner for one disconnected native Rust catalog Runtime. */
+/** Narrow owner for one native Rust catalog Runtime; updates preserve connections. */
 public final class AndroidNativeCatalogRuntime implements AutoCloseable {
     static {
         System.loadLibrary("capyio_android_jni");
@@ -15,7 +15,7 @@ public final class AndroidNativeCatalogRuntime implements AutoCloseable {
         }
     }
 
-    public synchronized void replaceDisconnectedCatalog(String catalogJson) {
+    public synchronized void replaceCatalog(String catalogJson) {
         requireOpen();
         if (!nativeReplace(handle, catalogJson)) {
             throw new IllegalStateException("native catalog Runtime rejected replacement");

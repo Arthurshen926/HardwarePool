@@ -85,6 +85,36 @@ pub struct AndroidCatalogRuntimeV1 {
     runtime: NodeRuntime,
 }
 
+#[cfg(test)]
+mod connected_catalog_tests {
+    use super::*;
+    const FIXTURE: &str = include_str!("../../fixtures/android-core-catalog-v1.json");
+
+    #[test]
+    fn android_catalog_update_retains_an_existing_peer_and_session() {
+        let mut host = AndroidCatalogRuntimeV1::new(FIXTURE).unwrap();
+        let mut peer = host.snapshot().local_node;
+        peer.id = NodeId::new();
+        let peer_id = peer.id;
+        host.runtime.register_peer(peer, true).unwrap();
+        host.runtime.open_session(peer_id).unwrap();
+        let before = host.snapshot();
+        host.replace_catalog(&FIXTURE.replace("CapyIO Android", "Updated Android"))
+            .unwrap();
+        let after = host.snapshot();
+        assert_eq!(after.local_node.display_name, "Updated Android");
+        assert_eq!(after.peers, before.peers);
+        assert_eq!(after.sessions, before.sessions);
+        assert_eq!(after.routes, before.routes);
+        assert!(host.replace_catalog("{}").is_err());
+        assert_eq!(host.snapshot(), after);
+        assert!(matches!(
+            host.replace_disconnected_catalog(FIXTURE),
+            Err(AndroidCatalogRuntimeError::ConnectedState)
+        ));
+    }
+}
+
 impl AndroidCatalogRuntimeV1 {
     pub fn new(json: &str) -> Result<Self, AndroidCatalogRuntimeError> {
         let node = decode_android_catalog_json(json)?;
@@ -105,7 +135,18 @@ impl AndroidCatalogRuntimeV1 {
         if !current.peers.is_empty() || !current.sessions.is_empty() || !current.routes.is_empty() {
             return Err(AndroidCatalogRuntimeError::ConnectedState);
         }
-        self.runtime = NodeRuntime::new(node)?;
+        self.runtime.replace_local_catalog(node)?;
+        Ok(())
+    }
+
+    /// Host-owned inventory updates remain valid while authenticated peers and
+    /// Routes exist; Runtime reconciles only affected local endpoints.
+    pub fn replace_catalog(&mut self, json: &str) -> Result<(), AndroidCatalogRuntimeError> {
+        let node = decode_android_catalog_json(json)?;
+        if node.id != self.runtime.snapshot().local_node.id {
+            return Err(AndroidCatalogRuntimeError::NodeIdentityChanged);
+        }
+        self.runtime.replace_local_catalog(node)?;
         Ok(())
     }
 
