@@ -7,16 +7,17 @@ components Windows-only.
 - `src/` is platform-neutral UI code and talks only to `CapyIOApi`.
 - `src/lib/types.ts` is the shared Browser/Tauri DTO contract.
 - `src-tauri/` is the current Windows host and deterministic Runtime demo.
-- a future Android Tauri host will implement the same DTO through a narrow
-  Kotlin/service boundary; Android hardware APIs do not belong in Vue code or
-  the shared Rust command file.
+- the Android application packages the same built Vue assets and implements the
+  DTO through a narrow Java/Service bridge; Android hardware APIs do not belong
+  in Vue code or the shared Rust command file.
 
 `UiSnapshot` schema 5 includes local and peer Capability catalogs plus a
 schema-v1 control-plane readiness record shared by Windows, Android and Browser
 Mock hosts. Discovery, pairing, authenticated connection and catalog exchange
 are reported independently so a compiled foundation is not mistaken for a live
-connection. The current
-Tauri and browser catalogs are fixtures and are visibly labeled as such. A
+connection. The local Windows and Browser Mock catalogs remain fixtures and are
+visibly labeled as such. A successfully authenticated peer catalog is real and
+is no longer labeled simulated. A
 local Source selection is process-local publication intent, not permission,
 Session authorization, Route start or proof of physical hardware discovery.
 The Tauri host validates that intent with the shared control-host publication
@@ -24,9 +25,21 @@ projection before committing it, so the eventual outbound Catalog uses the same
 eligibility policy. No control transport is opened by the checkbox.
 
 The Windows host compiles and owns the bounded discovery-candidate and paired-
-peer directories alongside its `NodeRuntime`. They currently begin empty with
-the listener and credential store stopped, so the UI reports real zero state
-rather than a hard-coded claim that discovery is active.
+peer directories alongside its `NodeRuntime`. It can dial a fresh actively
+paired discovery candidate, complete pinned mTLS/Session/catalog admission and
+retain or disconnect that common control link. Enrollment and inbound/Android
+control listeners remain incomplete, so a normal fresh installation still has
+zero paired peers.
+
+Build a directly runnable Windows executable without creating an installer:
+
+```text
+pnpm --filter @capyio/desktop tauri build --no-bundle
+```
+
+The result is `target/release/capyio-desktop.exe`. Tauri bundle generation is
+disabled until signing, installer ownership, upgrade and rollback policy are
+defined.
 
 See `docs/adr/1400-share-vue-tauri-ui-across-platform-hosts.md` and
 `docs/plans/active/ANDROID-A01-unified-node-and-ui.md`.

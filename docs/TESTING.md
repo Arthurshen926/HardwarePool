@@ -28,6 +28,12 @@ fresh admission, catalog exchange and teardown tests, but this is not a physical
 Windows-to-Android connection result: the current Android APK has no common
 control listener or advertisement.
 
+The 1458 Windows release gate runs the complete Tauri frontend/release compile,
+records the EXE size and SHA-256, then starts it for five seconds and terminates
+the exact process. See `CAPY_WINDOWS_DESKTOP_RELEASE_BUILD_1458_REPORT.md`.
+This proves a directly runnable unsigned EXE can be produced, not an installer,
+signature, upgrade or physical cross-device acceptance.
+
 ADR 1449 tests absent-store read-only startup, bounded malformed input,
 wrong-owner rejection, closed credential-handle paths, atomic directory/blob
 replacement and a real current-user DPAPI credential round trip. Desktop tests
