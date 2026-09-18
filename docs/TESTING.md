@@ -89,6 +89,12 @@ ADR 1465 adds protocol round trips plus a real mTLS link request/acknowledgement
 test for the exact Session-bound heartbeat. See
 `CAPY_CONTROL_HEARTBEAT_1465_REPORT.md`.
 
+ADR 1466 makes the Windows controller and Android Service package the same
+heartbeat primitive and automatic Session cleanup. Rust link tests retain the
+real mTLS request/acknowledgement evidence; desktop checks and Android
+`capyioCheck` cover both platform compositions. Physical half-open timing remains
+a device gate; see `CAPY_CONTROL_HEARTBEAT_OWNER_1466_REPORT.md`.
+
 ADR 1453 tests exact typed-bundle round trips and rejection of malformed,
 truncated, extended, empty, excessive-chain and oversized input. Windows tests
 exercise a real DPAPI typed round trip and reject protected arbitrary plaintext;

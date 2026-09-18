@@ -470,6 +470,56 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nativeServiceHeartbeat(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    listener_handle: jlong,
+    runtime_handle: jlong,
+) -> jboolean {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<_> {
+            let result = catch_unwind(AssertUnwindSafe(|| -> Result<bool, String> {
+                let listener_handle = catalog_handle(listener_handle)?;
+                let runtime_handle = catalog_handle(runtime_handle)?;
+                let mut listeners = control_listeners()
+                    .lock()
+                    .map_err(|_| "native control listener registry is poisoned".to_owned())?;
+                let owner = listeners
+                    .get_mut(&listener_handle)
+                    .ok_or_else(|| "unknown native control listener handle".to_owned())?;
+                let service_result = match owner.link.as_mut() {
+                    Some(link) => match link.receive_heartbeat() {
+                        Ok(heartbeat) if !heartbeat.acknowledgement => link
+                            .send_heartbeat(heartbeat.sequence, true)
+                            .map_err(|error| error.to_string()),
+                        Ok(_) => {
+                            Err("dialing peer sent an unexpected heartbeat acknowledgement"
+                                .to_owned())
+                        }
+                        Err(error) => Err(error.to_string()),
+                    },
+                    None => return Ok(false),
+                };
+                if service_result.is_ok() {
+                    return Ok(true);
+                }
+                if let Some(link) = owner.link.as_mut()
+                    && let Some(runtime) = catalog_runtimes()
+                        .lock()
+                        .map_err(|_| "native catalog Runtime registry is poisoned".to_owned())?
+                        .get_mut(&runtime_handle)
+                {
+                    let _ = link.close_and_reconcile(&mut runtime.runtime);
+                }
+                owner.link = None;
+                Ok(false)
+            }));
+            Ok(matches!(result, Ok(Ok(true))))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nativeClose(
     mut unowned_env: EnvUnowned<'_>,
     _class: JClass<'_>,

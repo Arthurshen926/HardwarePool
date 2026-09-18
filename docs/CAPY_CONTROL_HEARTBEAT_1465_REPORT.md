@@ -17,5 +17,6 @@ cargo test -p capyio-control-link -p capyio-protocol
 cargo clippy -p capyio-control-link -p capyio-protocol --all-targets -- -D warnings
 ```
 
-This is protocol/link evidence only. It does not claim either platform is yet
-scheduling heartbeat traffic or detecting half-open peers automatically.
+This report is protocol/link evidence. ADR 1466 subsequently composes the
+primitive into the Windows dialer and Android accepted-link Service workers;
+see `CAPY_CONTROL_HEARTBEAT_OWNER_1466_REPORT.md` for that separate evidence.

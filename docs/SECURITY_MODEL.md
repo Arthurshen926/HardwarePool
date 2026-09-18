@@ -1174,6 +1174,12 @@ ADR 1465 heartbeat messages are accepted only on the already authenticated TLS
 channel and must match its exact Session. Their sequence is liveness correlation,
 not a nonce for enrollment, replay authorization or certificate rotation.
 
+ADR 1466 assigns heartbeat initiation to the Windows dialer in the current
+single-direction deployment. Android rejects unexpected acknowledgements,
+echoes only a validated request sequence and reconciles the bound Session after
+transport/protocol failure. Heartbeat health never grants a Port lease or starts
+hardware.
+
 ```text
 requesting_node
 providing_node

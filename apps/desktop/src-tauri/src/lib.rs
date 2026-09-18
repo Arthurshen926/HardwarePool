@@ -90,7 +90,7 @@ pub fn run_camera_broker_host(_requesting_user_sid: &str) -> Result<(), String> 
 struct AppState {
     node: Arc<Mutex<DesktopNodeState>>,
     control_plane: Arc<Mutex<DesktopControlPlaneState>>,
-    control_links: Mutex<BTreeMap<capyio_core::NodeId, CatalogControlLink>>,
+    control_links: Mutex<BTreeMap<capyio_core::NodeId, ControlLinkController>>,
     discovery_controller: Mutex<Option<DiscoveryController>>,
     local_shared_capabilities: Mutex<BTreeSet<CapabilityId>>,
     physical_imu: PhysicalImuRoute,
@@ -271,11 +271,10 @@ impl Drop for AppState {
         if let Some(worker) = self.gamepad_worker.worker.take() {
             let _ = worker.join();
         }
-        if let (Ok(links), Ok(mut node)) = (self.control_links.get_mut(), self.node.lock()) {
-            for link in links.values_mut() {
-                let _ = link.close_and_reconcile(&mut node.runtime);
+        if let Ok(links) = self.control_links.get_mut() {
+            for (_, controller) in std::mem::take(links) {
+                let _ = controller.stop_and_join();
             }
-            links.clear();
         }
         if let (Ok(mut node), Ok(mut gamepad)) = (self.node.lock(), self.gamepad_lab.lock()) {
             let _ = gamepad.stop_windows_projection(&mut node.runtime);
@@ -304,6 +303,100 @@ struct LiveImuController {
 struct DiscoveryController {
     stop: Arc<AtomicBool>,
     worker: JoinHandle<()>,
+}
+
+enum ControlLinkCommand {
+    Stop,
+}
+
+/// Owns one authenticated control transport after the initial catalog exchange.
+/// The socket never enters a Tauri command or snapshot path.
+struct ControlLinkController {
+    active: Arc<AtomicBool>,
+    commands: SyncSender<ControlLinkCommand>,
+    worker: Option<JoinHandle<Result<(), String>>>,
+}
+
+impl ControlLinkController {
+    fn spawn(
+        mut link: CatalogControlLink,
+        node: Arc<Mutex<DesktopNodeState>>,
+        control_plane: Arc<Mutex<DesktopControlPlaneState>>,
+    ) -> Result<Self, String> {
+        let active = Arc::new(AtomicBool::new(true));
+        let worker_active = Arc::clone(&active);
+        let (commands, receiver) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new()
+            .name("capyio-control-link".to_owned())
+            .spawn(move || {
+                let mut sequence = 1_u64;
+                let mut outcome = Ok(());
+                loop {
+                    match receiver.recv_timeout(Duration::from_secs(2)) {
+                        Ok(ControlLinkCommand::Stop)
+                        | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            break;
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                    if let Err(error) = link.send_heartbeat(sequence, false) {
+                        outcome = Err(format!("control heartbeat send failed: {error}"));
+                        break;
+                    }
+                    match link.receive_heartbeat() {
+                        Ok(heartbeat)
+                            if heartbeat.acknowledgement && heartbeat.sequence == sequence => {}
+                        Ok(_) => {
+                            outcome =
+                                Err("peer returned a mismatched control heartbeat".to_owned());
+                            break;
+                        }
+                        Err(error) => {
+                            outcome = Err(format!("control heartbeat receive failed: {error}"));
+                            break;
+                        }
+                    }
+                    sequence = sequence.checked_add(1).unwrap_or(1);
+                }
+                let cleanup = node
+                    .lock()
+                    .map_err(|_| "Node state lock poisoned".to_owned())
+                    .and_then(|mut node| {
+                        link.close_and_reconcile(&mut node.runtime)
+                            .map_err(|error| error.to_string())
+                    });
+                if outcome.is_ok() {
+                    outcome = cleanup;
+                }
+                worker_active.store(false, Ordering::Release);
+                if let Ok(mut control) = control_plane.lock() {
+                    control.authenticated_connection_count =
+                        control.authenticated_connection_count.saturating_sub(1);
+                    control.catalog_exchange_active = control.authenticated_connection_count > 0;
+                }
+                outcome
+            })
+            .map_err(|error| format!("control-link worker could not start: {error}"))?;
+        Ok(Self {
+            active,
+            commands,
+            worker: Some(worker),
+        })
+    }
+
+    fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
+    fn stop_and_join(mut self) -> Result<(), String> {
+        let _ = self.commands.send(ControlLinkCommand::Stop);
+        match self.worker.take() {
+            Some(worker) => worker
+                .join()
+                .map_err(|_| "control-link worker panicked".to_owned())?,
+            None => Ok(()),
+        }
+    }
 }
 
 struct AudioQuickActionWorker {
@@ -683,8 +776,14 @@ fn connect_discovered_peer(
         .control_links
         .lock()
         .map_err(|_| "control-link owner lock poisoned".to_owned())?;
-    if links.contains_key(&peer_id) {
-        return Err("peer already has an authenticated control connection".to_owned());
+    if let Some(existing) = links.get(&peer_id) {
+        if existing.is_active() {
+            return Err("peer already has an authenticated control connection".to_owned());
+        }
+        let stale = links
+            .remove(&peer_id)
+            .expect("observed control-link controller must remain present");
+        let _ = stale.stop_and_join();
     }
     let plan = {
         let mut control = state
@@ -764,8 +863,16 @@ fn connect_discovered_peer(
         reconcile_control_link_failure(&state, &mut link);
         return Err(format!("peer catalog admission failed: {error}"));
     }
-    links.insert(peer_id, link);
-    let connection_count = links.len();
+    let controller = ControlLinkController::spawn(
+        link,
+        Arc::clone(&state.node),
+        Arc::clone(&state.control_plane),
+    )?;
+    links.insert(peer_id, controller);
+    let connection_count = links
+        .values()
+        .filter(|controller| controller.is_active())
+        .count();
     drop(links);
     let mut control = state
         .control_plane
@@ -784,24 +891,11 @@ fn disconnect_peer(request: PeerControlRequest, state: State<'_, AppState>) -> R
         .control_links
         .lock()
         .map_err(|_| "control-link owner lock poisoned".to_owned())?;
-    let mut link = links
+    let controller = links
         .remove(&peer_id)
         .ok_or_else(|| "peer has no authenticated control connection".to_owned())?;
-    let result = {
-        let mut node = state
-            .node
-            .lock()
-            .map_err(|_| "Node state lock poisoned".to_owned())?;
-        link.close_and_reconcile(&mut node.runtime)
-            .map_err(|error| error.to_string())
-    };
-    let connection_count = links.len();
     drop(links);
-    if let Ok(mut control) = state.control_plane.lock() {
-        control.authenticated_connection_count = connection_count;
-        control.catalog_exchange_active = connection_count > 0;
-    }
-    result
+    controller.stop_and_join()
 }
 
 #[tauri::command]

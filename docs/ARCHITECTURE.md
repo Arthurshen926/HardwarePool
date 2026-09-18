@@ -226,6 +226,12 @@ ADR 1465 adds a Session-bound heartbeat primitive to protocol v1.2 and
 `CatalogControlLink`. Platform connection controllers, rather than UI snapshot
 calls or hardware callbacks, must own its periodic request/acknowledgement loop.
 
+ADR 1466 composes that loop for the current Windows-dials-Android topology.
+Desktop transfers each successfully exchanged link to a background controller;
+Android's Service worker receives and acknowledges the bound heartbeat. Failure
+closes and reconciles the exact Runtime Session, while UI snapshot calls remain
+bounded state observation only.
+
 On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
 dedicated virtual-speaker Broker, privileged cross-session render mapping and
 child lifecycle. ADR 0034 gives ordinary CapyIO Desktop a bounded local
