@@ -478,11 +478,33 @@ impl DesktopControlPlaneState {
         }
     }
 
+    fn refresh_pairing_directory(&mut self) -> Result<(), String> {
+        let store = self
+            .pairing_store
+            .clone()
+            .ok_or_else(|| "pairing credential store is unavailable".to_owned())?;
+        match store.load_directory() {
+            Ok(directory) => {
+                self.paired_peers = directory;
+                self.credential_store_ready = true;
+                self.credential_store_failed = false;
+                Ok(())
+            }
+            Err(error) => {
+                self.credential_store_ready = false;
+                self.credential_store_failed = true;
+                // Never dial with cached trust after a failed refresh.
+                Err(format!("pairing directory refresh failed: {error}"))
+            }
+        }
+    }
+
     fn resolve_control_dial(
         &mut self,
         peer_id: NodeId,
         now_ms: u64,
     ) -> Result<ResolvedControlDial, String> {
+        self.refresh_pairing_directory()?;
         self.discovery_ingress.expire(now_ms);
         let candidate = self
             .discovery_ingress
@@ -512,10 +534,11 @@ impl DesktopControlPlaneState {
     }
 
     fn resolve_manual_control_dial(
-        &self,
+        &mut self,
         peer_id: NodeId,
         endpoint: SocketAddr,
     ) -> Result<ResolvedControlDial, String> {
+        self.refresh_pairing_directory()?;
         let peer = self
             .paired_peers
             .peers()
@@ -1674,10 +1697,11 @@ fn paired_peer_metadata(control: &DesktopControlPlaneState) -> Vec<UiPairedPeer>
 
 #[tauri::command]
 fn get_paired_peers(state: State<'_, AppState>) -> Result<Vec<UiPairedPeer>, String> {
-    let control = state
+    let mut control = state
         .control_plane
         .lock()
         .map_err(|_| "control-plane state lock poisoned")?;
+    control.refresh_pairing_directory()?;
     Ok(paired_peer_metadata(&control))
 }
 
@@ -3619,7 +3643,9 @@ mod tests {
             .expect("commit directory");
 
         let mut control = DesktopControlPlaneState::new(local).expect("control plane");
-        control.attach_pairing_store(store).expect("load store");
+        control
+            .attach_pairing_store(store.clone())
+            .expect("load store");
         assert!(control.credential_store_ready);
         assert!(!control.credential_store_failed);
         assert_eq!(control.paired_peers.peers().count(), 1);
@@ -3668,12 +3694,119 @@ mod tests {
                 .is_err()
         );
         control.paired_peers.revoke(peer, 200).unwrap();
+        store.commit_directory(&control.paired_peers).unwrap();
         assert!(paired_peer_metadata(&control)[0].revoked);
         assert!(
             control
                 .resolve_manual_control_dial(peer, "192.168.1.50:42420".parse().unwrap())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn pairing_dials_refresh_replaced_revoked_and_corrupt_records() {
+        use capyio_pairing::{CertificateFingerprint, CredentialHandle, PairedPeerRecord};
+
+        let temp = TemporaryDirectory::new("pairing-refresh");
+        let local = NodeId::new();
+        let peer = NodeId::new();
+        let store = WindowsPairingStore::from_local_app_data(&temp.0, local).unwrap();
+        let directory = |name: &str, byte: u8| {
+            let mut directory = PairedPeerDirectory::new(local).unwrap();
+            directory
+                .add(
+                    PairedPeerRecord::new(
+                        peer,
+                        name,
+                        "tablet.capyio.test",
+                        CredentialHandle::new(format!(
+                            "windows-dpapi:{}",
+                            format!("{byte:02x}").repeat(32)
+                        ))
+                        .unwrap(),
+                        CertificateFingerprint::new([byte; 32]).unwrap(),
+                        100,
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            directory
+        };
+        store
+            .commit_directory(&directory("Old pairing", 1))
+            .unwrap();
+        let mut control = DesktopControlPlaneState::new(local).unwrap();
+        control.attach_pairing_store(store.clone()).unwrap();
+        let endpoint = "192.168.1.50:42420".parse().unwrap();
+        control
+            .discovery_ingress
+            .ingest(
+                Ipv4Addr::new(192, 168, 1, 50).into(),
+                &capyio_discovery::DiscoveryAnnouncement::new(peer, 42420, 9)
+                    .unwrap()
+                    .encode(),
+                100,
+            )
+            .unwrap();
+
+        // Simulate a pairing update by another local process while the UI lives.
+        store
+            .commit_directory(&directory("Current pairing", 2))
+            .unwrap();
+        let manual = control.resolve_manual_control_dial(peer, endpoint).unwrap();
+        assert_eq!(manual.display_name, "Current pairing");
+        assert_eq!(
+            manual.candidate.peer_certificate_sha256,
+            CertificateFingerprint::new([2; 32]).unwrap()
+        );
+        assert_eq!(
+            manual.candidate.credential_handle.as_str(),
+            format!("windows-dpapi:{}", "02".repeat(32))
+        );
+        store
+            .commit_directory(&directory("Discovery pairing", 3))
+            .unwrap();
+        assert_eq!(
+            control
+                .resolve_control_dial(peer, 101)
+                .unwrap()
+                .display_name,
+            "Discovery pairing"
+        );
+        assert_eq!(
+            paired_peer_metadata(&control)[0].display_name,
+            "Discovery pairing"
+        );
+
+        let mut revoked = directory("Revoked pairing", 3);
+        revoked.revoke(peer, 200).unwrap();
+        store.commit_directory(&revoked).unwrap();
+        assert!(control.resolve_manual_control_dial(peer, endpoint).is_err());
+        assert!(control.resolve_control_dial(peer, 201).is_err());
+        assert!(paired_peer_metadata(&control)[0].revoked);
+
+        store
+            .commit_directory(&directory("Restored pairing", 4))
+            .unwrap();
+        control.refresh_pairing_directory().unwrap();
+        fs::write(temp.0.join("CapyIO/Control/Pairing/peers-v1.json"), b"{}").unwrap();
+        assert!(
+            control
+                .resolve_manual_control_dial(peer, endpoint)
+                .err()
+                .expect("corrupt store must fail")
+                .contains("pairing directory refresh failed")
+        );
+        assert!(control.resolve_control_dial(peer, 202).is_err());
+        assert!(!control.credential_store_ready);
+        assert!(control.credential_store_failed);
+
+        // A missing directory is empty trust, never permission to use old keys.
+        store
+            .commit_directory(&PairedPeerDirectory::new(local).unwrap())
+            .unwrap();
+        assert!(control.resolve_manual_control_dial(peer, endpoint).is_err());
+        assert_eq!(control.paired_peers.peers().count(), 0);
     }
 
     #[test]

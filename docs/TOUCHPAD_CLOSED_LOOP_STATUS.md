@@ -1,5 +1,49 @@
 # Touchpad closed-loop status — 2026-09-18
 
+## Desktop pairing refresh and certificate-error follow-up
+
+The user's settings screenshot confirms the debug desktop executable and the
+expected peer/endpoint, but reports TLS `BadSignature`. Normal-user and elevated
+control diagnostics succeeded against that endpoint. The UI displayed a different
+paired display name from the persisted directory. Read-only inspection confirmed
+the running GUI executable and its `LOCALAPPDATA` pairing base; no alternate
+account/store path was found. These observations do not yet prove why the GUI
+retained different metadata or establish GUI connection acceptance.
+
+The desktop previously cached pairing metadata for its entire process lifetime.
+It now reloads the existing local pairing store before returning paired-device
+metadata and before manual/discovered dial selection. Updated handles and pins
+are selected together; revoked, removed, or unreadable records cannot fall back
+to cached trust. No network certificate is automatically adopted and no pairing
+material is replaced by this fix. This refresh governs new dials; it does not
+claim cross-process immediate revocation of already active Sessions.
+
+Regression coverage replaces a record while the host remains alive, exercises
+both dial paths, checks handle/pin/name consistency, and rejects revocation,
+corruption and empty trust. Desktop unit tests: 82 passed, 10 physical tests
+ignored. All-target desktop Clippy and shared UI build passed. Three peer UI
+tests passed, including a distinct certificate-failure explanation instead of
+treating `BadSignature` as a firewall/port problem.
+
+The rebuilt normal-user GUI was subsequently exercised through its actual
+settings form (input event and Connect button), not the verification CLI. It
+displayed the current persisted peer name, authenticated successfully, reported
+one control connection and synchronized the remote catalog. The remote page
+showed the Android touchpad Source, speaker Sink and vibration Sink. No resource
+was started. This closes the observed normal-user GUI control-connect check,
+not elevated VHF input, owner consent, gestures or disconnect-with-held-contact
+acceptance. The reason the previous process held different metadata remains
+unproven; no CA/pin replacement or validation bypass was used.
+
+Standalone debug build command:
+`cargo build -p capyio-desktop --features tauri/custom-protocol --offline`.
+The custom-protocol feature embeds the built frontend; a plain Cargo build can
+instead depend on the unavailable development web server. Verified EXE SHA-256:
+`4CDA5CAD6683D44645025444F63CCDA773FA7F98ECED3D8474FAE04ADF54677C`.
+The temporary WebView inspection endpoint listened only on loopback and was
+closed with the test process after checking the remote page; no persistent
+debugging environment variable was configured.
+
 ## Connection timeout hotfix (ADR 1475)
 
 The user's repeated Windows timeout was reproduced against the actual Android

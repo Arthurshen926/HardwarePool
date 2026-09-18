@@ -27,6 +27,10 @@ export function controlConnectionError(error: unknown): string {
         ? "该设备已经连接，请在远程资源页查看。"
         : /numeric IP|endpoint is invalid/.test(detail)
           ? "请填写设备 IP 和 CapyIO 设置页的本机控制端口，不要填写无线调试端口。"
+          : /invalid peer certificate|BadSignature|certificate.*mismatch/i.test(detail)
+            ? "已到达设备，但配对证书校验失败。请核对双方是否使用同一次配对邀请；修改 IP、端口或防火墙不能解决证书不一致。不会自动信任或覆盖对方证书。"
+          : /pairing directory refresh failed/.test(detail)
+            ? "无法重新读取本机配对记录，已停止连接，未使用旧凭据重试。"
           : /authenticated control connection failed|catalog receive failed/.test(detail)
             ? "连接未完成。请确认平板 CapyIO 正在运行，并核对其本机控制端口（不是 ADB 端口）；检查两端网络及防火墙。若证书不匹配，请核对配对设备。"
             : "连接未完成，请根据下方原因检查。";
