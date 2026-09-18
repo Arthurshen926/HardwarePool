@@ -309,13 +309,19 @@ fn identities() -> (ControlTlsServerIdentity, ControlTlsClientIdentity) {
     };
     let (server, server_key) = leaf("localhost", ExtendedKeyUsagePurpose::ServerAuth);
     let (client, client_key) = leaf("capyio-test-client", ExtendedKeyUsagePurpose::ClientAuth);
+    let server_fingerprint =
+        capyio_control_tls::CertificateFingerprint::from_certificate_der(&server).unwrap();
+    let client_fingerprint =
+        capyio_control_tls::CertificateFingerprint::from_certificate_der(&client).unwrap();
     (
         ControlTlsServerIdentity {
+            expected_peer_certificate: client_fingerprint,
             certificate_chain_der: vec![server, ca.clone()],
             private_key_der: server_key,
             client_ca_der: ca.clone(),
         },
         ControlTlsClientIdentity {
+            expected_peer_certificate: server_fingerprint,
             certificate_chain_der: vec![client, ca.clone()],
             private_key_der: client_key,
             server_ca_der: ca,

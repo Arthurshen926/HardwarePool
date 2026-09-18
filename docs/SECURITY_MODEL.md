@@ -1,5 +1,11 @@
 # CapyIO Security Model
 
+ADR 1448 makes the stored peer leaf-certificate fingerprint mandatory in both
+control TLS configurations. After normal mTLS/ALPN verification, the channel
+must match the exact leaf before sending or accepting application binding
+records. A shared issuing CA alone is not a paired identity. Rotation is never
+accepted automatically from discovery or an observed replacement certificate.
+
 The ADR 1446 discovered-device UI exposes only bounded, expiring observations
 from the existing ingress. Node IDs and endpoints remain unauthenticated hints;
 they cannot invoke pairing, connect, grant a resource or start a worker. No

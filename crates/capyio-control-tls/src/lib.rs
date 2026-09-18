@@ -11,6 +11,7 @@ use std::{
 };
 
 use capyio_core::{NodeId, SessionId};
+pub use capyio_pairing::CertificateFingerprint;
 use capyio_protocol::{MAX_CONTROL_ENVELOPE_BYTES, decode_envelope};
 use rustls::{
     ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
@@ -78,6 +79,8 @@ impl ControlTlsEndpoint {
 }
 
 pub struct ControlTlsServerIdentity {
+    /// Exact paired client leaf certificate, independent of its issuing root.
+    pub expected_peer_certificate: CertificateFingerprint,
     pub certificate_chain_der: Vec<Vec<u8>>,
     pub private_key_der: Vec<u8>,
     /// Trust root dedicated to the already-paired client identity.
@@ -86,6 +89,8 @@ pub struct ControlTlsServerIdentity {
 
 #[derive(Clone)]
 pub struct ControlTlsClientIdentity {
+    /// Exact paired server leaf certificate, independent of its issuing root.
+    pub expected_peer_certificate: CertificateFingerprint,
     pub certificate_chain_der: Vec<Vec<u8>>,
     pub private_key_der: Vec<u8>,
     /// Trust root dedicated to the already-paired server identity.
@@ -93,6 +98,7 @@ pub struct ControlTlsClientIdentity {
 }
 
 pub struct AuthenticatedControlServer {
+    expected_peer_certificate: CertificateFingerprint,
     listener: TcpListener,
     config: Arc<ServerConfig>,
     expected: ControlTlsBinding,
@@ -129,6 +135,7 @@ impl AuthenticatedControlServer {
         validate_timeout(io_timeout)?;
         Ok(Self {
             listener,
+            expected_peer_certificate: identity.expected_peer_certificate,
             config: build_server_config(identity)?,
             expected,
             io_timeout,
@@ -146,6 +153,14 @@ impl AuthenticatedControlServer {
         socket.set_nodelay(true)?;
         let connection = ServerConnection::new(self.config.clone())?;
         let mut stream = StreamOwned::new(connection, socket);
+        while stream.conn.is_handshaking() {
+            stream.conn.complete_io(&mut stream.sock)?;
+        }
+        require_tls13_alpn(stream.conn.protocol_version(), stream.conn.alpn_protocol())?;
+        verify_peer_certificate(
+            stream.conn.peer_certificates(),
+            self.expected_peer_certificate,
+        )?;
         let mut request = [0_u8; CONTROL_BIND_BYTES];
         stream.read_exact(&mut request)?;
         require_tls13_alpn(stream.conn.protocol_version(), stream.conn.alpn_protocol())?;
@@ -176,8 +191,14 @@ impl AuthenticatedControlClientChannel {
         socket.set_nodelay(true)?;
         let server_name = ServerName::try_from(server_name.to_owned())
             .map_err(|_| ControlTlsError::InvalidEndpoint)?;
+        let expected_peer_certificate = identity.expected_peer_certificate;
         let connection = ClientConnection::new(build_client_config(identity)?, server_name)?;
         let mut stream = StreamOwned::new(connection, socket);
+        while stream.conn.is_handshaking() {
+            stream.conn.complete_io(&mut stream.sock)?;
+        }
+        require_tls13_alpn(stream.conn.protocol_version(), stream.conn.alpn_protocol())?;
+        verify_peer_certificate(stream.conn.peer_certificates(), expected_peer_certificate)?;
         stream.write_all(&encode_bind(expected, BIND_REQUEST))?;
         stream.flush()?;
         let mut acknowledgement = [0_u8; CONTROL_BIND_BYTES];
@@ -331,6 +352,20 @@ fn validate_timeout(timeout: Duration) -> Result<(), ControlTlsError> {
     }
 }
 
+fn verify_peer_certificate(
+    certificates: Option<&[CertificateDer<'_>]>,
+    expected: CertificateFingerprint,
+) -> Result<(), ControlTlsError> {
+    let actual = certificates
+        .and_then(|chain| chain.first())
+        .and_then(|leaf| CertificateFingerprint::from_certificate_der(leaf.as_ref()));
+    if actual == Some(expected) {
+        Ok(())
+    } else {
+        Err(ControlTlsError::PeerCertificateMismatch)
+    }
+}
+
 fn require_tls13_alpn(
     protocol_version: Option<rustls::ProtocolVersion>,
     alpn_protocol: Option<&[u8]>,
@@ -414,6 +449,8 @@ fn build_client_config(
 
 #[derive(Debug, Error)]
 pub enum ControlTlsError {
+    #[error("control TLS peer certificate does not match the paired identity")]
+    PeerCertificateMismatch,
     #[error("control TLS channel failed; a fresh authenticated connection is required")]
     ChannelFailed,
     #[error("control TLS endpoint is invalid")]
@@ -777,12 +814,89 @@ mod tests {
         ));
         assert!(matches!(
             build_server_config(ControlTlsServerIdentity {
+                expected_peer_certificate: CertificateFingerprint::new([1; 32]).unwrap(),
                 certificate_chain_der: Vec::new(),
                 private_key_der: Vec::new(),
                 client_ca_der: Vec::new(),
             }),
             Err(ControlTlsError::InvalidCredential)
         ));
+    }
+
+    #[test]
+    fn pin_requires_the_exact_leaf_not_an_issuer_or_missing_certificate() {
+        let leaf = CertificateDer::from(b"leaf fixture".to_vec());
+        let issuer = CertificateDer::from(b"issuer fixture".to_vec());
+        let expected = CertificateFingerprint::from_certificate_der(leaf.as_ref()).unwrap();
+        assert!(matches!(
+            verify_peer_certificate(None, expected),
+            Err(ControlTlsError::PeerCertificateMismatch)
+        ));
+        assert!(matches!(
+            verify_peer_certificate(Some(&[]), expected),
+            Err(ControlTlsError::PeerCertificateMismatch)
+        ));
+        assert!(verify_peer_certificate(Some(&[leaf.clone(), issuer.clone()]), expected).is_ok());
+        assert!(matches!(
+            verify_peer_certificate(Some(&[issuer, leaf]), expected),
+            Err(ControlTlsError::PeerCertificateMismatch)
+        ));
+    }
+
+    #[test]
+    fn valid_mtls_chain_cannot_replace_either_paired_leaf_identity() {
+        for wrong_server_pin in [true, false] {
+            let (mut server_identity, mut client_identity) = test_identities();
+            // Both certificates chain to the same CA. Pairing still names an
+            // exact leaf, not every credential issued by that authority.
+            if wrong_server_pin {
+                client_identity.expected_peer_certificate =
+                    CertificateFingerprint::from_certificate_der(
+                        &client_identity.certificate_chain_der[0],
+                    )
+                    .unwrap();
+            } else {
+                server_identity.expected_peer_certificate =
+                    CertificateFingerprint::from_certificate_der(
+                        &server_identity.certificate_chain_der[0],
+                    )
+                    .unwrap();
+            }
+            let binding = binding();
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = AuthenticatedControlServer::from_listener(
+                listener,
+                server_identity,
+                binding,
+                Duration::from_secs(2),
+            )
+            .unwrap();
+            let worker = thread::spawn(move || server.accept());
+            let client_result = AuthenticatedControlClientChannel::connect(
+                ControlTlsEndpoint {
+                    address,
+                    io_timeout: Duration::from_secs(2),
+                },
+                "localhost",
+                client_identity,
+                binding,
+            );
+            let server_result = worker.join().unwrap();
+            assert!(client_result.is_err());
+            assert!(server_result.is_err());
+            if wrong_server_pin {
+                assert!(matches!(
+                    client_result,
+                    Err(ControlTlsError::PeerCertificateMismatch)
+                ));
+            } else {
+                assert!(matches!(
+                    server_result,
+                    Err(ControlTlsError::PeerCertificateMismatch)
+                ));
+            }
+        }
     }
 
     fn binding() -> ControlTlsBinding {
@@ -821,13 +935,19 @@ mod tests {
             "capyio-client-test",
             ExtendedKeyUsagePurpose::ClientAuth,
         );
+        let server_fingerprint =
+            CertificateFingerprint::from_certificate_der(&server_cert).unwrap();
+        let client_fingerprint =
+            CertificateFingerprint::from_certificate_der(&client_cert).unwrap();
         (
             ControlTlsServerIdentity {
+                expected_peer_certificate: client_fingerprint,
                 certificate_chain_der: vec![server_cert, ca_der.clone()],
                 private_key_der: server_key,
                 client_ca_der: ca_der.clone(),
             },
             ControlTlsClientIdentity {
+                expected_peer_certificate: server_fingerprint,
                 certificate_chain_der: vec![client_cert, ca_der.clone()],
                 private_key_der: client_key,
                 server_ca_der: ca_der,

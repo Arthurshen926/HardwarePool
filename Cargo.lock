@@ -402,6 +402,7 @@ version = "0.1.0"
 dependencies = [
  "capyio-control-host",
  "capyio-core",
+ "capyio-pairing",
  "capyio-protocol",
  "capyio-runtime",
  "capyio-testkit",

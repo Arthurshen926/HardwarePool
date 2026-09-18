@@ -99,6 +99,11 @@ exact Session/Node binding are supplied by a platform host.
 
 ## Transport separation
 
+ADR 1448 requires the platform's paired leaf-certificate fingerprint on both
+sides of the TLS transport. Chain verification alone is insufficient; the exact
+leaf must match before application binding records are sent or accepted. This
+changes host configuration, not the version-1 control wire format.
+
 Node control requires ordered reliable delivery, mutual authentication,
 confidentiality/integrity, replay/downgrade defense, bounded messages and
 identity binding before production use. The foundation selects no production

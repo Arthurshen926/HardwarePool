@@ -1,5 +1,10 @@
 # CapyIO Testing Strategy
 
+ADR 1448 control TLS tests reject an incorrect paired leaf on both sides of a
+real mTLS connection despite valid CA chains, and reject missing certificates
+or using an issuer as the leaf. Catalog/lease success fixtures explicitly pin
+their peer leaves. Run `cargo test -p capyio-control-tls -p capyio-control-link`.
+
 ADR 1447 adds Testkit local-catalog replacement cases and an Android JNI host
 test with an existing peer/Session. They verify identity/ownership rejection,
 idempotent updates, independent Route preservation, epoch invalidation, affected
