@@ -95,6 +95,11 @@ message PortLeaseResponse {
   optional uint64 expires_at_ms = 5;
 }
 
+message ControlHeartbeat {
+  uint64 sequence = 1;
+  bool acknowledgement = 2;
+}
+
 message ErrorMessage {
   string code = 1;
   string category = 2;
@@ -122,9 +127,10 @@ message Envelope {
     ProblemDescriptor problem = 44;
     PortLeaseRequest port_lease_request = 45;
     PortLeaseResponse port_lease_response = 46;
+    ControlHeartbeat control_heartbeat = 47;
   }
 
   reserved 11, 14 to 19;
   reserved 21 to 40;
-  reserved 47 to 60;
+  reserved 48 to 60;
 }

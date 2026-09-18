@@ -42,6 +42,19 @@ fn connected_pair() -> (
     )
 }
 
+#[test]
+fn heartbeat_request_and_acknowledgement_share_the_authenticated_session() {
+    let (mut server, mut client, _, _) = connected_pair();
+    client.send_heartbeat(1, false).unwrap();
+    let request = server.receive_heartbeat().unwrap();
+    assert_eq!(request.sequence, 1);
+    assert!(!request.acknowledgement);
+    server.send_heartbeat(request.sequence, true).unwrap();
+    let acknowledgement = client.receive_heartbeat().unwrap();
+    assert_eq!(acknowledgement.sequence, 1);
+    assert!(acknowledgement.acknowledgement);
+}
+
 fn fresh_raw_pair() -> (
     AuthenticatedControlServerChannel,
     AuthenticatedControlClientChannel,

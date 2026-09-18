@@ -222,6 +222,10 @@ all of its earlier Sessions are closed. First admission, offline reconnect and
 concurrent-duplicate rejection share one transactional composition on both
 Windows and Android.
 
+ADR 1465 adds a Session-bound heartbeat primitive to protocol v1.2 and
+`CatalogControlLink`. Platform connection controllers, rather than UI snapshot
+calls or hardware callbacks, must own its periodic request/acknowledgement loop.
+
 On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
 dedicated virtual-speaker Broker, privileged cross-session render mapping and
 child lifecycle. ADR 0034 gives ordinary CapyIO Desktop a bounded local

@@ -45,6 +45,8 @@ pub enum ProtocolError {
 
     #[error("invalid Port lease request: {0}")]
     InvalidPortLease(&'static str),
+    #[error("control heartbeat sequence must be non-zero")]
+    InvalidControlHeartbeat,
 
     #[error("wire catalog ownership for Adapter {adapter_id} does not match its Capabilities")]
     CatalogOwnershipMismatch { adapter_id: String },

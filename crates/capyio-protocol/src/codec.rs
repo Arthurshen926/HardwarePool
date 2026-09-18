@@ -71,6 +71,14 @@ pub struct ValidatedCatalogSnapshot {
     pub node: NodeDescriptor,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ValidatedControlHeartbeat {
+    pub message_id: MessageId,
+    pub session_id: SessionId,
+    pub sequence: u64,
+    pub acknowledgement: bool,
+}
+
 /// Encodes an already validated envelope.
 #[must_use]
 pub fn encode_envelope(envelope: &v1::Envelope) -> Vec<u8> {
@@ -153,6 +161,55 @@ pub fn decode_catalog_snapshot(bytes: &[u8]) -> Result<ValidatedCatalogSnapshot,
         message_id,
         session_id,
         node,
+    })
+}
+
+pub fn encode_control_heartbeat(
+    session_id: SessionId,
+    sequence: u64,
+    acknowledgement: bool,
+) -> Result<Vec<u8>, ProtocolError> {
+    if sequence == 0 {
+        return Err(ProtocolError::InvalidControlHeartbeat);
+    }
+    let envelope = new_envelope(
+        Some(session_id),
+        v1::envelope::Payload::ControlHeartbeat(v1::ControlHeartbeat {
+            sequence,
+            acknowledgement,
+        }),
+    );
+    encode_envelope_checked(&envelope)
+}
+
+pub fn decode_control_heartbeat(bytes: &[u8]) -> Result<ValidatedControlHeartbeat, ProtocolError> {
+    let envelope = decode_envelope(bytes)?;
+    let message_id =
+        MessageId::from_str(&envelope.message_id).map_err(|_| ProtocolError::InvalidId {
+            field: "envelope.message_id",
+            value: envelope.message_id.clone(),
+        })?;
+    let session_id =
+        SessionId::from_str(&envelope.session_id).map_err(|_| ProtocolError::InvalidId {
+            field: "envelope.session_id",
+            value: envelope.session_id.clone(),
+        })?;
+    let heartbeat = match envelope.payload {
+        Some(v1::envelope::Payload::ControlHeartbeat(heartbeat)) => heartbeat,
+        _ => {
+            return Err(ProtocolError::UnexpectedPayload {
+                expected: "control_heartbeat",
+            });
+        }
+    };
+    if heartbeat.sequence == 0 {
+        return Err(ProtocolError::InvalidControlHeartbeat);
+    }
+    Ok(ValidatedControlHeartbeat {
+        message_id,
+        session_id,
+        sequence: heartbeat.sequence,
+        acknowledgement: heartbeat.acknowledgement,
     })
 }
 

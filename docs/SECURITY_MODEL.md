@@ -1170,6 +1170,10 @@ reconnect performs fresh mutual TLS, exact leaf pinning and a fresh bound
 Session. A previous non-closed Session blocks admission to prevent concurrent
 duplicate control ownership.
 
+ADR 1465 heartbeat messages are accepted only on the already authenticated TLS
+channel and must match its exact Session. Their sequence is liveness correlation,
+not a nonce for enrollment, replay authorization or certificate rotation.
+
 ```text
 requesting_node
 providing_node

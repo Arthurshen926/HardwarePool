@@ -16,7 +16,10 @@ use capyio_control_tls::{
 use capyio_core::{
     CapabilityId, MessageId, NodeDescriptor, NodeId, Platform, ProtocolVersion, SessionState,
 };
-use capyio_protocol::decode_catalog_snapshot;
+use capyio_protocol::{
+    ValidatedControlHeartbeat, decode_catalog_snapshot, decode_control_heartbeat,
+    encode_control_heartbeat,
+};
 use capyio_runtime::{NodeRuntime, RuntimeError};
 use thiserror::Error;
 
@@ -278,6 +281,48 @@ impl CatalogControlLink {
         })
     }
 
+    pub fn send_heartbeat(
+        &mut self,
+        sequence: u64,
+        acknowledgement: bool,
+    ) -> Result<(), CatalogLinkError> {
+        let bytes = encode_control_heartbeat(self.binding.session_id, sequence, acknowledgement)?;
+        let result = match self.channel.as_mut().ok_or(CatalogLinkError::Closed)? {
+            Channel::Dialed(channel) => channel.send_envelope(&bytes),
+            Channel::Accepted(channel) => channel.send_envelope(&bytes),
+        };
+        if result.is_err() {
+            self.close();
+        }
+        result.map_err(Into::into)
+    }
+
+    pub fn receive_heartbeat(&mut self) -> Result<ValidatedControlHeartbeat, CatalogLinkError> {
+        let result = match self.channel.as_mut().ok_or(CatalogLinkError::Closed)? {
+            Channel::Dialed(channel) => channel.receive_envelope(),
+            Channel::Accepted(channel) => channel.receive_envelope(),
+        };
+        let bytes = match result {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.close();
+                return Err(error.into());
+            }
+        };
+        let heartbeat = match decode_control_heartbeat(&bytes) {
+            Ok(heartbeat) => heartbeat,
+            Err(error) => {
+                self.close();
+                return Err(error.into());
+            }
+        };
+        if heartbeat.session_id != self.binding.session_id {
+            self.close();
+            return Err(CatalogLinkError::BindingMismatch);
+        }
+        Ok(heartbeat)
+    }
+
     /// Rechecks the current Runtime Session, then atomically admits the catalog.
     /// No socket I/O occurs, and no Route or hardware is started or authorized.
     pub fn apply_catalog(
@@ -348,6 +393,8 @@ pub enum CatalogLinkError {
     Runtime(#[from] RuntimeError),
     #[error(transparent)]
     Publication(#[from] PublicationError),
+    #[error(transparent)]
+    Protocol(#[from] capyio_protocol::ProtocolError),
     #[error(transparent)]
     Admission(#[from] ControlHostError),
 }

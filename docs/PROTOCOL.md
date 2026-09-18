@@ -15,8 +15,12 @@ implementation. Minor evolution appends optional fields. Removed field numbers
 are reserved forever within v1. Profile and Adapter-control versions negotiate
 independently.
 
-Envelope constants are now `1.1`; minor 1 appends owner-authoritative Port
-lease request/response payloads. The pre-alpha package rename from
+Envelope constants are now `1.2`; minor 1 appends owner-authoritative Port
+lease request/response payloads. Minor 2 appends `ControlHeartbeat` at Envelope
+field 47. It carries a nonzero connection-local sequence and acknowledgement
+flag under an authenticated Session ID, but no clock, authorization, catalog or
+hardware payload. A receiver echoes the sequence with acknowledgement set;
+missing bounded acknowledgements are liveness evidence only. The pre-alpha package rename from
 `hardwarepool.v1` to `capyio.v1` is intentionally breaking and recorded in ADR
 0009/0011. No released external consumer exists.
 

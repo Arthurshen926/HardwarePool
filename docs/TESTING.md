@@ -85,6 +85,10 @@ ADR 1464 adds a two-generation real mTLS reconnect test covering exact Session
 close, retained peer state, fresh Session admission and duplicate-live rejection.
 See `CAPY_CONTROL_RECONNECT_1464_REPORT.md`.
 
+ADR 1465 adds protocol round trips plus a real mTLS link request/acknowledgement
+test for the exact Session-bound heartbeat. See
+`CAPY_CONTROL_HEARTBEAT_1465_REPORT.md`.
+
 ADR 1453 tests exact typed-bundle round trips and rejection of malformed,
 truncated, extended, empty, excessive-chain and oversized input. Windows tests
 exercise a real DPAPI typed round trip and reject protected arbitrary plaintext;
