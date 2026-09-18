@@ -187,6 +187,8 @@ tasks.register('verifyDebugEntrypoints') {
             'dev/capyio/android/AndroidUiSnapshotJson.class',
             'dev/capyio/android/AndroidCoreCatalogJson.class',
             'dev/capyio/android/AndroidNativeCatalogRuntime.class',
+            'dev/capyio/android/AndroidNativePairingDirectory.class',
+            'dev/capyio/android/AndroidPairingDirectoryStore.class',
             'dev/capyio/android/AndroidCredentialStore.class',
             'dev/capyio/android/TouchpadRouteAdapter.class',
             'dev/capyio/android/ControllerRouteAdapter.class',

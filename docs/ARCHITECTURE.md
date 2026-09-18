@@ -164,6 +164,12 @@ missing keys, malformed lengths and tag failures fail closed. It is not exposed
 to the WebView or started automatically, and it does not yet persist the paired
 directory or establish a connection. See ADR 1450.
 
+`AndroidPairingDirectoryStore` owns the matching no-backup `AtomicFile`, but
+delegates all trust-document interpretation through a byte-array JNI boundary
+to the shared Rust `capyio-pairing` decoder. An absent file is read-only empty;
+accepted writes are canonical schema-1 JSON. The ordinary Service does not yet
+admit this state or resolve its handles. See ADR 1451.
+
 On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
 dedicated virtual-speaker Broker, privileged cross-session render mapping and
 child lifecycle. ADR 0034 gives ordinary CapyIO Desktop a bounded local

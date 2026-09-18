@@ -17,6 +17,11 @@ recovery, tamper rejection, closed handles, bounds and cleanup. CI assembles the
 test APK but cannot count assembly as Keystore execution. The identified-device
 result is recorded in `CAPY_ANDROID_KEYSTORE_1450_REPORT.md`.
 
+ADR 1451 adds native canonicalization tests and extends that physical gate with
+an isolated `AtomicFile` root. It covers absent read-only startup, canonical
+commit/reload, rejection without replacement, stored corruption and cleanup.
+The result is recorded in `CAPY_ANDROID_PAIRING_DIRECTORY_1451_REPORT.md`.
+
 ADR 1447 adds Testkit local-catalog replacement cases and an Android JNI host
 test with an existing peer/Session. They verify identity/ownership rejection,
 idempotent updates, independent Route preservation, epoch invalidation, affected
@@ -120,6 +125,8 @@ Frontend uses `corepack pnpm typecheck` and `corepack pnpm build`.
 - Android Keystore device testing protects, replaces and recovers one bounded
   credential, rejects a changed authentication tag and removes its dedicated
   key/file without adding an application permission;
+- Android paired-directory tests retain the shared Rust schema across JNI and
+  prove atomic isolated-device persistence without enrolling a peer;
 - discovery ingress counts malformed frames against its fixed per-window rate
   budget, rejects backward time and admits only exact records;
 - the explicit UDP host fixes private-scope multicast address, dynamic/private

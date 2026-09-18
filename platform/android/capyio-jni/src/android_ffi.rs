@@ -12,7 +12,7 @@ use std::{
 use jni::{
     Env, EnvUnowned,
     errors::ThrowRuntimeExAndDefault,
-    objects::{JClass, JFloatArray, JIntArray, JString},
+    objects::{JByteArray, JClass, JFloatArray, JIntArray, JString},
     strings::JNIString,
     sys::{jboolean, jbyteArray, jint, jlong},
 };
@@ -20,7 +20,50 @@ use jni::{
 use crate::{
     AndroidCatalogRuntimeV1, AndroidMotionDtoV1, AndroidTouchpadBridgeConfigV1,
     AndroidTouchpadPacketSessionV1, AndroidTouchpadRecordSessionV1, AndroidTouchpadRouteConfigV1,
+    canonicalize_android_pairing_directory,
 };
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativePairingDirectory_nativeCanonicalize(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    local_node_id: JString<'_>,
+    directory_json: JByteArray<'_>,
+) -> jbyteArray {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<_> {
+            let result = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<u8>, String> {
+                if directory_json.is_null() {
+                    return Err("paired directory bytes must not be null".to_owned());
+                }
+                let length = directory_json.len(env).map_err(|error| error.to_string())?;
+                if length > capyio_pairing::MAX_PAIRED_DIRECTORY_JSON_BYTES {
+                    return Err("paired directory exceeds its bound".to_owned());
+                }
+                let json = env
+                    .convert_byte_array(&directory_json)
+                    .map_err(|error| error.to_string())?;
+                canonicalize_android_pairing_directory(&string(env, local_node_id)?, &json)
+                    .map_err(|error| error.to_string())
+            }));
+            Ok(match result {
+                Ok(Ok(bytes)) => byte_array(env, &bytes),
+                Ok(Err(error)) => {
+                    throw(env, "java/lang/IllegalArgumentException", error);
+                    ptr::null_mut()
+                }
+                Err(_) => {
+                    throw(
+                        env,
+                        "java/lang/IllegalStateException",
+                        "native paired-directory bridge panicked",
+                    );
+                    ptr::null_mut()
+                }
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
 
 static NEXT_CATALOG_HANDLE: AtomicU64 = AtomicU64::new(1);
 static CATALOG_RUNTIMES: OnceLock<Mutex<BTreeMap<u64, AndroidCatalogRuntimeV1>>> = OnceLock::new();

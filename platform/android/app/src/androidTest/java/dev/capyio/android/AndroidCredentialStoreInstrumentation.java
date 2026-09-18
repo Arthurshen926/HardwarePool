@@ -25,14 +25,63 @@ public final class AndroidCredentialStoreInstrumentation extends Instrumentation
     public void onStart() {
         Bundle result = new Bundle();
         try {
+            pairingDirectoryRoundTripAndFailClosedRecovery();
             roundTripReplacementTamperAndRemoval();
             boundsAndClosedHandleShape();
-            result.putString("stream", "Android credential store device gate: PASS\n");
+            result.putString("stream", "Android pairing storage device gate: PASS\n");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable failure) {
-            result.putString("stream", "Android credential store device gate: FAIL: "
+            result.putString("stream", "Android pairing storage device gate: FAIL: "
                     + failure.getClass().getSimpleName() + ": " + failure.getMessage() + "\n");
             finish(Activity.RESULT_CANCELED, result);
+        }
+    }
+
+    private void pairingDirectoryRoundTripAndFailClosedRecovery() throws Exception {
+        String localNodeId = "a0000000-0000-4000-8000-000000000001";
+        File root = new File(getTargetContext().getNoBackupFilesDir(), "pairing-store-test-1451");
+        deleteRecursively(root);
+        try {
+            AndroidPairingDirectoryStore store =
+                    new AndroidPairingDirectoryStore(root, localNodeId);
+            byte[] empty = store.load();
+            requireEquals("{\"schemaVersion\":1,\"peers\":[]}",
+                    new String(empty, StandardCharsets.UTF_8));
+            File directory = new File(root, "pairing/peers-v1.json");
+            require(!directory.exists(), "empty load must not create a directory file");
+
+            String valid = "{\"schemaVersion\":1,\"peers\":[{"
+                    + "\"nodeId\":\"b0000000-0000-4000-8000-000000000002\","
+                    + "\"displayName\":\"Test tablet\","
+                    + "\"serverName\":\"tablet.capyio.test\","
+                    + "\"credentialHandle\":\"" + HANDLE + "\","
+                    + "\"peerCertificateSha256\":\""
+                    + "1111111111111111111111111111111111111111111111111111111111111111\","
+                    + "\"pairedAtMs\":100,\"pairing\":{\"state\":\"active\"}}]}";
+            store.commit(valid.getBytes(StandardCharsets.UTF_8));
+            byte[] committed = store.load();
+            requireEquals(valid, new String(committed, StandardCharsets.UTF_8));
+
+            try {
+                store.commit("{}".getBytes(StandardCharsets.UTF_8));
+                throw new AssertionError("malformed replacement must fail");
+            } catch (IllegalArgumentException expected) {
+                requireEquals("paired-peer directory JSON is invalid", expected.getMessage());
+            }
+            requireEquals(valid, new String(store.load(), StandardCharsets.UTF_8));
+
+            try (FileOutputStream output = new FileOutputStream(directory, false)) {
+                output.write("{}".getBytes(StandardCharsets.UTF_8));
+                output.getFD().sync();
+            }
+            try {
+                store.load();
+                throw new AssertionError("corrupt stored directory must fail closed");
+            } catch (IllegalArgumentException expected) {
+                requireEquals("paired-peer directory JSON is invalid", expected.getMessage());
+            }
+        } finally {
+            deleteRecursively(root);
         }
     }
 
@@ -100,6 +149,17 @@ public final class AndroidCredentialStoreInstrumentation extends Instrumentation
     private static void requireEquals(String expected, String actual) {
         if (!expected.equals(actual)) {
             throw new AssertionError("expected <" + expected + "> but was <" + actual + ">");
+        }
+    }
+
+    private static void deleteRecursively(File target) {
+        if (!target.exists()) return;
+        File[] children = target.listFiles();
+        if (children != null) {
+            for (File child : children) deleteRecursively(child);
+        }
+        if (!target.delete()) {
+            throw new AssertionError("could not delete test path: " + target.getName());
         }
     }
 }

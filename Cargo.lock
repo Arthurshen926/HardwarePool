@@ -345,6 +345,7 @@ dependencies = [
  "capyio-android-host",
  "capyio-core",
  "capyio-input",
+ "capyio-pairing",
  "capyio-remote-touchpad-adapter",
  "capyio-runtime",
  "jni 0.22.4",

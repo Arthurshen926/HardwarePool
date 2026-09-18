@@ -1075,7 +1075,14 @@ and a no-backup app-private envelope. AES-GCM uses a fresh 12-byte IV;
 decryption. Key absence, malformed input and tag failure are terminal. Removal
 deletes the key before ciphertext, so interruption may leave only unreadable
 bytes. The store is not a pairing transcript, trust decision, WebView API or
-authenticated transport, and Android paired-directory persistence is pending.
+authenticated transport; paired-directory persistence is separate in ADR 1451.
+
+ADR 1451 places non-secret Android trust metadata in a no-backup `AtomicFile`
+while retaining the shared Rust parser as authority through bounded byte-array
+JNI. Unknown fields, self-pairing, duplicate peers, invalid handles/fingerprints
+and oversized input fail before replacement; corrupt stored content never
+becomes an empty trust state. The Service has not admitted this store, so the
+primitive itself grants no peer access and performs no credential lookup.
 
 ```text
 requesting_node

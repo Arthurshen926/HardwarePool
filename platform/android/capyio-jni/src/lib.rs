@@ -16,6 +16,7 @@ use capyio_core::{CapabilityId, NodeId, PortId, PortRef, RouteId, SessionId, Str
 use capyio_input::{
     InputStreamDescriptor, TouchpadButtonType, TouchpadDescriptor, TouchpadPhysicalSize,
 };
+use capyio_pairing::{PairedPeerDirectory, PairingError};
 use capyio_remote_touchpad_adapter::{
     PrivateTouchpadPacketSource, PrivateTouchpadPacketSourceError, PrivateTouchpadPacketV1,
     PrivateTouchpadRouteBinding, PrivateTouchpadTransportCodecV1,
@@ -34,6 +35,34 @@ pub const ANDROID_ACTION_CANCEL: i32 = 3;
 pub const ANDROID_ACTION_POINTER_DOWN: i32 = 5;
 pub const ANDROID_ACTION_POINTER_UP: i32 = 6;
 pub const ANDROID_TOOL_TYPE_FINGER: i32 = 1;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AndroidPairingDirectoryError {
+    InvalidLocalNodeId,
+    Directory(PairingError),
+}
+
+impl fmt::Display for AndroidPairingDirectoryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidLocalNodeId => formatter.write_str("local Node ID is invalid"),
+            Self::Directory(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl Error for AndroidPairingDirectoryError {}
+
+pub fn canonicalize_android_pairing_directory(
+    local_node_id: &str,
+    json: &[u8],
+) -> Result<Vec<u8>, AndroidPairingDirectoryError> {
+    let local_node_id = NodeId::from_str(local_node_id)
+        .map_err(|_| AndroidPairingDirectoryError::InvalidLocalNodeId)?;
+    PairedPeerDirectory::decode_json(local_node_id, json)
+        .and_then(|directory| directory.encode_json())
+        .map_err(AndroidPairingDirectoryError::Directory)
+}
 
 #[derive(Debug)]
 pub enum AndroidCatalogRuntimeError {
