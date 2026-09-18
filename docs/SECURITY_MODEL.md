@@ -1120,9 +1120,12 @@ becomes an empty trust state. The Service has not admitted this store, so the
 primitive itself grants no peer access and performs no credential lookup.
 
 ADR 1452 lets the non-exported Android Service retain only a Rust-canonicalized
-document and expose its state/count through the existing local Binder. Failed
-load retains no partially accepted record and does not fall back to empty.
-`ready` with zero peers is storage availability, not trust; credential lookup,
+document and expose its state/count through the existing local Binder. ADR 1459
+requires it to resolve every active record's Android-Keystore handle and
+revalidate the typed control bundle before reporting `ready`; temporary
+plaintext arrays are overwritten after validation. Revoked records never cause
+credential recovery. Failed admission retains no partially accepted directory
+and does not fall back to empty. `ready` still does not authenticate a peer;
 TLS, discovery and Sessions remain inactive.
 
 ADR 1453 defines the only typed control-identity payload accepted by the new

@@ -177,10 +177,13 @@ to the shared Rust `capyio-pairing` decoder. An absent file is read-only empty;
 accepted writes are canonical schema-1 JSON. See ADR 1451.
 
 ADR 1452 makes `AudioNodeService` the read-only application owner of those
-canonical bytes. Startup binds them to the stable Android Node UUID and exposes
-only store readiness and bounded peer count to the shared UI. Corruption reports
-failed while local hardware remains usable. No credential is resolved and no
-connection is opened merely because the store is ready.
+canonical bytes. ADR 1459 strengthens startup admission: the Rust boundary
+projects only active credential handles, and the Service must recover and
+validate every referenced typed bundle before reporting the pairing store
+ready. Revoked records remain counted audit metadata but do not trigger secret
+recovery. Corruption or missing active credentials report failed while local
+hardware remains usable. No connection is opened merely because the store is
+ready.
 
 ADR 1453 closes the representation gap between those platform stores and
 control TLS. `capyio-control-credentials` carries an already-issued bounded

@@ -56,6 +56,12 @@ WebView readback after Service restart. The readback must show ready/zero peers
 while transport and catalog exchange remain disconnected. See
 `CAPY_ANDROID_PAIRING_HOST_1452_REPORT.md`.
 
+ADR 1459 adds an active-only pairing projection test proving revoked records do
+not cause credential recovery. The full Android gate compiles the JNI symbol,
+Service recovery path, ARM64 library and APK and runs lint plus hardware-free
+contracts. A populated-directory Keystore run remains a physical-device gate;
+see `CAPY_ANDROID_ACTIVE_CREDENTIAL_ADMISSION_1459_REPORT.md`.
+
 ADR 1453 tests exact typed-bundle round trips and rejection of malformed,
 truncated, extended, empty, excessive-chain and oversized input. Windows tests
 exercise a real DPAPI typed round trip and reject protected arbitrary plaintext;

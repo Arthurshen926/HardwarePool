@@ -20,7 +20,8 @@ use jni::{
 use crate::{
     AndroidCatalogRuntimeV1, AndroidMotionDtoV1, AndroidTouchpadBridgeConfigV1,
     AndroidTouchpadPacketSessionV1, AndroidTouchpadRecordSessionV1, AndroidTouchpadRouteConfigV1,
-    android_pairing_directory_peer_count, canonicalize_android_pairing_directory,
+    android_pairing_directory_active_credential_handles, android_pairing_directory_peer_count,
+    canonicalize_android_pairing_directory,
 };
 
 #[unsafe(no_mangle)]
@@ -142,6 +143,47 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativePairingDirectory_nat
                         "native paired-directory bridge panicked",
                     );
                     -1
+                }
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativePairingDirectory_nativeActiveCredentialHandles(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    local_node_id: JString<'_>,
+    directory_json: JByteArray<'_>,
+) -> jbyteArray {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<_> {
+            let result = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<u8>, String> {
+                let json = pairing_directory_bytes(env, &directory_json)?;
+                let handles = android_pairing_directory_active_credential_handles(
+                    &string(env, local_node_id)?,
+                    &json,
+                )
+                .map_err(|error| error.to_string())?;
+                let encoded = handles.join("\n").into_bytes();
+                if encoded.len() > capyio_pairing::MAX_PAIRED_DIRECTORY_JSON_BYTES {
+                    return Err("active credential handles exceed their bound".to_owned());
+                }
+                Ok(encoded)
+            }));
+            Ok(match result {
+                Ok(Ok(bytes)) => byte_array(env, &bytes),
+                Ok(Err(error)) => {
+                    throw(env, "java/lang/IllegalArgumentException", error);
+                    ptr::null_mut()
+                }
+                Err(_) => {
+                    throw(
+                        env,
+                        "java/lang/IllegalStateException",
+                        "native active-credential projection panicked",
+                    );
+                    ptr::null_mut()
                 }
             })
         })

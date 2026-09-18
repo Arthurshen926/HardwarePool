@@ -198,6 +198,15 @@ impl PairedPeerDirectory {
         self.peers.values()
     }
 
+    /// Returns only peers which remain authorized for new authenticated
+    /// control sessions. Revoked records stay in the directory as audit
+    /// evidence, but must never cause their credential to be recovered.
+    pub fn active_peers(&self) -> impl Iterator<Item = &PairedPeerRecord> {
+        self.peers
+            .values()
+            .filter(|peer| matches!(peer.state, PairingState::Active))
+    }
+
     pub fn encode_json(&self) -> Result<Vec<u8>, PairingError> {
         let document = PairedDirectoryDocument {
             schema_version: PAIRED_DIRECTORY_SCHEMA_VERSION,

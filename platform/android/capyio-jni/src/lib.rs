@@ -75,6 +75,22 @@ pub fn android_pairing_directory_peer_count(
         .map_err(AndroidPairingDirectoryError::Directory)
 }
 
+pub fn android_pairing_directory_active_credential_handles(
+    local_node_id: &str,
+    json: &[u8],
+) -> Result<Vec<String>, AndroidPairingDirectoryError> {
+    let local_node_id = NodeId::from_str(local_node_id)
+        .map_err(|_| AndroidPairingDirectoryError::InvalidLocalNodeId)?;
+    PairedPeerDirectory::decode_json(local_node_id, json)
+        .map(|directory| {
+            directory
+                .active_peers()
+                .map(|peer| peer.credential_handle.as_str().to_owned())
+                .collect()
+        })
+        .map_err(AndroidPairingDirectoryError::Directory)
+}
+
 #[derive(Debug)]
 pub enum AndroidCatalogRuntimeError {
     Catalog(AndroidCatalogProjectionError),

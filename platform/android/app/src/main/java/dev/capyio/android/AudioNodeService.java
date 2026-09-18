@@ -171,8 +171,16 @@ public final class AudioNodeService extends Service {
         try {
             pairedDirectoryJson = pairingDirectoryStore.load();
             pairedPeerCount = pairingDirectoryStore.peerCount(pairedDirectoryJson);
+            AndroidCredentialStore credentialStore = new AndroidCredentialStore(this);
+            for (String handle : pairingDirectoryStore.activeCredentialHandles(
+                    pairedDirectoryJson)) {
+                byte[] credential = credentialStore.load(handle);
+                java.util.Arrays.fill(credential, (byte) 0);
+            }
             pairingStoreState = "ready";
-        } catch (java.io.IOException | RuntimeException unavailable) {
+        } catch (java.io.IOException
+                | AndroidCredentialStore.CredentialStoreException
+                | RuntimeException unavailable) {
             pairedDirectoryJson = null;
             pairedPeerCount = 0;
             pairingStoreState = "failed";
