@@ -50,6 +50,7 @@ mod gamepad_lab;
 mod microphone_quick_action;
 pub mod micyou_runtime;
 mod network_interfaces;
+mod pairing_enrollment;
 mod physical_imu_runtime;
 mod quick_actions;
 mod windows_gamepad_host;
@@ -808,6 +809,45 @@ fn get_discovery_candidates(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PeerControlRequest {
     node_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PairingInvitationRequest {
+    node_id: String,
+    display_name: String,
+}
+
+#[tauri::command]
+fn create_pairing_invitation(
+    request: PairingInvitationRequest,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let target_node_id = NodeId::from_str(&request.node_id)
+        .map_err(|_| "target Node ID must be a canonical UUID".to_owned())?;
+    let (local_node_id, local_display_name) = {
+        let node = state
+            .node
+            .lock()
+            .map_err(|_| "Node state lock poisoned".to_owned())?;
+        let snapshot = node.runtime.snapshot();
+        (
+            snapshot.local_node.id,
+            snapshot.local_node.display_name.clone(),
+        )
+    };
+    let mut control = state
+        .control_plane
+        .lock()
+        .map_err(|_| "control-plane state lock poisoned".to_owned())?;
+    pairing_enrollment::create_invitation(
+        &mut control,
+        local_node_id,
+        &local_display_name,
+        target_node_id,
+        &request.display_name,
+    )
+    .map(|path| path.to_string_lossy().into_owned())
 }
 
 fn reconcile_control_link_failure(state: &AppState, link: &mut CatalogControlLink) {
@@ -1822,6 +1862,7 @@ pub fn run() {
             start_discovery,
             get_discovery_interfaces,
             get_discovery_candidates,
+            create_pairing_invitation,
             connect_discovered_peer,
             disconnect_peer,
             stop_discovery,

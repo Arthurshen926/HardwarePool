@@ -41,6 +41,7 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_CAMERA_PERMISSIONS = 8102;
     private static final int REQUEST_CONNECTED_DEVICE_NOTIFICATION = 8103;
     private static final int REQUEST_DISPLAY_PROVISIONING = 8104;
+    private static final int REQUEST_PAIRING_INVITATION = 8105;
     private static final long REFRESH_INTERVAL_MILLIS = 250;
     private static final String SHARED_UI_URL = AndroidAssetWebViewClient.ORIGIN
             + "/capyio-ui/index.html?view=quick";
@@ -279,6 +280,23 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_PAIRING_INVITATION) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                Toast.makeText(this, "未导入配对邀请", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            try (java.io.InputStream input = getContentResolver().openInputStream(data.getData())) {
+                int peerCount = AndroidPairingInvitationInstaller.install(this, input);
+                boolean reloaded = binder != null && binder.reloadControlPairing();
+                Toast.makeText(this,
+                        reloaded ? "配对完成，共 " + peerCount + " 个节点" : "配对已保存，请重新打开应用",
+                        Toast.LENGTH_LONG).show();
+            } catch (java.io.IOException | RuntimeException invalid) {
+                Toast.makeText(this, "配对邀请无效或不属于本设备", Toast.LENGTH_LONG).show();
+            }
+            dispatchSharedUiState();
+            return;
+        }
         if (requestCode != REQUEST_DISPLAY_PROVISIONING) return;
         if (resultCode != RESULT_OK || data == null || data.getData() == null) {
             Toast.makeText(this, "未导入显示连接包", Toast.LENGTH_SHORT).show();
@@ -512,6 +530,22 @@ public final class MainActivity extends Activity {
                         .setType("application/zip");
                 try {
                     startActivityForResult(picker, REQUEST_DISPLAY_PROVISIONING);
+                } catch (RuntimeException unavailable) {
+                    Toast.makeText(MainActivity.this, "系统文件选择器不可用", Toast.LENGTH_LONG).show();
+                }
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean importPairingInvitation() {
+            handler.post(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("application/octet-stream");
+                try {
+                    startActivityForResult(picker, REQUEST_PAIRING_INVITATION);
                 } catch (RuntimeException unavailable) {
                     Toast.makeText(MainActivity.this, "系统文件选择器不可用", Toast.LENGTH_LONG).show();
                 }

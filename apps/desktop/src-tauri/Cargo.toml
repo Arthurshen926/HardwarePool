@@ -20,6 +20,7 @@ tauri-build = { version = "2.6.2", features = [] }
 [dependencies]
 capyio-audio-share-adapter = { path = "../../../adapters/audio-share" }
 capyio-control-host = { path = "../../../crates/capyio-control-host" }
+capyio-control-credentials = { path = "../../../crates/capyio-control-credentials" }
 capyio-control-link = { path = "../../../crates/capyio-control-link" }
 capyio-control-tls = { path = "../../../crates/capyio-control-tls" }
 capyio-core = { path = "../../../crates/capyio-core" }
@@ -40,7 +41,9 @@ capyio-windows-pairing-store = { path = "../../../platform/windows/capyio-pairin
 capyio-windows-service = { path = "../../../platform/windows/capyio-service" }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tauri = { version = "2.11.2", features = [] }
+rcgen = { version = "=0.14.5", default-features = false, features = ["ring"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

@@ -371,6 +371,8 @@ export class BrowserMockCapyIOApi implements CapyIOApi {
   }
   async getDisplayReceiverState(): Promise<import("./types").UiDisplayReceiverState | null> { return null; }
   async importDisplayProvisioning(): Promise<void> { throw new Error("模拟界面不导入真实显示连接包。"); }
+  async createPairingInvitation(): Promise<string> { throw new Error("模拟界面不签发真实配对凭据。"); }
+  async importPairingInvitation(): Promise<void> { throw new Error("模拟界面不导入真实配对邀请。"); }
   async openDisplayReceiver(): Promise<void> { throw new Error("模拟界面不启动真实显示接收。"); }
   async getAndroidAudioPeerSettings() { return null; }
   async configureAndroidAudioPeer(): Promise<void> {

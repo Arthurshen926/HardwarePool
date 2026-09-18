@@ -115,6 +115,17 @@ impl WindowsPairingStore {
         result
     }
 
+    /// Removes one exact DPAPI envelope. Used to roll back a failed metadata
+    /// commit during enrollment; it never scans or removes the store root.
+    pub fn remove_credential(&self, handle: &CredentialHandle) -> Result<(), PairingStoreError> {
+        let path = self.credential_path(handle)?;
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(PairingStoreError::Write(error)),
+        }
+    }
+
     fn credential_path(&self, handle: &CredentialHandle) -> Result<PathBuf, PairingStoreError> {
         let name = handle
             .as_str()

@@ -102,6 +102,13 @@ and lifecycle regression tests cover the worker composition, while Android
 UI-toggle-to-peer-inventory test remains required; see
 `CAPY_LIVE_CATALOG_SYNC_1467_REPORT.md`.
 
+ADR 1469 adds codec tests for exact target binding, round trip, truncation and
+trailing-byte rejection. Desktop/JNI compilation checks the issuer and native
+import boundary; Android `capyioCheck` compiles the Keystore-first importer and
+shared file-picker UI. Installing and launching an APK is not evidence that an
+invitation was imported or that mTLS reconnect succeeded; those remain explicit
+physical acceptance observations. See `CAPY_PAIRING_INVITATION_1469_REPORT.md`.
+
 ADR 1468 adds pure shared-UI selection cases for paired-only automatic connect,
 connected/manual-suppression exclusion and retry cooldown. The production UI
 typecheck/build verifies the startup composition; physical multicast and

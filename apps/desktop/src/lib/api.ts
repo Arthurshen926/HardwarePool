@@ -20,6 +20,7 @@ declare global {
       getAudioPeerSettingsJson?(direction: string): string;
       getDisplayStateJson?(): string;
       importDisplayProvisioning?(): boolean;
+      importPairingInvitation?(): boolean;
       openDisplayReceiver?(): boolean;
       configureAudioPeer?(direction: string, host: string, localPort: number, peerPort: number, trustedLabConfirmed: boolean): boolean;
       getCameraSettingsJson(): string;
@@ -40,6 +41,12 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
   async getDiscoveryInterfaces() { return []; }
   connectDiscoveredPeer(): Promise<void> { return this.readOnly(); }
   disconnectPeer(): Promise<void> { return this.readOnly(); }
+  createPairingInvitation(): Promise<string> { return Promise.reject(new Error("请在 Windows 端生成配对邀请。")); }
+  async importPairingInvitation(): Promise<void> {
+    if (!window.CapyIOAndroid?.importPairingInvitation?.()) {
+      throw new Error("当前 APK 不支持导入配对邀请。");
+    }
+  }
   async getDisplaySenderState(): Promise<import("./types").UiDisplaySenderState | null> { return null; }
   async startDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { throw new Error("本机不提供 Windows 显示发送控制。"); }
   async stopDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { throw new Error("本机不提供 Windows 显示发送控制。"); }
@@ -287,6 +294,10 @@ class TauriCapyIOApi implements CapyIOApi {
   async getDiscoveryCandidates() { return parseDiscoveryCandidates(await invoke("get_discovery_candidates")); }
   async getDiscoveryInterfaces() { return parseDiscoveryInterfaces(await invoke("get_discovery_interfaces")); }
   connectDiscoveredPeer(nodeId: string): Promise<void> { return invoke("connect_discovered_peer", { request: { nodeId } }); }
+  createPairingInvitation(nodeId: string, displayName: string): Promise<string> {
+    return invoke<string>("create_pairing_invitation", { request: { nodeId, displayName } });
+  }
+  importPairingInvitation(): Promise<void> { return Promise.reject(new Error("请在 Android 端导入配对邀请。")); }
   disconnectPeer(nodeId: string): Promise<void> { return invoke("disconnect_peer", { request: { nodeId } }); }
   async getDisplaySenderState(): Promise<import("./types").UiDisplaySenderState | null> { return parseDisplaySenderState(await invoke("get_display_sender_state")); }
   async startDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { return parseDisplaySenderState(await invoke("start_display_sender")); }

@@ -86,6 +86,29 @@ fn pairing_directory_bytes(
         .map_err(|error| error.to_string())
 }
 
+fn pairing_invitation(
+    env: &mut Env<'_>,
+    local_node_id: JString<'_>,
+    invitation_bytes: &JByteArray<'_>,
+) -> Result<capyio_pairing::PairingInvitation, String> {
+    if invitation_bytes.is_null() {
+        return Err("pairing invitation bytes must not be null".to_owned());
+    }
+    let length = invitation_bytes
+        .len(env)
+        .map_err(|error| error.to_string())?;
+    if length > capyio_pairing::MAX_PAIRING_INVITATION_BYTES {
+        return Err("pairing invitation exceeds its bound".to_owned());
+    }
+    let target = capyio_core::NodeId::from_str(&string(env, local_node_id)?)
+        .map_err(|_| "local Node ID is invalid".to_owned())?;
+    let encoded = env
+        .convert_byte_array(invitation_bytes)
+        .map_err(|error| error.to_string())?;
+    capyio_pairing::PairingInvitation::decode_for(target, &encoded)
+        .map_err(|error| error.to_string())
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_capyio_android_AndroidNativePairingDirectory_nativeCanonicalize(
     mut unowned_env: EnvUnowned<'_>,
@@ -187,6 +210,70 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativePairingDirectory_nat
                         env,
                         "java/lang/IllegalStateException",
                         "native active-credential projection panicked",
+                    );
+                    ptr::null_mut()
+                }
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativePairingDirectory_nativeInvitationDirectory(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    local_node_id: JString<'_>,
+    invitation_bytes: JByteArray<'_>,
+) -> jbyteArray {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<_> {
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                pairing_invitation(env, local_node_id, &invitation_bytes)
+                    .map(|invitation| invitation.directory_json().to_vec())
+            }));
+            Ok(match result {
+                Ok(Ok(bytes)) => byte_array(env, &bytes),
+                Ok(Err(error)) => {
+                    throw(env, "java/lang/IllegalArgumentException", error);
+                    ptr::null_mut()
+                }
+                Err(_) => {
+                    throw(
+                        env,
+                        "java/lang/IllegalStateException",
+                        "native invitation bridge panicked",
+                    );
+                    ptr::null_mut()
+                }
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativePairingDirectory_nativeInvitationCredential(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    local_node_id: JString<'_>,
+    invitation_bytes: JByteArray<'_>,
+) -> jbyteArray {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<_> {
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                pairing_invitation(env, local_node_id, &invitation_bytes)
+                    .map(|invitation| invitation.credential_bundle().to_vec())
+            }));
+            Ok(match result {
+                Ok(Ok(bytes)) => byte_array(env, &bytes),
+                Ok(Err(error)) => {
+                    throw(env, "java/lang/IllegalArgumentException", error);
+                    ptr::null_mut()
+                }
+                Err(_) => {
+                    throw(
+                        env,
+                        "java/lang/IllegalStateException",
+                        "native invitation bridge panicked",
                     );
                     ptr::null_mut()
                 }

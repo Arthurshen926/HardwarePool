@@ -44,10 +44,28 @@ final class AndroidNativePairingDirectory {
         return new String(result, StandardCharsets.UTF_8).split("\\n", -1);
     }
 
+    static byte[] invitationDirectory(String localNodeId, byte[] invitationBytes) {
+        byte[] result = nativeInvitationDirectory(localNodeId, invitationBytes);
+        if (result == null) throw new IllegalStateException("native invitation directory is null");
+        return result;
+    }
+
+    static byte[] invitationCredential(String localNodeId, byte[] invitationBytes) {
+        byte[] result = nativeInvitationCredential(localNodeId, invitationBytes);
+        if (result == null) throw new IllegalStateException("native invitation credential is null");
+        return result;
+    }
+
     private static native byte[] nativeCanonicalize(String localNodeId, byte[] directoryJson);
 
     private static native int nativePeerCount(String localNodeId, byte[] directoryJson);
 
     private static native byte[] nativeActiveCredentialHandles(
             String localNodeId, byte[] directoryJson);
+
+    private static native byte[] nativeInvitationDirectory(
+            String localNodeId, byte[] invitationBytes);
+
+    private static native byte[] nativeInvitationCredential(
+            String localNodeId, byte[] invitationBytes);
 }

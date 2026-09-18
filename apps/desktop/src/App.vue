@@ -120,6 +120,10 @@ const discoveryCandidatesError = ref("");
 const peerConnectionBusy = ref<string | null>(null);
 const autoConnectPaired = ref(initialAutoConnectPaired);
 const autoConnectionMessage = ref("");
+const pairingTargetNodeId = ref("");
+const pairingTargetName = ref("Android 设备");
+const pairingBusy = ref(false);
+const pairingMessage = ref("");
 const manuallyDisconnectedPeerIds = new Set<string>();
 const automaticAttemptAt = new Map<string, number>();
 const gamepadAndroidHost = ref(initialPreferredPeerHost);
@@ -169,6 +173,26 @@ function openAndroidNativeDiagnostics(): void {
   if (!window.CapyIOAndroid?.openNativeDiagnostics()) {
     errorMessage.value = "Android 原生诊断界面不可用";
   }
+}
+
+async function createPairingInvitation(): Promise<void> {
+  if (pairingBusy.value) return;
+  pairingBusy.value = true;
+  pairingMessage.value = "";
+  try {
+    const path = await api.createPairingInvitation(pairingTargetNodeId.value.trim(), pairingTargetName.value.trim());
+    pairingMessage.value = `邀请已保存到 ${path}。把该文件发送到目标 Android 设备并在 CapyIO 设置中导入；导入后删除文件。`;
+    await refreshSnapshot();
+  } catch (error) { pairingMessage.value = normalizeError(error); }
+  finally { pairingBusy.value = false; }
+}
+
+async function importPairingInvitation(): Promise<void> {
+  pairingMessage.value = "";
+  try {
+    await api.importPairingInvitation();
+    pairingMessage.value = "请选择 Windows 生成的 .cpi 邀请文件。";
+  } catch (error) { pairingMessage.value = normalizeError(error); }
 }
 
 async function startDiscoveryListener(): Promise<void> {
@@ -641,7 +665,7 @@ function refreshSnapshot(): void {
     <template v-if="view === 'remote'">
       <section v-if="snapshot?.backendMode === 'tauri_demo'" class="info-panel" aria-labelledby="discovered-devices-title">
         <h2 id="discovered-devices-title">发现的设备</h2>
-        <p>以下是网络广播中的候选，不是已连接节点。配对状态来自本机目录；即使显示已配对，也必须完成认证连接后才能使用硬件。首次配对入口尚未接通。</p>
+        <p>以下是网络广播中的候选，不是已连接节点。配对状态来自本机目录；即使显示已配对，也必须完成认证连接后才能使用硬件。首次配对可在设置中生成并导入邀请。</p>
         <p v-if="discoveryCandidatesError" role="alert">{{ discoveryCandidatesError }}</p>
         <p v-else-if="!discoveryCandidates.length">{{ controlPlane?.discoveryState === 'listening' ? '暂未发现设备。请确认对端已完成配对、正在发布发现广播，且当前网络允许局域网组播。' : '发现监听未运行或候选已过期。请先到设置选择本机网络并启动发现。' }}</p>
         <ul v-else class="discovery-candidate-list">
@@ -738,6 +762,24 @@ function refreshSnapshot(): void {
         <div><dt>认证控制连接</dt><dd>{{ transportStatus }} · {{ controlPlane?.authenticatedConnectionCount ?? 0 }} 个连接</dd></div>
         <div><dt>能力目录交换</dt><dd>{{ catalogExchangeStatus }}</dd></div>
       </dl>
+      <section class="pairing-panel" aria-labelledby="pairing-title">
+        <h3 id="pairing-title">首次配对</h3>
+        <template v-if="androidNode">
+          <p>本机 Node ID：<code>{{ localNode?.id ?? '服务尚未就绪' }}</code></p>
+          <p>在 Windows 设置中输入这个 ID 生成一次性邀请，再回到这里导入。邀请包含设备私钥材料，导入成功后应删除原文件。</p>
+          <button class="primary-button" type="button" :disabled="!localNode" @click="importPairingInvitation">导入 .cpi 配对邀请</button>
+        </template>
+        <form v-else-if="snapshot?.backendMode === 'tauri_demo'" class="connection-profile-form" @submit.prevent="createPairingInvitation">
+          <label>目标 Android Node ID
+            <input v-model="pairingTargetNodeId" required maxlength="36" autocomplete="off" placeholder="在 Android 设置页复制 UUID">
+          </label>
+          <label>设备名称
+            <input v-model="pairingTargetName" required maxlength="128" autocomplete="off" placeholder="例如 Y700 平板">
+          </label>
+          <button class="primary-button" type="submit" :disabled="pairingBusy">{{ pairingBusy ? '正在签发…' : '生成配对邀请' }}</button>
+        </form>
+        <p v-if="pairingMessage" role="status" aria-live="polite">{{ pairingMessage }}</p>
+      </section>
       <form v-if="snapshot?.backendMode === 'tauri_demo'" class="connection-profile-form" @submit.prevent="startDiscoveryListener">
         <label class="checkbox-row"><input v-model="autoConnectPaired" type="checkbox" @change="updateAutoConnectPreference"> 自动发现并连接已配对设备</label>
         <label>发现附近设备使用的本机网络
@@ -756,7 +798,7 @@ function refreshSnapshot(): void {
         <p role="status" aria-live="polite">{{ autoConnectionMessage }}</p>
         <p>这里选择的是本机地址，不是手机的无线调试端口。自动发现仅覆盖支持组播的网络；VPN、访客 Wi-Fi 或网络隔离可能阻止发现。</p>
       </form>
-      <p>已配对设备只需一条认证控制连接即可发现和更新共享资源目录；首次配对/凭据签发尚未接入普通用户界面。音视频与输入等现有数据通道仍保留各自的 Route 配置，连接资源目录不会自动开始共享硬件。</p>
+      <p>已配对设备只需一条认证控制连接即可发现和更新共享资源目录。当前首次配对采用目标绑定的离线邀请文件；尚未提供二维码、口令确认与自动轮换。音视频与输入等现有数据通道仍保留各自的 Route 配置，连接资源目录不会自动开始共享硬件。</p>
       <button class="ghost-button" type="button" @click="navigate('controller')">手柄连接设置</button>
       <button class="ghost-button" type="button" @click="navigate('display')">显示连接设置</button>
     </section>

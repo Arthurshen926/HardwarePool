@@ -17,6 +17,116 @@ pub const MAX_SERVER_NAME_BYTES: usize = 253;
 pub const MAX_CREDENTIAL_HANDLE_BYTES: usize = 256;
 pub const MAX_PAIRED_DIRECTORY_JSON_BYTES: usize = 65_536;
 pub const PAIRED_DIRECTORY_SCHEMA_VERSION: u8 = 1;
+pub const MAX_PAIRING_INVITATION_CREDENTIAL_BYTES: usize = 65_536;
+pub const MAX_PAIRING_INVITATION_BYTES: usize =
+    28 + MAX_PAIRED_DIRECTORY_JSON_BYTES + MAX_PAIRING_INVITATION_CREDENTIAL_BYTES;
+const PAIRING_INVITATION_MAGIC: [u8; 4] = *b"CPI1";
+
+/// A bounded, target-bound bootstrap package. The credential payload remains
+/// opaque here so platform secure stores own its interpretation and lifetime.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PairingInvitation {
+    target_node_id: NodeId,
+    directory_json: Vec<u8>,
+    credential_bundle: Vec<u8>,
+}
+
+impl PairingInvitation {
+    pub fn new(
+        target_node_id: NodeId,
+        directory_json: Vec<u8>,
+        credential_bundle: Vec<u8>,
+    ) -> Result<Self, PairingError> {
+        if target_node_id.as_uuid().is_nil() {
+            return Err(PairingError::InvalidNodeId);
+        }
+        if directory_json.is_empty() || directory_json.len() > MAX_PAIRED_DIRECTORY_JSON_BYTES {
+            return Err(PairingError::DirectoryTooLarge);
+        }
+        if credential_bundle.is_empty()
+            || credential_bundle.len() > MAX_PAIRING_INVITATION_CREDENTIAL_BYTES
+        {
+            return Err(PairingError::InvitationCredentialSize);
+        }
+        Ok(Self {
+            target_node_id,
+            directory_json,
+            credential_bundle,
+        })
+    }
+
+    #[must_use]
+    pub fn target_node_id(&self) -> NodeId {
+        self.target_node_id
+    }
+
+    #[must_use]
+    pub fn directory_json(&self) -> &[u8] {
+        &self.directory_json
+    }
+
+    #[must_use]
+    pub fn credential_bundle(&self) -> &[u8] {
+        &self.credential_bundle
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, PairingError> {
+        let directory_len = u32::try_from(self.directory_json.len())
+            .map_err(|_| PairingError::InvitationTooLarge)?;
+        let credential_len = u32::try_from(self.credential_bundle.len())
+            .map_err(|_| PairingError::InvitationTooLarge)?;
+        let mut encoded =
+            Vec::with_capacity(28 + self.directory_json.len() + self.credential_bundle.len());
+        encoded.extend_from_slice(&PAIRING_INVITATION_MAGIC);
+        encoded.extend_from_slice(self.target_node_id.as_uuid().as_bytes());
+        encoded.extend_from_slice(&directory_len.to_be_bytes());
+        encoded.extend_from_slice(&credential_len.to_be_bytes());
+        encoded.extend_from_slice(&self.directory_json);
+        encoded.extend_from_slice(&self.credential_bundle);
+        Ok(encoded)
+    }
+
+    pub fn decode_for(target_node_id: NodeId, encoded: &[u8]) -> Result<Self, PairingError> {
+        if encoded.len() < 28 || encoded.len() > MAX_PAIRING_INVITATION_BYTES {
+            return Err(PairingError::InvitationTooLarge);
+        }
+        if encoded[..4] != PAIRING_INVITATION_MAGIC {
+            return Err(PairingError::InvalidInvitation);
+        }
+        let embedded_node_id = NodeId::from(uuid::Uuid::from_bytes(
+            encoded[4..20]
+                .try_into()
+                .map_err(|_| PairingError::InvalidInvitation)?,
+        ));
+        if embedded_node_id != target_node_id {
+            return Err(PairingError::InvitationTargetMismatch);
+        }
+        let directory_len = usize::try_from(u32::from_be_bytes(
+            encoded[20..24]
+                .try_into()
+                .map_err(|_| PairingError::InvalidInvitation)?,
+        ))
+        .map_err(|_| PairingError::InvitationTooLarge)?;
+        let credential_len = usize::try_from(u32::from_be_bytes(
+            encoded[24..28]
+                .try_into()
+                .map_err(|_| PairingError::InvalidInvitation)?,
+        ))
+        .map_err(|_| PairingError::InvitationTooLarge)?;
+        let expected = 28_usize
+            .checked_add(directory_len)
+            .and_then(|value| value.checked_add(credential_len))
+            .ok_or(PairingError::InvitationTooLarge)?;
+        if expected != encoded.len() {
+            return Err(PairingError::InvalidInvitation);
+        }
+        Self::new(
+            embedded_node_id,
+            encoded[28..28 + directory_len].to_vec(),
+            encoded[28 + directory_len..].to_vec(),
+        )
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CertificateFingerprint([u8; 32]);
@@ -390,6 +500,14 @@ pub enum PairingError {
     InvalidDirectoryJson,
     #[error("paired-peer directory schema version is unsupported")]
     UnsupportedDirectorySchema,
+    #[error("pairing invitation is malformed")]
+    InvalidInvitation,
+    #[error("pairing invitation targets a different Node")]
+    InvitationTargetMismatch,
+    #[error("pairing invitation exceeds the size limit")]
+    InvitationTooLarge,
+    #[error("pairing invitation credential size is invalid")]
+    InvitationCredentialSize,
 }
 
 #[cfg(test)]
@@ -566,6 +684,33 @@ mod tests {
             PairedPeerDirectory::decode_json(local, duplicate.as_bytes()),
             Err(PairingError::DuplicatePeer(id)) if id == peer
         ));
+    }
+
+    #[test]
+    fn pairing_invitation_round_trips_and_is_bound_to_its_target() {
+        let target = NodeId::new();
+        let invitation = PairingInvitation::new(
+            target,
+            br#"{"schemaVersion":1,"peers":[]}"#.to_vec(),
+            b"opaque-credential".to_vec(),
+        )
+        .expect("invitation");
+        let encoded = invitation.encode().expect("encode");
+        assert_eq!(
+            PairingInvitation::decode_for(target, &encoded).unwrap(),
+            invitation
+        );
+        assert_eq!(
+            PairingInvitation::decode_for(NodeId::new(), &encoded).unwrap_err(),
+            PairingError::InvitationTargetMismatch
+        );
+        let mut trailing = encoded.clone();
+        trailing.push(0);
+        assert_eq!(
+            PairingInvitation::decode_for(target, &trailing).unwrap_err(),
+            PairingError::InvalidInvitation
+        );
+        assert!(PairingInvitation::decode_for(target, &encoded[..27]).is_err());
     }
 
     fn record(node_id: NodeId, paired_at_ms: u64) -> PairedPeerRecord {

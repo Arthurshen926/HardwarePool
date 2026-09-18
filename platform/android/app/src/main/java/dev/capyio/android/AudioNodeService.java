@@ -421,6 +421,42 @@ public final class AudioNodeService extends Service {
         notifyStateListener();
     }
 
+    private synchronized boolean reloadControlPairing() {
+        if (pairingDirectoryStore == null || catalogRuntime == null || destroying) return false;
+        if (controlListener != null) {
+            controlListener.close();
+            controlListener = null;
+        }
+        byte[] credential = null;
+        try {
+            byte[] directory = pairingDirectoryStore.load();
+            String[] activeHandles = pairingDirectoryStore.activeCredentialHandles(directory);
+            if (activeHandles.length > 1) {
+                throw new IllegalStateException("Android alpha supports one active control peer");
+            }
+            if (activeHandles.length == 1) {
+                credential = new AndroidCredentialStore(this).load(activeHandles[0]);
+                controlListener = new AndroidNativeControlListener(
+                        catalogRuntime, nodeId, directory, credential);
+            }
+            pairedDirectoryJson = directory;
+            pairedPeerCount = pairingDirectoryStore.peerCount(directory);
+            pairingStoreState = "ready";
+            notifyStateListener();
+            return true;
+        } catch (java.io.IOException
+                | AndroidCredentialStore.CredentialStoreException
+                | RuntimeException unavailable) {
+            pairedDirectoryJson = null;
+            pairedPeerCount = 0;
+            pairingStoreState = "failed";
+            notifyStateListener();
+            return false;
+        } finally {
+            if (credential != null) java.util.Arrays.fill(credential, (byte) 0);
+        }
+    }
+
     private AudioPlatformAdapter adapter(AudioCapabilityKind kind) {
         return kind == AudioCapabilityKind.MICROPHONE_SOURCE
                 ? microphoneAdapter
@@ -902,6 +938,10 @@ public final class AudioNodeService extends Service {
 
         public boolean discoveryAnnouncing() {
             return controlListener != null && controlListener.discoveryAnnouncing();
+        }
+
+        public boolean reloadControlPairing() {
+            return AudioNodeService.this.reloadControlPairing();
         }
 
         public CapabilityCatalogSnapshot publicationCatalog() {

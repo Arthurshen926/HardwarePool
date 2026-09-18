@@ -428,6 +428,8 @@ export interface CapyIOApi {
   getDiscoveryInterfaces(): Promise<UiDiscoveryInterface[]>;
   connectDiscoveredPeer(nodeId: string): Promise<void>;
   disconnectPeer(nodeId: string): Promise<void>;
+  createPairingInvitation(nodeId: string, displayName: string): Promise<string>;
+  importPairingInvitation(): Promise<void>;
   getDisplaySenderState(): Promise<UiDisplaySenderState | null>;
   startDisplaySender(): Promise<UiDisplaySenderState | null>;
   stopDisplaySender(): Promise<UiDisplaySenderState | null>;

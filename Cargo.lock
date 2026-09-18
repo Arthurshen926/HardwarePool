@@ -454,6 +454,7 @@ name = "capyio-desktop"
 version = "0.1.0"
 dependencies = [
  "capyio-audio-share-adapter",
+ "capyio-control-credentials",
  "capyio-control-host",
  "capyio-control-link",
  "capyio-control-tls",
@@ -474,8 +475,10 @@ dependencies = [
  "capyio-windows-input",
  "capyio-windows-pairing-store",
  "capyio-windows-service",
+ "rcgen",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tungstenite",
@@ -638,6 +641,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.20",
+ "uuid",
 ]
 
 [[package]]

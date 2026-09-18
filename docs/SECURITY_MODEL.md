@@ -1186,6 +1186,16 @@ existing exact TLS/Session/peer binding and duplicate guard; changing a catalog
 does not grant a lease, authorize a Route or start a device. A malformed,
 wrong-identity or unexpected message closes the connection.
 
+ADR 1469 adds a bounded offline first-pairing invitation. The binary package is
+bound to one exact target Node UUID and rejected on malformed lengths, trailing
+bytes or target mismatch. Windows stores its client identity with current-user
+DPAPI before committing non-secret metadata; Android validates the package in
+Rust, writes the server identity through Android Keystore, then atomically
+commits its directory. Secret bytes never cross the WebView interface. The file
+does contain an Android private key before import, so the alpha UI requires
+private transfer and deletion after use. It is not a PAKE, expiry, rotation or
+recovery protocol and must not be presented as production enrollment.
+
 ```text
 requesting_node
 providing_node
