@@ -1140,6 +1140,13 @@ authority without the separately stored exact leaf fingerprint, active paired
 record and successful TLS/Session binding. Issuance, rotation, recovery and
 revocation remain absent.
 
+ADR 1460 keeps Android's first catalog exchange behind the same authenticated
+binding and exact peer identity checks as Windows. A catalog with a wrong
+Session or Node cannot survive initial admission; any exchange failure closes
+the transport and reconciles the provisional Session. This boundary receives
+an authenticated channel and therefore does not itself prove secure listener
+configuration or credential selection.
+
 ```text
 requesting_node
 providing_node

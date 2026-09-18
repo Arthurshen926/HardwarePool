@@ -5,13 +5,15 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use std::{error::Error, fmt, str::FromStr};
+use std::{collections::BTreeSet, error::Error, fmt, str::FromStr};
 
 use capyio_android_host::{
     AndroidCatalogProjectionError, AndroidMotionAction, AndroidMotionSample, AndroidPointerSample,
     AndroidToolType, AndroidTouchSurface, AndroidTouchpadCaptureError,
     AndroidTouchpadCaptureSession, decode_android_catalog_json,
 };
+use capyio_control_link::{CatalogControlLink, CatalogLinkError};
+use capyio_control_tls::AuthenticatedControlServerChannel;
 use capyio_core::{CapabilityId, NodeId, PortId, PortRef, RouteId, SessionId, StreamId};
 use capyio_input::{
     InputStreamDescriptor, TouchpadButtonType, TouchpadDescriptor, TouchpadPhysicalSize,
@@ -97,6 +99,7 @@ pub enum AndroidCatalogRuntimeError {
     Runtime(RuntimeError),
     NodeIdentityChanged,
     ConnectedState,
+    ControlLink(CatalogLinkError),
 }
 
 impl fmt::Display for AndroidCatalogRuntimeError {
@@ -110,6 +113,7 @@ impl fmt::Display for AndroidCatalogRuntimeError {
             Self::ConnectedState => formatter.write_str(
                 "the local catalog can only be replaced before peers, Sessions or Routes exist",
             ),
+            Self::ControlLink(error) => error.fmt(formatter),
         }
     }
 }
@@ -119,6 +123,7 @@ impl Error for AndroidCatalogRuntimeError {
         match self {
             Self::Catalog(error) => Some(error),
             Self::Runtime(error) => Some(error),
+            Self::ControlLink(error) => Some(error),
             _ => None,
         }
     }
@@ -133,6 +138,12 @@ impl From<AndroidCatalogProjectionError> for AndroidCatalogRuntimeError {
 impl From<RuntimeError> for AndroidCatalogRuntimeError {
     fn from(value: RuntimeError) -> Self {
         Self::Runtime(value)
+    }
+}
+
+impl From<CatalogLinkError> for AndroidCatalogRuntimeError {
+    fn from(value: CatalogLinkError) -> Self {
+        Self::ControlLink(value)
     }
 }
 
@@ -204,6 +215,35 @@ impl AndroidCatalogRuntimeV1 {
         }
         self.runtime.replace_local_catalog(node)?;
         Ok(())
+    }
+
+    /// Completes the first catalog exchange for an already mutually
+    /// authenticated accepted channel. Acceptor ordering receives first, then
+    /// sends the publication-filtered local catalog. Any failure closes and
+    /// reconciles the exact admitted Session before returning.
+    pub fn admit_accepted_catalog_exchange(
+        &mut self,
+        channel: AuthenticatedControlServerChannel,
+        paired_display_name: String,
+        selected_capabilities: &BTreeSet<CapabilityId>,
+    ) -> Result<CatalogControlLink, AndroidCatalogRuntimeError> {
+        let mut link = CatalogControlLink::admit_accepted_new_peer(
+            &mut self.runtime,
+            channel,
+            paired_display_name,
+        )?;
+        let exchange = (|| -> Result<(), CatalogLinkError> {
+            let incoming = link.receive_catalog()?;
+            link.apply_catalog(&mut self.runtime, incoming)?;
+            let outgoing = link.prepare_catalog(&self.runtime, selected_capabilities)?;
+            link.send_catalog(outgoing)?;
+            Ok(())
+        })();
+        if let Err(error) = exchange {
+            let _ = link.close_and_reconcile(&mut self.runtime);
+            return Err(AndroidCatalogRuntimeError::ControlLink(error));
+        }
+        Ok(link)
     }
 
     #[must_use]

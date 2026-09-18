@@ -194,6 +194,12 @@ identity constructors consume the decoded parts while the exact expected peer
 leaf remains separately selected from the paired directory. This is a storage-
 to-TLS carrier, not certificate issuance, enrollment or connection ownership.
 
+ADR 1460 adds the Android Runtime composition immediately after an accepted mTLS
+channel. The Rust host admits the fresh Session, receives and applies the peer
+catalog first, then sends the publication-filtered Android catalog; failure
+closes and reconciles the admitted Session. Socket/listener ownership remains a
+separate JNI Service lifecycle concern.
+
 On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
 dedicated virtual-speaker Broker, privileged cross-session render mapping and
 child lifecycle. ADR 0034 gives ordinary CapyIO Desktop a bounded local

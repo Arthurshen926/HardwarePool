@@ -62,6 +62,10 @@ Service recovery path, ARM64 library and APK and runs lint plus hardware-free
 contracts. A populated-directory Keystore run remains a physical-device gate;
 see `CAPY_ANDROID_ACTIVE_CREDENTIAL_ADMISSION_1459_REPORT.md`.
 
+ADR 1460 adds real loopback mTLS tests for Android's acceptor-ordered initial
+catalog exchange and for rollback after an authenticated wrong-Session catalog.
+See `CAPY_ANDROID_ACCEPTED_CATALOG_1460_REPORT.md`.
+
 ADR 1453 tests exact typed-bundle round trips and rejection of malformed,
 truncated, extended, empty, excessive-chain and oversized input. Windows tests
 exercise a real DPAPI typed round trip and reject protected arbitrary plaintext;
