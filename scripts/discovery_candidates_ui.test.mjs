@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseDiscoveryCandidates } from '../apps/desktop/src/lib/discovery-candidates.ts';
+import { parseDiscoveryCandidates, selectAutomaticPairedCandidate } from '../apps/desktop/src/lib/discovery-candidates.ts';
 
 const candidate = { nodeId: '00000000-0000-4000-8000-000000000001', host: '192.168.1.20', controlPort: 42420, lastSeenAgeMs: 100, pairingState: 'unpaired' };
 
@@ -21,4 +21,15 @@ test('malformed, duplicated and stale records fail closed', () => {
     { host: '192.168.1.2:1234' }, { host: '999.1.1.1' }, { host: 'face' }, { host: ':::' }, { host: '' }]) {
     assert.throws(() => parseDiscoveryCandidates([{ ...candidate, ...patch }]));
   }
+});
+
+test('automatic connection selects only a paired unsuppressed disconnected candidate after cooldown', () => {
+  const unpaired = candidate;
+  const paired = { ...candidate, nodeId: '00000000-0000-4000-8000-000000000002', pairingState: 'paired' };
+  const secondPaired = { ...candidate, nodeId: '00000000-0000-4000-8000-000000000003', pairingState: 'paired' };
+  assert.equal(selectAutomaticPairedCandidate([unpaired, paired], new Set(), new Set(), new Map(), 20_000), paired);
+  assert.equal(selectAutomaticPairedCandidate([paired], new Set([paired.nodeId]), new Set(), new Map(), 20_000), null);
+  assert.equal(selectAutomaticPairedCandidate([paired], new Set(), new Set([paired.nodeId]), new Map(), 20_000), null);
+  assert.equal(selectAutomaticPairedCandidate([paired], new Set(), new Set(), new Map([[paired.nodeId, 15_000]]), 20_000), null);
+  assert.equal(selectAutomaticPairedCandidate([paired, secondPaired], new Set(), new Set([paired.nodeId]), new Map(), 20_000), secondPaired);
 });

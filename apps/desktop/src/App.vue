@@ -11,6 +11,7 @@ import QuickActionCard from "./components/QuickActionCard.vue";
 import StatusPill from "./components/StatusPill.vue";
 import TouchpadSurface from "./components/TouchpadSurface.vue";
 import { createCapyIOApi } from "./lib/api";
+import { selectAutomaticPairedCandidate } from "./lib/discovery-candidates";
 import { selectDiscoveryInterface } from "./lib/discovery-interfaces";
 import { clearConnectionProfile, readConnectionProfile, saveConnectionProfile } from "./lib/connection-profile";
 import { actionPresentation, backResourceNavigation, createResourceNavigation, initialResourceView, isHomeView, localResourceBindings, moveResourceNavigation, peerResourceGroups, resourceActions, type ResourceView } from "./lib/resource-navigation";
@@ -21,6 +22,16 @@ let initialPreferredPeerHost = "";
 let initialConnectionProfileMessage = "";
 try { initialPreferredPeerHost = readConnectionProfile(window.localStorage)?.preferredPeerIpv4 ?? ""; }
 catch { initialConnectionProfileMessage = "已保存的首选对端地址无效，请重新填写。"; }
+const AUTO_CONNECT_STORAGE_KEY = "capyio.auto-connect-paired.v1";
+const DISCOVERY_INTERFACE_STORAGE_KEY = "capyio.discovery-interface.v1";
+let initialAutoConnectPaired = true;
+let initialDiscoveryInterfaceIpv4 = "";
+try { initialAutoConnectPaired = window.localStorage.getItem(AUTO_CONNECT_STORAGE_KEY) !== "false"; }
+catch { /* Automatic trusted-peer connection remains enabled for this session. */ }
+try {
+  const storedInterface = window.localStorage.getItem(DISCOVERY_INTERFACE_STORAGE_KEY) ?? "";
+  if (/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(storedInterface)) initialDiscoveryInterfaceIpv4 = storedInterface;
+} catch { /* Native inventory validation remains authoritative. */ }
 const diagnostics = ref<import("./lib/types").UiDiagnostics | null>(null);
 const diagnosticsError = ref("");
 async function refreshDiagnostics() {
@@ -98,7 +109,7 @@ const gamepadAndroidPort = ref(31580);
 const preferredPeerHost = ref(initialPreferredPeerHost);
 const lastSavedPreferredPeerHost = ref(initialPreferredPeerHost);
 const connectionProfileMessage = ref(initialConnectionProfileMessage);
-const discoveryInterfaceIpv4 = ref("");
+const discoveryInterfaceIpv4 = ref(initialDiscoveryInterfaceIpv4);
 const discoveryInterfaces = ref<import("./lib/types").UiDiscoveryInterface[]>([]);
 const interfaceBusy = ref(false);
 const interfaceMessage = ref("");
@@ -107,6 +118,10 @@ const discoveryMessage = ref("");
 const discoveryCandidates = ref<import("./lib/types").UiDiscoveryCandidate[]>([]);
 const discoveryCandidatesError = ref("");
 const peerConnectionBusy = ref<string | null>(null);
+const autoConnectPaired = ref(initialAutoConnectPaired);
+const autoConnectionMessage = ref("");
+const manuallyDisconnectedPeerIds = new Set<string>();
+const automaticAttemptAt = new Map<string, number>();
 const gamepadAndroidHost = ref(initialPreferredPeerHost);
 const gamepadAndroidToken = ref("");
 const gamepadAndroidBusy = ref(false);
@@ -184,6 +199,7 @@ async function refreshDiscoveryInterfaces(): Promise<void> {
   try {
     discoveryInterfaces.value = await api.getDiscoveryInterfaces();
     discoveryInterfaceIpv4.value = selectDiscoveryInterface(discoveryInterfaces.value, discoveryInterfaceIpv4.value);
+    saveDiscoveryInterfacePreference();
     interfaceMessage.value = discoveryInterfaces.value.length === 0 ? "未找到可用 IPv4 网卡，请连接网络后刷新。"
       : discoveryInterfaceIpv4.value ? "已选本机地址；启动发现不会自动配对或开启硬件。"
         : "检测到多个本机地址，请选择与另一台设备相通的网络。";
@@ -192,6 +208,13 @@ async function refreshDiscoveryInterfaces(): Promise<void> {
     discoveryInterfaceIpv4.value = "";
     interfaceMessage.value = normalizeError(error);
   } finally { interfaceBusy.value = false; }
+}
+
+function saveDiscoveryInterfacePreference(): void {
+  try {
+    if (discoveryInterfaceIpv4.value) window.localStorage.setItem(DISCOVERY_INTERFACE_STORAGE_KEY, discoveryInterfaceIpv4.value);
+    else window.localStorage.removeItem(DISCOVERY_INTERFACE_STORAGE_KEY);
+  } catch { /* The selected native inventory item still applies for this session. */ }
 }
 
 watch([view, () => snapshot.value?.backendMode], () => {
@@ -225,8 +248,53 @@ async function refreshCatalog(): Promise<void> {
     await refreshDiscoveryCandidates();
     snapshot.value = await api.getSnapshot();
     catalogUpdatedAt.value = new Date();
+    await maybeAutoConnectPairedCandidate();
   } catch (error) { errorMessage.value = normalizeError(error); }
   finally { catalogRefreshing.value = false; }
+}
+
+async function maybeAutoConnectPairedCandidate(): Promise<void> {
+  if (!autoConnectPaired.value || snapshot.value?.backendMode !== "tauri_demo" || peerConnectionBusy.value) return;
+  const now = Date.now();
+  const candidate = selectAutomaticPairedCandidate(
+    discoveryCandidates.value,
+    connectedPeerIds.value,
+    manuallyDisconnectedPeerIds,
+    automaticAttemptAt,
+    now,
+  );
+  if (!candidate) return;
+  automaticAttemptAt.set(candidate.nodeId, now);
+  peerConnectionBusy.value = candidate.nodeId;
+  autoConnectionMessage.value = "发现已配对设备，正在认证并同步资源目录…";
+  try {
+    await api.connectDiscoveredPeer(candidate.nodeId);
+    snapshot.value = await api.getSnapshot();
+    catalogUpdatedAt.value = new Date();
+    autoConnectionMessage.value = "已自动连接已配对设备并同步资源目录。";
+  } catch (error) {
+    autoConnectionMessage.value = `自动连接暂未成功：${normalizeError(error)}；将在稍后重试。`;
+  } finally {
+    peerConnectionBusy.value = null;
+  }
+}
+
+async function initializeAutomaticControlConnection(): Promise<void> {
+  if (!autoConnectPaired.value || snapshot.value?.backendMode !== "tauri_demo") return;
+  await refreshDiscoveryInterfaces();
+  if (discoveryInterfaceIpv4.value && controlPlane.value?.discoveryState !== "listening") {
+    await startDiscoveryListener();
+  }
+  await refreshCatalog();
+}
+
+function updateAutoConnectPreference(): void {
+  try { window.localStorage.setItem(AUTO_CONNECT_STORAGE_KEY, String(autoConnectPaired.value)); }
+  catch { /* The in-memory preference still applies. */ }
+  autoConnectionMessage.value = autoConnectPaired.value
+    ? "已启用：应用会在可用网络上发现并连接已配对设备。"
+    : "已停用自动连接；发现监听可继续手动使用。";
+  if (autoConnectPaired.value) void initializeAutomaticControlConnection();
 }
 
 async function refreshDiscoveryCandidates(): Promise<void> {
@@ -243,6 +311,7 @@ async function connectCandidate(nodeId: string): Promise<void> {
   if (peerConnectionBusy.value) return;
   peerConnectionBusy.value = nodeId;
   errorMessage.value = "";
+  manuallyDisconnectedPeerIds.delete(nodeId);
   try {
     await api.connectDiscoveredPeer(nodeId);
     await refreshCatalog();
@@ -253,6 +322,7 @@ async function connectCandidate(nodeId: string): Promise<void> {
 async function disconnectCandidate(nodeId: string): Promise<void> {
   if (peerConnectionBusy.value) return;
   peerConnectionBusy.value = nodeId;
+  manuallyDisconnectedPeerIds.add(nodeId);
   errorMessage.value = "";
   try {
     await api.disconnectPeer(nodeId);
@@ -514,7 +584,7 @@ function normalizeError(error: unknown): string {
 }
 
 onMounted(() => {
-  void load();
+  void load().then(initializeAutomaticControlConnection);
   catalogPoll = setInterval(() => {
     if (!loading.value && !discoveryBusy.value && (view.value === 'settings' || view.value === 'remote')) void refreshCatalog();
   }, 2000);
@@ -565,7 +635,7 @@ function refreshSnapshot(): void {
     </section>
 
     <template v-if="view === 'local'">
-      <CapabilityCatalog catalog-id="local-resources" eyebrow="本机硬件" title="硬件资源" description="选择要共享的资源，打开详情配置和使用。勾选仅保存本机共享意向，尚未发布到局域网，也不会自动启动采集。" :capabilities="realLocalCapabilities" :busy-id="busyCapabilityId" :action-bindings="localBindings" @toggle="toggleCapability" @open="openAction" @inspect="inspectCapability" />
+      <CapabilityCatalog catalog-id="local-resources" eyebrow="本机硬件" title="硬件资源" description="选择要共享的资源，打开详情配置和使用。连接已认证设备后，勾选变化会自动同步资源目录，但不会自动启动采集或授权使用。" :capabilities="realLocalCapabilities" :busy-id="busyCapabilityId" :action-bindings="localBindings" @toggle="toggleCapability" @open="openAction" @inspect="inspectCapability" />
       <p v-if="!androidNode" class="info-panel">Windows 的真实本机硬件目录尚未接入。演示目录位于设置中的开发诊断。</p>
     </template>
     <template v-if="view === 'remote'">
@@ -669,8 +739,9 @@ function refreshSnapshot(): void {
         <div><dt>能力目录交换</dt><dd>{{ catalogExchangeStatus }}</dd></div>
       </dl>
       <form v-if="snapshot?.backendMode === 'tauri_demo'" class="connection-profile-form" @submit.prevent="startDiscoveryListener">
+        <label class="checkbox-row"><input v-model="autoConnectPaired" type="checkbox" @change="updateAutoConnectPreference"> 自动发现并连接已配对设备</label>
         <label>发现附近设备使用的本机网络
-          <select v-model="discoveryInterfaceIpv4" required :disabled="controlPlane?.discoveryState === 'listening' || discoveryBusy || interfaceBusy">
+          <select v-model="discoveryInterfaceIpv4" required :disabled="controlPlane?.discoveryState === 'listening' || discoveryBusy || interfaceBusy" @change="saveDiscoveryInterfacePreference">
             <option disabled value="">请选择本机网络</option>
             <option v-for="item in discoveryInterfaces" :key="`${item.interfaceIndex}:${item.ipv4}`" :value="item.ipv4">{{ item.ipv4 }} · 网卡 {{ item.interfaceIndex }}</option>
           </select>
@@ -682,9 +753,10 @@ function refreshSnapshot(): void {
         </div>
         <p role="status" aria-live="polite">{{ interfaceMessage }}</p>
         <p role="status" aria-live="polite">{{ discoveryMessage }}</p>
+        <p role="status" aria-live="polite">{{ autoConnectionMessage }}</p>
         <p>这里选择的是本机地址，不是手机的无线调试端口。自动发现仅覆盖支持组播的网络；VPN、访客 Wi-Fi 或网络隔离可能阻止发现。</p>
       </form>
-      <p>当前仍需按功能配置连接。统一配对尚不可用；保存首选地址或启动发现不会自动开始共享硬件。</p>
+      <p>已配对设备只需一条认证控制连接即可发现和更新共享资源目录；首次配对/凭据签发尚未接入普通用户界面。音视频与输入等现有数据通道仍保留各自的 Route 配置，连接资源目录不会自动开始共享硬件。</p>
       <button class="ghost-button" type="button" @click="navigate('controller')">手柄连接设置</button>
       <button class="ghost-button" type="button" @click="navigate('display')">显示连接设置</button>
     </section>

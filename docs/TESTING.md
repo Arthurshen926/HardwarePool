@@ -102,6 +102,12 @@ and lifecycle regression tests cover the worker composition, while Android
 UI-toggle-to-peer-inventory test remains required; see
 `CAPY_LIVE_CATALOG_SYNC_1467_REPORT.md`.
 
+ADR 1468 adds pure shared-UI selection cases for paired-only automatic connect,
+connected/manual-suppression exclusion and retry cooldown. The production UI
+typecheck/build verifies the startup composition; physical multicast and
+reconnect remain device/network gates. See
+`CAPY_AUTOMATIC_PAIRED_CONNECT_1468_REPORT.md`.
+
 ADR 1453 tests exact typed-bundle round trips and rejection of malformed,
 truncated, extended, empty, excessive-chain and oversized input. Windows tests
 exercise a real DPAPI typed round trip and reject protected arbitrary plaintext;

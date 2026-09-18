@@ -25,3 +25,17 @@ export function parseDiscoveryCandidates(value: unknown): UiDiscoveryCandidate[]
     return { nodeId: item.nodeId, host: item.host, controlPort: item.controlPort, lastSeenAgeMs: item.lastSeenAgeMs, pairingState: item.pairingState } as UiDiscoveryCandidate;
   });
 }
+
+export function selectAutomaticPairedCandidate(
+  candidates: UiDiscoveryCandidate[],
+  connectedPeerIds: ReadonlySet<string>,
+  suppressedPeerIds: ReadonlySet<string>,
+  attemptAt: ReadonlyMap<string, number>,
+  nowMs: number,
+  retryAfterMs = 10_000,
+): UiDiscoveryCandidate | null {
+  return candidates.find(candidate => candidate.pairingState === "paired"
+    && !connectedPeerIds.has(candidate.nodeId)
+    && !suppressedPeerIds.has(candidate.nodeId)
+    && nowMs - (attemptAt.get(candidate.nodeId) ?? 0) >= retryAfterMs) ?? null;
+}

@@ -72,13 +72,17 @@ APK SHA-256:
 
 1. Extend resource/action associations beyond the current exact Android catalog
    compatibility binding, including host-provided concrete audio-device choices.
-2. Add a reviewed Node connection/authentication/discovery boundary and real
-   peer catalog exchange; keep transport and authorization outside UI/Core.
-3. Bind each resource operation to a selected peer and negotiate its existing
+2. Complete first-run pairing/credential issuance around the reviewed discovery,
+   authenticated connection and live peer-catalog boundary.
+3. On Windows, the shared settings page may persist one inventory-validated
+   discovery interface and automatically connect only candidates already marked
+   paired by the native host. Manual disconnect suppresses reconnect for the
+   current UI session; unpaired/revoked candidates are never promoted.
+4. Bind each resource operation to a selected peer and negotiate its existing
    Adapter-owned endpoints through that connection.
-4. Add owner-authoritative occupancy/leases, conflict feedback and separately
+5. Add owner-authoritative occupancy/leases, conflict feedback and separately
    scoped remote-configuration grants. Never infer occupancy from catalog count.
-5. Validate identical navigation on packaged Android/Windows and repeat actual
+6. Validate identical navigation on packaged Android/Windows and repeat actual
    hardware acceptance independently of presentation tests.
 
 ## Iteration 2 — resource cards
