@@ -5,6 +5,12 @@ real mTLS connection despite valid CA chains, and reject missing certificates
 or using an issuer as the leaf. Catalog/lease success fixtures explicitly pin
 their peer leaves. Run `cargo test -p capyio-control-tls -p capyio-control-link`.
 
+ADR 1455 adds real loopback mTLS tests in which both endpoints converge on one
+new non-nil Session binding without prior Session coordination. The listener
+rejects a request that changes either configured Node identity after successful
+mTLS, and unit coverage rejects non-zero reserved binding bytes. These tests do
+not prove application Runtime admission, reconnect or multi-peer scheduling.
+
 ADR 1449 tests absent-store read-only startup, bounded malformed input,
 wrong-owner rejection, closed credential-handle paths, atomic directory/blob
 replacement and a real current-user DPAPI credential round trip. Desktop tests

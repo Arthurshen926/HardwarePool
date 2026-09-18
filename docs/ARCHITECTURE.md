@@ -238,6 +238,13 @@ Node/client Node binding exchange, 100 ms through 30 second I/O deadlines and
 length-prefixed protocol Envelopes capped at the protocol's 1 MiB ceiling. It
 accepts caller-provided paired credentials but deliberately does not enroll,
 persist or rotate them. See ADR 1436.
+
+ADR 1455 adds a fresh-Session mode to that same fixed binding record. Only
+after mutual TLS and exact paired-leaf verification, the dialer proposes a new
+random Session ID with both preconfigured Node IDs and the listener acknowledges
+the exact record. The original exact-Session mode remains available. Platform
+owners must still reject active-ID reuse and transactionally admit the Session
+into Runtime; the transport does not grant any Capability or Route.
 Catalog bytes crossing this seam are independently bounded by both the 1 MiB
 Envelope ceiling and fixed descriptor, metadata and per-string limits before
 Core conversion. These parser bounds constrain host work but do not establish

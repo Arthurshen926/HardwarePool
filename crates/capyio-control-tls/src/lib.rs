@@ -37,6 +37,38 @@ pub struct ControlTlsBinding {
     pub client_node_id: NodeId,
 }
 
+/// Expected Node identities for a fresh Session proposed inside an already
+/// mutually authenticated TLS connection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ControlTlsNodeBinding {
+    pub server_node_id: NodeId,
+    pub client_node_id: NodeId,
+}
+
+impl ControlTlsNodeBinding {
+    pub fn new(server_node_id: NodeId, client_node_id: NodeId) -> Result<Self, ControlTlsError> {
+        if server_node_id.as_uuid().is_nil()
+            || client_node_id.as_uuid().is_nil()
+            || server_node_id == client_node_id
+        {
+            return Err(ControlTlsError::InvalidBinding);
+        }
+        Ok(Self {
+            server_node_id,
+            client_node_id,
+        })
+    }
+
+    pub fn with_session(self, session_id: SessionId) -> Result<ControlTlsBinding, ControlTlsError> {
+        ControlTlsBinding::new(session_id, self.server_node_id, self.client_node_id)
+    }
+
+    fn admits(self, binding: ControlTlsBinding) -> bool {
+        binding.server_node_id == self.server_node_id
+            && binding.client_node_id == self.client_node_id
+    }
+}
+
 impl ControlTlsBinding {
     pub fn new(
         session_id: SessionId,
@@ -134,8 +166,14 @@ pub struct AuthenticatedControlServer {
     expected_peer_certificate: CertificateFingerprint,
     listener: TcpListener,
     config: Arc<ServerConfig>,
-    expected: ControlTlsBinding,
+    expected: ServerBindingExpectation,
     io_timeout: Duration,
+}
+
+#[derive(Clone, Copy)]
+enum ServerBindingExpectation {
+    Exact(ControlTlsBinding),
+    FreshSession(ControlTlsNodeBinding),
 }
 
 pub struct AuthenticatedControlServerChannel {
@@ -170,7 +208,33 @@ impl AuthenticatedControlServer {
             listener,
             expected_peer_certificate: identity.expected_peer_certificate,
             config: build_server_config(identity)?,
-            expected,
+            expected: ServerBindingExpectation::Exact(expected),
+            io_timeout,
+        })
+    }
+
+    pub fn bind_fresh_session(
+        endpoint: ControlTlsEndpoint,
+        identity: ControlTlsServerIdentity,
+        expected_nodes: ControlTlsNodeBinding,
+    ) -> Result<Self, ControlTlsError> {
+        endpoint.validate()?;
+        let listener = TcpListener::bind(endpoint.address)?;
+        Self::from_listener_fresh_session(listener, identity, expected_nodes, endpoint.io_timeout)
+    }
+
+    pub fn from_listener_fresh_session(
+        listener: TcpListener,
+        identity: ControlTlsServerIdentity,
+        expected_nodes: ControlTlsNodeBinding,
+        io_timeout: Duration,
+    ) -> Result<Self, ControlTlsError> {
+        validate_timeout(io_timeout)?;
+        Ok(Self {
+            listener,
+            expected_peer_certificate: identity.expected_peer_certificate,
+            config: build_server_config(identity)?,
+            expected: ServerBindingExpectation::FreshSession(expected_nodes),
             io_timeout,
         })
     }
@@ -197,17 +261,39 @@ impl AuthenticatedControlServer {
         let mut request = [0_u8; CONTROL_BIND_BYTES];
         stream.read_exact(&mut request)?;
         require_tls13_alpn(stream.conn.protocol_version(), stream.conn.alpn_protocol())?;
-        verify_bind(&request, self.expected, BIND_REQUEST)?;
-        stream.write_all(&encode_bind(self.expected, BIND_ACK))?;
+        let binding = match self.expected {
+            ServerBindingExpectation::Exact(expected) => {
+                verify_bind(&request, expected, BIND_REQUEST)?;
+                expected
+            }
+            ServerBindingExpectation::FreshSession(expected_nodes) => {
+                let proposed = decode_bind(&request, BIND_REQUEST)?;
+                if !expected_nodes.admits(proposed) {
+                    return Err(ControlTlsError::UnauthorizedBinding);
+                }
+                proposed
+            }
+        };
+        stream.write_all(&encode_bind(binding, BIND_ACK))?;
         stream.flush()?;
         Ok(AuthenticatedControlServerChannel {
             stream: FramedControl::new(stream),
-            binding: self.expected,
+            binding,
         })
     }
 }
 
 impl AuthenticatedControlClientChannel {
+    pub fn connect_fresh_session(
+        endpoint: ControlTlsEndpoint,
+        server_name: &str,
+        identity: ControlTlsClientIdentity,
+        expected_nodes: ControlTlsNodeBinding,
+    ) -> Result<Self, ControlTlsError> {
+        let binding = expected_nodes.with_session(SessionId::new())?;
+        Self::connect(endpoint, server_name, identity, binding)
+    }
+
     pub fn connect(
         endpoint: ControlTlsEndpoint,
         server_name: &str,
@@ -375,6 +461,31 @@ fn verify_bind(
     } else {
         Err(ControlTlsError::UnauthorizedBinding)
     }
+}
+
+fn decode_bind(
+    bytes: &[u8; CONTROL_BIND_BYTES],
+    expected_kind: u8,
+) -> Result<ControlTlsBinding, ControlTlsError> {
+    if bytes[..8] != BIND_MAGIC
+        || bytes[8] != BIND_VERSION
+        || bytes[9] != expected_kind
+        || bytes[10..12] != [0; 2]
+        || bytes[12..16] != BIND_BODY_BYTES.to_be_bytes()
+    {
+        return Err(ControlTlsError::UnauthorizedBinding);
+    }
+    let session_id = SessionId::from_uuid(
+        uuid::Uuid::from_slice(&bytes[16..32]).map_err(|_| ControlTlsError::UnauthorizedBinding)?,
+    );
+    let server_node_id = NodeId::from_uuid(
+        uuid::Uuid::from_slice(&bytes[32..48]).map_err(|_| ControlTlsError::UnauthorizedBinding)?,
+    );
+    let client_node_id = NodeId::from_uuid(
+        uuid::Uuid::from_slice(&bytes[48..64]).map_err(|_| ControlTlsError::UnauthorizedBinding)?,
+    );
+    ControlTlsBinding::new(session_id, server_node_id, client_node_id)
+        .map_err(|_| ControlTlsError::UnauthorizedBinding)
 }
 
 fn validate_timeout(timeout: Duration) -> Result<(), ControlTlsError> {
@@ -562,6 +673,89 @@ mod tests {
                 .expect("changed binding");
         assert!(matches!(
             verify_bind(&record, changed, BIND_REQUEST),
+            Err(ControlTlsError::UnauthorizedBinding)
+        ));
+        assert_eq!(
+            decode_bind(&record, BIND_REQUEST).expect("decoded binding"),
+            binding
+        );
+        let mut reserved = record;
+        reserved[10] = 1;
+        assert!(matches!(
+            decode_bind(&reserved, BIND_REQUEST),
+            Err(ControlTlsError::UnauthorizedBinding)
+        ));
+    }
+
+    #[test]
+    fn mutually_authenticated_nodes_establish_one_fresh_shared_session() {
+        let (server_identity, client_identity) = test_identities();
+        let original = binding();
+        let nodes = ControlTlsNodeBinding::new(original.server_node_id, original.client_node_id)
+            .expect("node binding");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = AuthenticatedControlServer::from_listener_fresh_session(
+            listener,
+            server_identity,
+            nodes,
+            Duration::from_secs(5),
+        )
+        .expect("server");
+        let server_thread = thread::spawn(move || server.accept().expect("fresh client").binding());
+
+        let client = AuthenticatedControlClientChannel::connect_fresh_session(
+            ControlTlsEndpoint {
+                address,
+                io_timeout: Duration::from_secs(5),
+            },
+            "localhost",
+            client_identity,
+            nodes,
+        )
+        .expect("fresh session");
+        let server_binding = server_thread.join().expect("server thread");
+        assert_eq!(client.binding(), server_binding);
+        assert_eq!(client.binding().server_node_id, original.server_node_id);
+        assert_eq!(client.binding().client_node_id, original.client_node_id);
+        assert!(!client.binding().session_id.as_uuid().is_nil());
+        assert_ne!(client.binding().session_id, original.session_id);
+    }
+
+    #[test]
+    fn fresh_session_server_rejects_changed_node_identity_after_mtls() {
+        let (server_identity, client_identity) = test_identities();
+        let original = binding();
+        let nodes = ControlTlsNodeBinding::new(original.server_node_id, original.client_node_id)
+            .expect("node binding");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = AuthenticatedControlServer::from_listener_fresh_session(
+            listener,
+            server_identity,
+            nodes,
+            Duration::from_secs(5),
+        )
+        .expect("server");
+        let server_thread = thread::spawn(move || server.accept());
+        let changed =
+            ControlTlsBinding::new(SessionId::new(), original.server_node_id, NodeId::new())
+                .expect("changed binding");
+
+        assert!(
+            AuthenticatedControlClientChannel::connect(
+                ControlTlsEndpoint {
+                    address,
+                    io_timeout: Duration::from_secs(5),
+                },
+                "localhost",
+                client_identity,
+                changed,
+            )
+            .is_err()
+        );
+        assert!(matches!(
+            server_thread.join().expect("server thread"),
             Err(ControlTlsError::UnauthorizedBinding)
         ));
     }

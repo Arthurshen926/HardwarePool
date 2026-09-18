@@ -113,6 +113,14 @@ Session/server/client Node binding and bounded length-prefixed Envelope I/O.
 Credential enrollment, secure storage, rotation, revocation, reconnect and
 multi-peer listener scheduling remain platform/product work.
 
+ADR 1455 retains the same fixed binding bytes while permitting a paired mTLS
+listener to accept a fresh random Session ID proposed by the dialer after TLS
+authentication. The listener still requires its preconfigured server/client
+Node IDs and acknowledges the exact complete record. This removes out-of-band
+Session precoordination; it is not `OpenSessionResponse`, Runtime admission,
+Capability authorization or reconnect policy. Active Session-ID uniqueness and
+transactional Runtime creation remain host-owned.
+
 High-rate audio/video/sensor data never travels in an Envelope. A Route backend
 selects CapyDataPlane, AdapterManaged, LocalPipeline or ExternalProtocol.
 

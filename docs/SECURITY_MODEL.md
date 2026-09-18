@@ -1042,6 +1042,14 @@ ceiling. Its CA inputs must represent the already-paired expected peer; a broad
 ambient trust store is not an authorization policy. The crate does not create,
 store, rotate or revoke credentials and therefore does not complete pairing.
 
+ADR 1455 permits fresh Session agreement only inside that authenticated and
+leaf-pinned TLS channel. The client supplies a random non-nil Session ID; the
+server accepts it only with exact preconfigured server/client Node IDs and
+canonical reserved bytes, then echoes the complete binding. A changed Node is
+rejected after mTLS. The platform owner must prevent reuse among active peer
+Sessions and close on failed Runtime admission; the identifier itself is not a
+bearer grant and supplies no hardware authority.
+
 ADR 1437 separates discovery hints from post-pairing trust metadata. The
 directory retains at most 64 peers and stores only Node identity, bounded UI
 label, TLS server name, SHA-256 peer-certificate fingerprint and an opaque
