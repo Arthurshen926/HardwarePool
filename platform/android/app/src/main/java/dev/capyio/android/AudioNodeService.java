@@ -68,6 +68,9 @@ public final class AudioNodeService extends Service {
             "dev.capyio.android.action.STOP_HAPTICS";
     private static final String ACTION_STOP_ALL =
             "dev.capyio.android.action.STOP_ALL";
+    private static final String ACTION_REFRESH_PUBLICATION =
+            "dev.capyio.android.action.REFRESH_PUBLICATION";
+    private volatile boolean publicationForeground;
 
     private static final String NOTIFICATION_CHANNEL_ID = "capyio-audio-node-v1";
     private static final int NOTIFICATION_ID = 4101;
@@ -322,7 +325,10 @@ public final class AudioNodeService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
-        if (ACTION_START_MICROPHONE.equals(action)) {
+        if (ACTION_REFRESH_PUBLICATION.equals(action)) {
+            publicationForeground = !sharingSelection.snapshot().isEmpty();
+            refreshForegroundSafely();
+        } else if (ACTION_START_MICROPHONE.equals(action)) {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                     != PackageManager.PERMISSION_GRANTED) {
                 recordPermissionFailure();
@@ -355,6 +361,7 @@ public final class AudioNodeService extends Service {
             hapticsAdapter.stop();
             refreshForegroundSafely();
         } else if (ACTION_STOP_ALL.equals(action)) {
+            publicationForeground = false;
             stopCapability(AudioCapabilityKind.MICROPHONE_SOURCE);
             stopCapability(AudioCapabilityKind.SPEAKER_SINK);
             endImu();
@@ -632,7 +639,9 @@ public final class AudioNodeService extends Service {
     }
 
     private synchronized void completeTouchpadStop(long generation) {
-        touchpadController.completeStop(generation);
+        if (!touchpadController.completeStop(generation)) {
+            touchpadController.completeRemoteStop(generation);
+        }
         postStateChanged();
     }
 
@@ -699,6 +708,7 @@ public final class AudioNodeService extends Service {
     }
 
     private void failForegroundOwnedCapabilities() {
+        publicationForeground = false;
         AudioNodeSnapshot snapshot = snapshot();
         failForegroundCapability(snapshot.microphone());
         failForegroundCapability(snapshot.speaker());
@@ -765,6 +775,7 @@ public final class AudioNodeService extends Service {
 
     private boolean ownsConnectedDeviceLifecycle() {
         return AndroidForegroundOwnership.connectedDevice(
+                publicationForeground,
                 imuController.snapshot().state(),
                 gamepadController.lifecycle().state(),
                 touchpadController.lifecycle().state(),
@@ -794,7 +805,8 @@ public final class AudioNodeService extends Service {
             details.add(getString(R.string.notification_speaker));
         }
         if (connectedDevice) {
-            details.add(getString(R.string.notification_connected_device));
+            details.add(publicationForeground ? "资源已共享 · 等待或保持设备连接"
+                    : getString(R.string.notification_connected_device));
         }
         return new Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_capyio)
@@ -993,6 +1005,13 @@ public final class AudioNodeService extends Service {
                     selected,
                     AudioNodeService.this::replaceNativePublication);
             if (accepted) {
+                // A started Service, not merely a bound foreground Service, owns
+                // the waiting listener when the Activity leaves the foreground.
+                if (!sharingSelection.snapshot().isEmpty()) {
+                    startForegroundAction(AudioNodeService.this, ACTION_REFRESH_PUBLICATION);
+                } else {
+                    startServiceAction(AudioNodeService.this, ACTION_REFRESH_PUBLICATION);
+                }
                 notifyStateListener();
             }
             return accepted;

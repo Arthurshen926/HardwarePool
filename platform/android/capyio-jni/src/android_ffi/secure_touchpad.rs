@@ -109,7 +109,9 @@ pub(super) fn stop_runtime(runtime: u64, route: Option<RouteId>) {
             if let Some(stop) = &job.stop {
                 stop.stop();
             }
-            false
+            // A taken job keeps its cancellation reason until its Java worker
+            // closes it. Untaken listeners have no worker and can be removed now.
+            job.listener.is_none()
         });
     }
 }
@@ -131,6 +133,26 @@ fn stop_job(id: u64) {
             );
         }
     }
+}
+
+fn was_stopped(id: u64) -> bool {
+    jobs()
+        .lock()
+        .ok()
+        .and_then(|jobs| jobs.get(&id).map(|job| job.stopped.load(Ordering::Acquire)))
+        .unwrap_or(false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativeTouchpadData_nativeWasStopped(
+    mut env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) -> jboolean {
+    env.with_env(|_| -> jni::errors::Result<_> {
+        Ok(catch_unwind(AssertUnwindSafe(|| was_stopped(id as u64))).unwrap_or(false))
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 fn open(id: u64) -> Result<jlong, String> {
@@ -342,7 +364,9 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeTouchpadData_nativeS
             if matches!(result, Ok(Ok(()))) {
                 Ok(true)
             } else {
-                stop_job(id as u64);
+                if !was_stopped(id as u64) {
+                    stop_job(id as u64);
+                }
                 Ok(false)
             }
         })

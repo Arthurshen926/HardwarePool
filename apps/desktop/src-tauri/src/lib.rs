@@ -376,8 +376,8 @@ fn verify_paired_route_endpoint(
             }
         }
     }
-    drop(worker);
     stop_remote_capability_route(&mut link, &node, route_id, remote_port)?;
+    drop(worker);
     {
         let mut node_guard = node
             .lock()
@@ -929,6 +929,10 @@ fn stop_remote_capability_route(
     route_id: RouteId,
     remote_port: PortRef,
 ) -> Result<(), String> {
+    // Tell the Source why its channel is closing before interrupting data I/O.
+    link.send_route_command(route_id, RouteCommandAction::Stop)
+        .map_err(|error| error.to_string())?;
+    let stopped = receive_route_status_for(link, node, route_id)?;
     let request_id = link
         .send_port_lease_request(route_id, remote_port, PortLeaseAction::Release, 0)
         .map_err(|error| error.to_string())?;
@@ -938,12 +942,13 @@ fn stop_remote_capability_route(
     {
         ReceivedControlMessage::PortLeaseResponse(response)
             if response.request_message_id == request_id
-                && response.outcome == PortLeaseOutcome::Released => {}
+                && response.route_id == route_id
+                && response.port == remote_port
+                && (response.outcome == PortLeaseOutcome::Released
+                    || (response.outcome == PortLeaseOutcome::Denied
+                        && stopped.state == RouteState::Stopped)) => {}
         _ => return Err("remote node did not release the hardware lease".to_owned()),
     }
-    link.send_route_command(route_id, RouteCommandAction::Stop)
-        .map_err(|error| error.to_string())?;
-    let _ = receive_route_status_for(link, node, route_id)?;
     node.lock()
         .map_err(|_| "Node state lock poisoned".to_owned())?
         .runtime
@@ -1131,7 +1136,6 @@ impl ControlLinkController {
                             capability_id,
                             reply,
                         }) => {
-                            data_workers.remove(&capability_id);
                             let result =
                                 if let Some((route, _)) = pending_routes.remove(&capability_id) {
                                     cancel_pending_remote_route(&mut link, &node, route)
@@ -1143,6 +1147,8 @@ impl ControlLinkController {
                                         None => Ok(()),
                                     }
                                 };
+                            // Even a failed control exchange must terminate local input.
+                            data_workers.remove(&capability_id);
                             if result.is_ok() {
                                 managed_routes.remove(&capability_id);
                             }

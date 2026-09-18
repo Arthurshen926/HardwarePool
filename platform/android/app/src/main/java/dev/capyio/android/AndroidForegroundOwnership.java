@@ -14,6 +14,15 @@ final class AndroidForegroundOwnership {
         return owns(imu) || owns(gamepad) || owns(touchpad) || owns(haptics);
     }
 
+    static boolean connectedDevice(
+            boolean publication,
+            CapabilityLifecycleState imu,
+            CapabilityLifecycleState gamepad,
+            CapabilityLifecycleState touchpad,
+            CapabilityLifecycleState haptics) {
+        return publication || connectedDevice(imu, gamepad, touchpad, haptics);
+    }
+
     private static boolean owns(CapabilityLifecycleState state) {
         return state != null && state.ownsAdapterLifecycle();
     }

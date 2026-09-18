@@ -1,5 +1,10 @@
 # CapyIO Testing Strategy
 
+ADR 1474: `:app:capabilityCompositionTest` covers publication-only foreground
+ownership and remote-stop generation isolation. The Y700 background-publication
+and unpublication lifecycle was physically checked; see
+`docs/TOUCHPAD_CLOSED_LOOP_STATUS.md` for precise evidence and remaining limits.
+
 ADR 1473: run `cargo test -p capyio-control-tls -p capyio-control-link
 -p capyio-protocol` and `cargo test -p capyio-remote-touchpad-adapter --features
 tls --test secure_receiver`. These cover real loopback TLS with fake Sinks,

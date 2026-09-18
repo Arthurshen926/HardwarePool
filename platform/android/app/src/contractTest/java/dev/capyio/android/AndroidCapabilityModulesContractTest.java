@@ -56,6 +56,17 @@ public final class AndroidCapabilityModulesContractTest {
     }
 
     private static void retainsServiceForConnectedDeviceLifecycle() {
+        check(AndroidForegroundOwnership.connectedDevice(true, null, null, null, null));
+        check(!AndroidForegroundOwnership.connectedDevice(false, null, null, null, null));
+        TouchpadNodeController touchpad = new TouchpadNodeController();
+        long generation = touchpad.beginStart().generation();
+        check(touchpad.completeStart(generation));
+        check(touchpad.completeRemoteStop(generation));
+        check(touchpad.lifecycle().state() == CapabilityLifecycleState.STOPPED);
+        long retry = touchpad.beginStart().generation();
+        check(!touchpad.completeRemoteStop(generation));
+        check(touchpad.lifecycle().generation() == retry);
+        check(touchpad.completeRemoteStop(retry));
         for (CapabilityLifecycleState owner : List.of(
                 CapabilityLifecycleState.STARTING,
                 CapabilityLifecycleState.ACTIVE,

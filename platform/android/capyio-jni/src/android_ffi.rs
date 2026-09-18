@@ -692,6 +692,22 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                                         .route(command.route_id)
                                         .map_err(|e| e.to_string())?,
                                 );
+                                if touchpad
+                                    && command.action == capyio_protocol::RouteCommandAction::Stop
+                                    && runtime
+                                        .runtime
+                                        .route(command.route_id)
+                                        .map_err(|e| e.to_string())?
+                                        .session_id
+                                        == link.session_id()
+                                {
+                                    // Publish the explicit cancellation reason before
+                                    // changing Route state or waking the data worker.
+                                    secure_touchpad::stop_runtime(
+                                        runtime_handle,
+                                        Some(command.route_id),
+                                    );
+                                }
                                 let route = if touchpad {
                                     link.stage_route_command(&mut runtime.runtime, &command, now_ms)
                                 } else {

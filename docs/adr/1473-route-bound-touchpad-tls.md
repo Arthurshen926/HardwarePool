@@ -39,6 +39,12 @@ can be cancelled, without a second user click or a new proposal after denial.
 First-pair UI and two-ended initiation remain separate integration work, not
 implied by a transport test.
 
+Physical follow-up fixes the Windows local lease conversion: Runtime takes an
+absolute Unix expiry, while wire lease requests take TTLs. Stop is sent before
+closing data; a correlated release denial is treated as already cleaned only
+after the exact peer Route reports Stopped. Android records explicit cancellation
+until its worker closes and completes only the matching lifecycle generation.
+
 ## Dependencies and compatibility
 
 No new third-party dependency or version is added. The private transport uses

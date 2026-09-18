@@ -1,5 +1,50 @@
 # Touchpad closed-loop status — 2026-09-18
 
+## Latest physical follow-up: Y700 connection ownership and native data gate
+
+ADB `100.110.59.35:46493` connected. The process survived the earlier ADB loss.
+An independent application defect was reproduced: leaving an idle unshared
+Activity destroyed the bound Node Service and changed its control port on
+return. ADR 1474 fixes the explicitly published waiting state with the existing
+visible connected-device foreground Service, without manifest changes.
+
+- On device, selecting touchpad publication then pressing Home retained the
+  same Service and control port 39671. `isForeground=true`, `startRequested=true`,
+  and paired mTLS catalog/heartbeat passed with three capabilities. Returning,
+  unpublishing and pressing Home removed that idle Service. No input Route ran
+  during this test. This does not diagnose Android wireless-debugging shutdown.
+- The elevated real VHF diagnostic first exposed a host bug passing a relative
+  TTL to Runtime's absolute-expiry API. Fixed with an absolute timestamp and a
+  regression test. Its next run exposed double-release after data closure;
+  Stop now precedes data teardown, and an exact correlated Denied release is
+  accepted only after authoritative Stopped status. Android distinguishes the
+  explicit remote cancellation from transport failure and ignores stale worker
+  completion when a new generation owns the touchpad.
+- Two final elevated native data gates returned `CAPYIO_TOUCHPAD_DATA_PASSED`
+  after 15-second mTLS runs, without driver installation. Logs (local artifacts):
+  `artifacts/touchpad-route-data-final-20260918.log` and
+  `artifacts/touchpad-route-held-stop-20260918.log`.
+- First gate: Android became Active and automatically displayed the touchpad
+  heading. The UI bridge accepted 20 short contact-motion updates and explicit
+  release. The subsequent read was idle with zero contacts. This exercises the
+  real native receiver but does not independently measure Windows cursor motion.
+- Held-contact follow-up: the long CDP observation exceeded the evaluator's
+  timeout. Native diagnostic completion passed, but the complete held-contact
+  trace was not captured; do not mark that physical acceptance passed. A later
+  UI read showed Failed with zero contacts, not a retained active contact. Its
+  additional lifecycle transition is not attributed to a verified cause.
+- Latest installed APK SHA-256:
+  `87F072B26B63A91EBC3A014B064D4AF06A4C06FA1C5C1E271CFAC085F0A0951B`.
+  Android composition: 283 assertions passed; Lint/build passed. Desktop library:
+  81 passed, 10 physical tests ignored; Clippy, formatting and doc checks passed.
+  Restored touchpad publication to its original false value and removed the
+  temporary `tcp:9223` debugging forward. No Windows driver/policy was changed.
+
+Still required: Windows GUI-path validation, independently observed cursor and
+gestures, abrupt network-loss/held-contact native cleanup, online first pairing,
+tablet-initiated use and Windows confirmation. The complete desired workflow
+is not claimed done. Older sections below retain historical test/build evidence.
+
 ## Latest slice: dynamic encrypted data connection (ADR 1473)
 
 This section supersedes the missing receiver/data-composition notes below;

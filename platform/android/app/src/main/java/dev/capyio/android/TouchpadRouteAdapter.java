@@ -117,11 +117,12 @@ final class TouchpadRouteAdapter {
                 try { NativeTouchpadRecordBridge.nativeRecordTakeClose(handle); }
                 catch (RuntimeException ignored) { failure = PROBLEM_TRANSPORT; }
             }
+            boolean remoteStopped = AndroidNativeTouchpadData.nativeWasStopped(job);
             AndroidNativeTouchpadData.nativeClose(job);
             synchronized (this) {
                 if (active == run) { active = null; worker = null; secureJob = 0; }
             }
-            if (run.stopping() || failure == null) listener.onStopped(run.terminalGeneration());
+            if (run.stopping() || remoteStopped || failure == null) listener.onStopped(run.terminalGeneration());
             else listener.onFailed(run.generation, failure);
         }
     }

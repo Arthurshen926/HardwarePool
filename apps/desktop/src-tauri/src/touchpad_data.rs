@@ -149,6 +149,16 @@ fn admission(
     })
 }
 
+fn sink_lease_expiry(authorization_expiry: u64, now: u64) -> Result<u64, String> {
+    // Runtime accepts an absolute Unix timestamp, unlike wire lease requests
+    // which accept a TTL. Keep the one-second safety margin in that same clock.
+    let expiry = authorization_expiry.saturating_sub(1_000);
+    if expiry <= now {
+        return Err("touchpad authorization has insufficient remaining lifetime".into());
+    }
+    Ok(expiry)
+}
+
 pub(super) fn start(
     node: Arc<Mutex<DesktopNodeState>>,
     dial: &ResolvedControlDial,
@@ -176,10 +186,7 @@ pub(super) fn start(
             .acquire_route_port_lease(
                 remote.id,
                 remote.sink,
-                binding
-                    .expires_at_ms
-                    .saturating_sub(now)
-                    .saturating_sub(1000),
+                sink_lease_expiry(binding.expires_at_ms, now)?,
                 now,
             )
             .map_err(|e| e.to_string())?;
@@ -330,4 +337,21 @@ where
     let _ = ready.send(Ok(()));
     while receiver.receive_next(|| admission(node, binding))? {}
     receiver.close()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sink_lease_expiry;
+
+    #[test]
+    fn local_lease_uses_absolute_expiry_not_a_wire_ttl() {
+        let now = 1_800_000_000_000;
+        assert_eq!(
+            sink_lease_expiry(now + 300_000, now).unwrap(),
+            now + 299_000
+        );
+        assert!(sink_lease_expiry(now + 1_000, now).is_err());
+        assert!(sink_lease_expiry(now - 1, now).is_err());
+        assert!(sink_lease_expiry(0, now).is_err());
+    }
 }

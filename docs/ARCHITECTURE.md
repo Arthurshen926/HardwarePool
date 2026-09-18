@@ -9,6 +9,11 @@ a separate pinned mTLS stream. Starting is not Active: the initial record must
 be acknowledged by the native receiver. The shared UI only requests lifecycle
 actions and renders consent/status; it owns no sockets or certificate material.
 
+ADR 1474 fixes Android waiting-node ownership: explicit Source publication owns
+the existing visible connected-device foreground Service even with no active
+Route. Unpublishing all Sources releases that waiting owner, not active hardware.
+An unshared, idle Node remains Activity-bound until a whole-node switch exists.
+
 ## 1. Architecture objective
 
 CapyIO uses a modular-monolith Node Runtime with selectively isolated Adapters.
