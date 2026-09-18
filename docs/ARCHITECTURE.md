@@ -206,6 +206,12 @@ the canonical directory plus typed credential, exposes the actual bound port,
 and delegates accepted catalog exchange to ADR 1460. The listener does not
 advertise itself; Service/JNI lifecycle must retain it before discovery starts.
 
+ADR 1462 attaches that owner to `AudioNodeService`. JNI binds an ephemeral
+all-interface socket, the Service polls it on a daemon worker, native state
+retains the successful link, and teardown reconciles the Session before Runtime
+destruction. The shared UI reflects authenticated/catalog-connected state, but
+the port is not yet published through discovery.
+
 On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
 dedicated virtual-speaker Broker, privileged cross-session render mapping and
 child lifecycle. ADR 0034 gives ordinary CapyIO Desktop a bounded local

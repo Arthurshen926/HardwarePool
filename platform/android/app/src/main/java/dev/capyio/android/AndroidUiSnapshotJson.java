@@ -46,6 +46,18 @@ public final class AndroidUiSnapshotJson {
             Set<String> selectedCapabilityIds,
             String pairingState,
             int pairedPeerCount) {
+        return encode(catalog, platformVersion, projectVersion, selectedCapabilityIds,
+                pairingState, pairedPeerCount, false);
+    }
+
+    public static String encode(
+            CapabilityCatalogSnapshot catalog,
+            String platformVersion,
+            String projectVersion,
+            Set<String> selectedCapabilityIds,
+            String pairingState,
+            int pairedPeerCount,
+            boolean authenticatedCatalogConnected) {
         if (catalog == null) {
             return encodeDisconnected(platformVersion, projectVersion);
         }
@@ -66,7 +78,7 @@ public final class AndroidUiSnapshotJson {
         appendStringField(json, "backendMode", "android_node");
         json.append(",\"schemaVersion\":5");
         appendStringField(json, "projectVersion", requireText(projectVersion, "project version"));
-        appendControlPlane(json, pairingState, pairedPeerCount);
+        appendControlPlane(json, pairingState, pairedPeerCount, authenticatedCatalogConnected);
         json.append(",\"nodes\":[{");
         appendStringField(json, "id", catalog.nodeId());
         appendStringField(json, "displayName", NODE_NAME);
@@ -81,7 +93,7 @@ public final class AndroidUiSnapshotJson {
         json.append(",\"warnings\":[");
         appendQuoted(json, "Android shared UI controls local audio, camera, IMU, gamepad, haptics and touchpad lifecycles plus bounded input state.");
         json.append(',');
-        appendQuoted(json, "Sharing selection records local publication intent; Routes and remote catalog exchange are not attached yet.");
+        appendQuoted(json, "Sharing selection controls the authenticated catalog; hardware data Routes remain capability-specific.");
         json.append("],\"imuFixture\":null}");
         return json.toString();
     }
@@ -92,7 +104,7 @@ public final class AndroidUiSnapshotJson {
         appendStringField(json, "backendMode", "android_node");
         json.append(",\"schemaVersion\":5");
         appendStringField(json, "projectVersion", requireText(projectVersion, "project version"));
-        appendControlPlane(json, "not_configured", 0);
+        appendControlPlane(json, "not_configured", 0, false);
         json.append(",\"nodes\":[{");
         appendStringField(json, "id", "android.pending");
         appendStringField(json, "displayName", NODE_NAME);
@@ -603,19 +615,24 @@ public final class AndroidUiSnapshotJson {
     private static void appendControlPlane(
             StringBuilder json,
             String pairingState,
-            int pairedPeerCount) {
+            int pairedPeerCount,
+            boolean authenticatedCatalogConnected) {
         json.append(",\"controlPlane\":{")
                 .append("\"schemaVersion\":1")
                 .append(",\"simulated\":false")
                 .append(",\"discoveryState\":\"not_started\"")
                 .append(",\"pairingState\":");
         appendQuoted(json, pairingState);
-        json
-                .append(",\"transportState\":\"not_connected\"")
-                .append(",\"catalogExchangeState\":\"not_connected\"")
+        json.append(",\"transportState\":\"")
+                .append(authenticatedCatalogConnected ? "connected" : "not_connected")
+                .append('"')
+                .append(",\"catalogExchangeState\":\"")
+                .append(authenticatedCatalogConnected ? "active" : "not_connected")
+                .append('"')
                 .append(",\"discoveredCandidateCount\":0")
                 .append(",\"pairedPeerCount\":").append(pairedPeerCount)
-                .append(",\"authenticatedConnectionCount\":0}");
+                .append(",\"authenticatedConnectionCount\":")
+                .append(authenticatedCatalogConnected ? 1 : 0).append('}');
     }
 
     private static void appendStringField(StringBuilder json, String name, String value) {

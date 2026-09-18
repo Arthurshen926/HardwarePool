@@ -1153,6 +1153,13 @@ handle whose typed credential was recovered. Zero or multiple active records
 fail before a server starts. This single-peer restriction is a current security
 boundary, not a claim that the wider directory format is single-peer.
 
+ADR 1462 transfers the recovered typed credential into native listener
+construction and overwrites the temporary Java array afterward. The listener
+and Runtime registries are bounded, non-exported JNI state. Teardown closes the
+authenticated channel and exact Session before Runtime removal. Binding to all
+interfaces does not itself grant access: mutual TLS, leaf pinning and Node
+binding remain mandatory before catalog admission.
+
 ```text
 requesting_node
 providing_node

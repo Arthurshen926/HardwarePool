@@ -93,6 +93,7 @@ public final class AudioNodeService extends Service {
     private TouchpadRouteAdapter touchpadAdapter;
     private AndroidHapticsSinkAdapter hapticsAdapter;
     private AndroidNativeCatalogRuntime catalogRuntime;
+    private AndroidNativeControlListener controlListener;
     private AndroidPairingDirectoryStore pairingDirectoryStore;
     private byte[] pairedDirectoryJson;
     private String pairingStoreState = "not_configured";
@@ -168,19 +169,29 @@ public final class AudioNodeService extends Service {
         super.onCreate();
         nodeId = NodeIdentityStore.loadOrCreate(this);
         pairingDirectoryStore = new AndroidPairingDirectoryStore(this, nodeId);
+        byte[] pendingControlCredential = null;
         try {
             pairedDirectoryJson = pairingDirectoryStore.load();
             pairedPeerCount = pairingDirectoryStore.peerCount(pairedDirectoryJson);
             AndroidCredentialStore credentialStore = new AndroidCredentialStore(this);
-            for (String handle : pairingDirectoryStore.activeCredentialHandles(
-                    pairedDirectoryJson)) {
+            String[] activeHandles = pairingDirectoryStore.activeCredentialHandles(
+                    pairedDirectoryJson);
+            for (String handle : activeHandles) {
                 byte[] credential = credentialStore.load(handle);
-                java.util.Arrays.fill(credential, (byte) 0);
+                if (activeHandles.length == 1) {
+                    pendingControlCredential = credential;
+                } else {
+                    java.util.Arrays.fill(credential, (byte) 0);
+                }
             }
             pairingStoreState = "ready";
         } catch (java.io.IOException
                 | AndroidCredentialStore.CredentialStoreException
                 | RuntimeException unavailable) {
+            if (pendingControlCredential != null) {
+                java.util.Arrays.fill(pendingControlCredential, (byte) 0);
+                pendingControlCredential = null;
+            }
             pairedDirectoryJson = null;
             pairedPeerCount = 0;
             pairingStoreState = "failed";
@@ -272,6 +283,18 @@ public final class AudioNodeService extends Service {
                 listenerFor(AudioCapabilityKind.SPEAKER_SINK), speakerConfig);
         nativeCatalogJson = publicationCatalogJson();
         catalogRuntime = new AndroidNativeCatalogRuntime(nativeCatalogJson);
+        if (pendingControlCredential != null && pairedDirectoryJson != null) {
+            try {
+                controlListener = new AndroidNativeControlListener(
+                        catalogRuntime, nodeId, pairedDirectoryJson, pendingControlCredential);
+            } catch (RuntimeException unavailable) {
+                pairingStoreState = "failed";
+                pairedPeerCount = 0;
+                pairedDirectoryJson = null;
+            } finally {
+                java.util.Arrays.fill(pendingControlCredential, (byte) 0);
+            }
+        }
     }
 
     @Override
@@ -352,6 +375,10 @@ public final class AudioNodeService extends Service {
         }
         hapticsAdapter.stop();
         controllerRouteAdapter.stop();
+        if (controlListener != null) {
+            controlListener.close();
+            controlListener = null;
+        }
         if (catalogRuntime != null) {
             catalogRuntime.close();
             catalogRuntime = null;
@@ -867,6 +894,10 @@ public final class AudioNodeService extends Service {
 
         public int pairedPeerCount() {
             return pairedPeerCount;
+        }
+
+        public boolean authenticatedCatalogConnected() {
+            return controlListener != null && controlListener.connected();
         }
 
         public CapabilityCatalogSnapshot publicationCatalog() {

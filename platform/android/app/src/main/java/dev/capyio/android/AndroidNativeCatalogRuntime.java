@@ -27,6 +27,11 @@ public final class AndroidNativeCatalogRuntime implements AutoCloseable {
         return nativeCapabilityCount(handle);
     }
 
+    synchronized long nativeHandle() {
+        requireOpen();
+        return handle;
+    }
+
     @Override
     public synchronized void close() {
         if (handle != 0) {

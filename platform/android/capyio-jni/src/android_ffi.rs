@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
+    net::{Ipv4Addr, TcpListener},
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     sync::{
@@ -18,11 +19,12 @@ use jni::{
 };
 
 use crate::{
-    AndroidCatalogRuntimeV1, AndroidMotionDtoV1, AndroidTouchpadBridgeConfigV1,
-    AndroidTouchpadPacketSessionV1, AndroidTouchpadRecordSessionV1, AndroidTouchpadRouteConfigV1,
-    android_pairing_directory_active_credential_handles, android_pairing_directory_peer_count,
-    canonicalize_android_pairing_directory,
+    AndroidCatalogRuntimeV1, AndroidControlListenerV1, AndroidMotionDtoV1,
+    AndroidTouchpadBridgeConfigV1, AndroidTouchpadPacketSessionV1, AndroidTouchpadRecordSessionV1,
+    AndroidTouchpadRouteConfigV1, android_pairing_directory_active_credential_handles,
+    android_pairing_directory_peer_count, canonicalize_android_pairing_directory,
 };
+use capyio_control_link::CatalogControlLink;
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlCredential_nativeValidate(
@@ -192,7 +194,19 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativePairingDirectory_nat
 
 static NEXT_CATALOG_HANDLE: AtomicU64 = AtomicU64::new(1);
 static CATALOG_RUNTIMES: OnceLock<Mutex<BTreeMap<u64, AndroidCatalogRuntimeV1>>> = OnceLock::new();
+static NEXT_CONTROL_LISTENER_HANDLE: AtomicU64 = AtomicU64::new(1);
+static CONTROL_LISTENERS: OnceLock<Mutex<BTreeMap<u64, NativeControlListener>>> = OnceLock::new();
 const MAX_CATALOG_RUNTIMES: usize = 4;
+const MAX_CONTROL_LISTENERS: usize = 4;
+
+struct NativeControlListener {
+    listener: AndroidControlListenerV1,
+    link: Option<CatalogControlLink>,
+}
+
+fn control_listeners() -> &'static Mutex<BTreeMap<u64, NativeControlListener>> {
+    CONTROL_LISTENERS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
 
 fn catalog_runtimes() -> &'static Mutex<BTreeMap<u64, AndroidCatalogRuntimeV1>> {
     CATALOG_RUNTIMES.get_or_init(|| Mutex::new(BTreeMap::new()))
@@ -214,6 +228,228 @@ fn allocate_catalog_handle() -> Result<u64, String> {
                 .filter(|next| *next <= i64::MAX as u64)
         })
         .map_err(|_| "native catalog Runtime handle space exhausted".to_owned())
+}
+
+fn allocate_control_listener_handle() -> Result<u64, String> {
+    NEXT_CONTROL_LISTENER_HANDLE
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |handle| {
+            handle
+                .checked_add(1)
+                .filter(|next| *next <= i64::MAX as u64)
+        })
+        .map_err(|_| "native control listener handle space exhausted".to_owned())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nativeCreate(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    local_node_id: JString<'_>,
+    directory_json: JByteArray<'_>,
+    encoded_credential: JByteArray<'_>,
+) -> jlong {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<_> {
+            let result = catch_unwind(AssertUnwindSafe(|| -> Result<jlong, String> {
+                let directory = pairing_directory_bytes(env, &directory_json)?;
+                if encoded_credential.is_null() {
+                    return Err("control credential bytes must not be null".to_owned());
+                }
+                let credential_length = encoded_credential
+                    .len(env)
+                    .map_err(|error| error.to_string())?;
+                if credential_length
+                    > capyio_control_credentials::MAX_CONTROL_CREDENTIAL_BUNDLE_BYTES
+                {
+                    return Err("control credential exceeds its bound".to_owned());
+                }
+                let mut credential = env
+                    .convert_byte_array(&encoded_credential)
+                    .map_err(|error| error.to_string())?;
+                let socket = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))
+                    .map_err(|error| error.to_string())?;
+                socket
+                    .set_nonblocking(true)
+                    .map_err(|error| error.to_string())?;
+                let listener = AndroidControlListenerV1::from_listener(
+                    socket,
+                    &string(env, local_node_id)?,
+                    &directory,
+                    &credential,
+                    std::time::Duration::from_secs(5),
+                )
+                .map_err(|error| error.to_string());
+                credential.fill(0);
+                let listener = listener?;
+                let handle = allocate_control_listener_handle()?;
+                let mut listeners = control_listeners()
+                    .lock()
+                    .map_err(|_| "native control listener registry is poisoned".to_owned())?;
+                if listeners.len() >= MAX_CONTROL_LISTENERS {
+                    return Err("native control listener registry is full".to_owned());
+                }
+                listeners.insert(
+                    handle,
+                    NativeControlListener {
+                        listener,
+                        link: None,
+                    },
+                );
+                i64::try_from(handle)
+                    .map_err(|_| "native control listener handle exceeds signed long".to_owned())
+            }));
+            Ok(match result {
+                Ok(Ok(handle)) => handle,
+                Ok(Err(error)) => {
+                    throw(env, "java/lang/IllegalArgumentException", error);
+                    0
+                }
+                Err(_) => {
+                    throw(
+                        env,
+                        "java/lang/IllegalStateException",
+                        "native control listener creation panicked",
+                    );
+                    0
+                }
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nativePort(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jint {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<_> {
+            let result = catch_unwind(AssertUnwindSafe(|| -> Result<jint, String> {
+                let handle = catalog_handle(handle)?;
+                let listeners = control_listeners()
+                    .lock()
+                    .map_err(|_| "native control listener registry is poisoned".to_owned())?;
+                let port = listeners
+                    .get(&handle)
+                    .ok_or_else(|| "unknown native control listener handle".to_owned())?
+                    .listener
+                    .local_addr()
+                    .map_err(|error| error.to_string())?
+                    .port();
+                Ok(i32::from(port))
+            }));
+            Ok(match result {
+                Ok(Ok(port)) => port,
+                Ok(Err(error)) => {
+                    throw(env, "java/lang/IllegalStateException", error);
+                    0
+                }
+                Err(_) => {
+                    throw(
+                        env,
+                        "java/lang/IllegalStateException",
+                        "native control listener port lookup panicked",
+                    );
+                    0
+                }
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nativeTryAccept(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    listener_handle: jlong,
+    runtime_handle: jlong,
+) -> jboolean {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<_> {
+            let result = catch_unwind(AssertUnwindSafe(|| -> Result<bool, String> {
+                let listener_handle = catalog_handle(listener_handle)?;
+                let runtime_handle = catalog_handle(runtime_handle)?;
+                let mut listeners = control_listeners()
+                    .lock()
+                    .map_err(|_| "native control listener registry is poisoned".to_owned())?;
+                let owner = listeners
+                    .get_mut(&listener_handle)
+                    .ok_or_else(|| "unknown native control listener handle".to_owned())?;
+                if owner.link.is_some() {
+                    return Ok(true);
+                }
+                let mut runtimes = catalog_runtimes()
+                    .lock()
+                    .map_err(|_| "native catalog Runtime registry is poisoned".to_owned())?;
+                let runtime = runtimes
+                    .get_mut(&runtime_handle)
+                    .ok_or_else(|| "unknown native catalog Runtime handle".to_owned())?;
+                if let Some(link) = owner
+                    .listener
+                    .try_accept_and_exchange(runtime)
+                    .map_err(|error| error.to_string())?
+                {
+                    owner.link = Some(link);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }));
+            Ok(match result {
+                Ok(Ok(connected)) => connected,
+                Ok(Err(error)) => {
+                    throw(env, "java/lang/IllegalStateException", error);
+                    false
+                }
+                Err(_) => {
+                    throw(
+                        env,
+                        "java/lang/IllegalStateException",
+                        "native control listener accept panicked",
+                    );
+                    false
+                }
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nativeClose(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    listener_handle: jlong,
+    runtime_handle: jlong,
+) {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<_> {
+            let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+                let listener_handle = catalog_handle(listener_handle)?;
+                let runtime_handle = catalog_handle(runtime_handle)?;
+                let mut owner = control_listeners()
+                    .lock()
+                    .map_err(|_| "native control listener registry is poisoned".to_owned())?
+                    .remove(&listener_handle)
+                    .ok_or_else(|| "unknown native control listener handle".to_owned())?;
+                if let Some(link) = owner.link.as_mut() {
+                    if let Some(runtime) = catalog_runtimes()
+                        .lock()
+                        .map_err(|_| "native catalog Runtime registry is poisoned".to_owned())?
+                        .get_mut(&runtime_handle)
+                    {
+                        link.close_and_reconcile(&mut runtime.runtime)
+                            .map_err(|error| error.to_string())?;
+                    }
+                }
+                Ok(())
+            }));
+            if let Ok(Err(error)) = result {
+                throw(env, "java/lang/IllegalStateException", error);
+            }
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 thread_local! {

@@ -345,6 +345,11 @@ public final class AndroidCapabilityModulesContractTest {
                 catalog, "16", "0.4.3-dev", java.util.Set.of(), "ready", 0);
         check(pairingReady.contains("\"pairingState\":\"ready\""));
         check(pairingReady.contains("\"pairedPeerCount\":0"));
+        String controlConnected = AndroidUiSnapshotJson.encode(
+                catalog, "16", "0.4.3-dev", java.util.Set.of(), "ready", 1, true);
+        check(controlConnected.contains("\"transportState\":\"connected\""));
+        check(controlConnected.contains("\"catalogExchangeState\":\"active\""));
+        check(controlConnected.contains("\"authenticatedConnectionCount\":1"));
         String pairingFailed = AndroidUiSnapshotJson.encode(
                 catalog, "16", "0.4.3-dev", java.util.Set.of(), "failed", 0);
         check(pairingFailed.contains("\"pairingState\":\"failed\""));

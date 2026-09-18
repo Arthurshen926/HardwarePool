@@ -210,6 +210,35 @@ impl AndroidControlListenerV1 {
             )
             .map_err(AndroidControlListenerError::Runtime)
     }
+
+    pub fn try_accept_and_exchange(
+        &self,
+        runtime: &mut AndroidCatalogRuntimeV1,
+    ) -> Result<Option<CatalogControlLink>, AndroidControlListenerError> {
+        let channel = match self.server.accept() {
+            Ok(channel) => channel,
+            Err(ControlTlsError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                return Ok(None);
+            }
+            Err(error) => return Err(AndroidControlListenerError::Transport(error)),
+        };
+        let local = runtime.snapshot().local_node;
+        let selected = local
+            .capabilities
+            .iter()
+            .filter(|(_, capability)| {
+                capability
+                    .ports
+                    .values()
+                    .any(|port| port.direction == capyio_core::PortDirection::Source)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        runtime
+            .admit_accepted_catalog_exchange(channel, self.paired_display_name.clone(), &selected)
+            .map(Some)
+            .map_err(AndroidControlListenerError::Runtime)
+    }
 }
 
 #[derive(Debug)]

@@ -71,6 +71,11 @@ listener constructor, canonical pairing selection and typed credential decode.
 It also proves zero/multiple active records fail closed. See
 `CAPY_ANDROID_CONTROL_LISTENER_1461_REPORT.md`.
 
+ADR 1462 makes the full Android gate compile/package the JNI registry, Service
+worker and teardown ordering. Shared snapshot contracts cover disconnected and
+authenticated catalog states. Physical accept and teardown remain device/peer
+tests; see `CAPY_ANDROID_SERVICE_CONTROL_1462_REPORT.md`.
+
 ADR 1453 tests exact typed-bundle round trips and rejection of malformed,
 truncated, extended, empty, excessive-chain and oversized input. Windows tests
 exercise a real DPAPI typed round trip and reject protected arbitrary plaintext;
