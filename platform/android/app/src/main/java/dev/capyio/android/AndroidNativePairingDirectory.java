@@ -19,5 +19,18 @@ final class AndroidNativePairingDirectory {
         return result;
     }
 
+    static int peerCount(String localNodeId, byte[] directoryJson) {
+        if (localNodeId == null || directoryJson == null) {
+            throw new IllegalArgumentException("paired directory arguments must not be null");
+        }
+        int result = nativePeerCount(localNodeId, directoryJson);
+        if (result < 0) {
+            throw new IllegalStateException("native paired-directory count returned invalid value");
+        }
+        return result;
+    }
+
     private static native byte[] nativeCanonicalize(String localNodeId, byte[] directoryJson);
+
+    private static native int nativePeerCount(String localNodeId, byte[] directoryJson);
 }

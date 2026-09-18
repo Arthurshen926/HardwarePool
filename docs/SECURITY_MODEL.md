@@ -1084,6 +1084,12 @@ and oversized input fail before replacement; corrupt stored content never
 becomes an empty trust state. The Service has not admitted this store, so the
 primitive itself grants no peer access and performs no credential lookup.
 
+ADR 1452 lets the non-exported Android Service retain only a Rust-canonicalized
+document and expose its state/count through the existing local Binder. Failed
+load retains no partially accepted record and does not fall back to empty.
+`ready` with zero peers is storage availability, not trust; credential lookup,
+TLS, discovery and Sessions remain inactive.
+
 ```text
 requesting_node
 providing_node

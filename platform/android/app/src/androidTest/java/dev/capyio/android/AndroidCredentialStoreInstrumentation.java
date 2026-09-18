@@ -61,6 +61,7 @@ public final class AndroidCredentialStoreInstrumentation extends Instrumentation
             store.commit(valid.getBytes(StandardCharsets.UTF_8));
             byte[] committed = store.load();
             requireEquals(valid, new String(committed, StandardCharsets.UTF_8));
+            require(store.peerCount(committed) == 1, "paired peer count must be one");
 
             try {
                 store.commit("{}".getBytes(StandardCharsets.UTF_8));

@@ -93,6 +93,10 @@ public final class AudioNodeService extends Service {
     private TouchpadRouteAdapter touchpadAdapter;
     private AndroidHapticsSinkAdapter hapticsAdapter;
     private AndroidNativeCatalogRuntime catalogRuntime;
+    private AndroidPairingDirectoryStore pairingDirectoryStore;
+    private byte[] pairedDirectoryJson;
+    private String pairingStoreState = "not_configured";
+    private int pairedPeerCount;
     private String nativeCatalogJson;
     private String nodeId;
     private HardwarePresence touchSurfacePresence;
@@ -163,6 +167,16 @@ public final class AudioNodeService extends Service {
     public void onCreate() {
         super.onCreate();
         nodeId = NodeIdentityStore.loadOrCreate(this);
+        pairingDirectoryStore = new AndroidPairingDirectoryStore(this, nodeId);
+        try {
+            pairedDirectoryJson = pairingDirectoryStore.load();
+            pairedPeerCount = pairingDirectoryStore.peerCount(pairedDirectoryJson);
+            pairingStoreState = "ready";
+        } catch (java.io.IOException | RuntimeException unavailable) {
+            pairedDirectoryJson = null;
+            pairedPeerCount = 0;
+            pairingStoreState = "failed";
+        }
         AndroidHardwareInventory inventory = AndroidHardwareInventory.probe(this);
         touchSurfacePresence = inventory.touchSurfacePresence();
         capabilityRegistry = AndroidCapabilityModules.createRegistry(
@@ -335,6 +349,10 @@ public final class AudioNodeService extends Service {
             catalogRuntime = null;
             nativeCatalogJson = null;
         }
+        pairingDirectoryStore = null;
+        pairedDirectoryJson = null;
+        pairedPeerCount = 0;
+        pairingStoreState = "not_configured";
         stateListener = null;
         super.onDestroy();
     }
@@ -833,6 +851,14 @@ public final class AudioNodeService extends Service {
 
         public java.util.Set<String> selectedSharedCapabilityIds() {
             return sharingSelection.snapshot();
+        }
+
+        public String pairingStoreState() {
+            return pairingStoreState;
+        }
+
+        public int pairedPeerCount() {
+            return pairedPeerCount;
         }
 
         public CapabilityCatalogSnapshot publicationCatalog() {

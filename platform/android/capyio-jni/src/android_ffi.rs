@@ -20,8 +20,23 @@ use jni::{
 use crate::{
     AndroidCatalogRuntimeV1, AndroidMotionDtoV1, AndroidTouchpadBridgeConfigV1,
     AndroidTouchpadPacketSessionV1, AndroidTouchpadRecordSessionV1, AndroidTouchpadRouteConfigV1,
-    canonicalize_android_pairing_directory,
+    android_pairing_directory_peer_count, canonicalize_android_pairing_directory,
 };
+
+fn pairing_directory_bytes(
+    env: &mut Env<'_>,
+    directory_json: &JByteArray<'_>,
+) -> Result<Vec<u8>, String> {
+    if directory_json.is_null() {
+        return Err("paired directory bytes must not be null".to_owned());
+    }
+    let length = directory_json.len(env).map_err(|error| error.to_string())?;
+    if length > capyio_pairing::MAX_PAIRED_DIRECTORY_JSON_BYTES {
+        return Err("paired directory exceeds its bound".to_owned());
+    }
+    env.convert_byte_array(directory_json)
+        .map_err(|error| error.to_string())
+}
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_capyio_android_AndroidNativePairingDirectory_nativeCanonicalize(
@@ -33,16 +48,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativePairingDirectory_nat
     unowned_env
         .with_env(|env| -> jni::errors::Result<_> {
             let result = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<u8>, String> {
-                if directory_json.is_null() {
-                    return Err("paired directory bytes must not be null".to_owned());
-                }
-                let length = directory_json.len(env).map_err(|error| error.to_string())?;
-                if length > capyio_pairing::MAX_PAIRED_DIRECTORY_JSON_BYTES {
-                    return Err("paired directory exceeds its bound".to_owned());
-                }
-                let json = env
-                    .convert_byte_array(&directory_json)
-                    .map_err(|error| error.to_string())?;
+                let json = pairing_directory_bytes(env, &directory_json)?;
                 canonicalize_android_pairing_directory(&string(env, local_node_id)?, &json)
                     .map_err(|error| error.to_string())
             }));
@@ -59,6 +65,41 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativePairingDirectory_nat
                         "native paired-directory bridge panicked",
                     );
                     ptr::null_mut()
+                }
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativePairingDirectory_nativePeerCount(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    local_node_id: JString<'_>,
+    directory_json: JByteArray<'_>,
+) -> jint {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<_> {
+            let result = catch_unwind(AssertUnwindSafe(|| -> Result<jint, String> {
+                let json = pairing_directory_bytes(env, &directory_json)?;
+                let count =
+                    android_pairing_directory_peer_count(&string(env, local_node_id)?, &json)
+                        .map_err(|error| error.to_string())?;
+                i32::try_from(count).map_err(|_| "paired peer count exceeds jint".to_owned())
+            }));
+            Ok(match result {
+                Ok(Ok(count)) => count,
+                Ok(Err(error)) => {
+                    throw(env, "java/lang/IllegalArgumentException", error);
+                    -1
+                }
+                Err(_) => {
+                    throw(
+                        env,
+                        "java/lang/IllegalStateException",
+                        "native paired-directory bridge panicked",
+                    );
+                    -1
                 }
             })
         })

@@ -341,6 +341,13 @@ public final class AndroidCapabilityModulesContractTest {
         check(occurrences(json, "\"selectableForSharing\":false") == 3);
         check(occurrences(json, "\"selectedForSharing\":false") == 7);
         check(json.endsWith("\"imuFixture\":null}"));
+        String pairingReady = AndroidUiSnapshotJson.encode(
+                catalog, "16", "0.4.3-dev", java.util.Set.of(), "ready", 0);
+        check(pairingReady.contains("\"pairingState\":\"ready\""));
+        check(pairingReady.contains("\"pairedPeerCount\":0"));
+        String pairingFailed = AndroidUiSnapshotJson.encode(
+                catalog, "16", "0.4.3-dev", java.util.Set.of(), "failed", 0);
+        check(pairingFailed.contains("\"pairingState\":\"failed\""));
         check("\"a\\\"b\\\\c\\n\\ud83d\\ude00\"".equals(
                 AndroidUiSnapshotJson.encodeStringForContractTest("a\"b\\c\n\ud83d\ude00")));
 

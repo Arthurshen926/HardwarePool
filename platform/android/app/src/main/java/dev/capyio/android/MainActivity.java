@@ -559,7 +559,9 @@ public final class MainActivity extends Activity {
                     current.capabilityCatalog(),
                     Build.VERSION.RELEASE,
                     BuildConfig.VERSION_NAME,
-                    current.selectedSharedCapabilityIds());
+                    current.selectedSharedCapabilityIds(),
+                    current.pairingStoreState(),
+                    current.pairedPeerCount());
         }
 
         @JavascriptInterface

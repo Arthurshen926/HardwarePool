@@ -35,18 +35,38 @@ public final class AndroidUiSnapshotJson {
             String platformVersion,
             String projectVersion,
             Set<String> selectedCapabilityIds) {
+        return encode(catalog, platformVersion, projectVersion, selectedCapabilityIds,
+                "not_configured", 0);
+    }
+
+    public static String encode(
+            CapabilityCatalogSnapshot catalog,
+            String platformVersion,
+            String projectVersion,
+            Set<String> selectedCapabilityIds,
+            String pairingState,
+            int pairedPeerCount) {
         if (catalog == null) {
             return encodeDisconnected(platformVersion, projectVersion);
         }
         if (selectedCapabilityIds == null) {
             throw new IllegalArgumentException("Selected Capability IDs are required");
         }
+        if (!("not_configured".equals(pairingState)
+                || "ready".equals(pairingState)
+                || "failed".equals(pairingState))) {
+            throw new IllegalArgumentException("Pairing store state is invalid");
+        }
+        if (pairedPeerCount < 0 || pairedPeerCount > 64
+                || (!"ready".equals(pairingState) && pairedPeerCount != 0)) {
+            throw new IllegalArgumentException("Paired peer count is invalid");
+        }
         StringBuilder json = new StringBuilder(4096);
         json.append('{');
         appendStringField(json, "backendMode", "android_node");
         json.append(",\"schemaVersion\":5");
         appendStringField(json, "projectVersion", requireText(projectVersion, "project version"));
-        appendControlPlane(json);
+        appendControlPlane(json, pairingState, pairedPeerCount);
         json.append(",\"nodes\":[{");
         appendStringField(json, "id", catalog.nodeId());
         appendStringField(json, "displayName", NODE_NAME);
@@ -72,7 +92,7 @@ public final class AndroidUiSnapshotJson {
         appendStringField(json, "backendMode", "android_node");
         json.append(",\"schemaVersion\":5");
         appendStringField(json, "projectVersion", requireText(projectVersion, "project version"));
-        appendControlPlane(json);
+        appendControlPlane(json, "not_configured", 0);
         json.append(",\"nodes\":[{");
         appendStringField(json, "id", "android.pending");
         appendStringField(json, "displayName", NODE_NAME);
@@ -580,16 +600,21 @@ public final class AndroidUiSnapshotJson {
         json.append(",\"routes\":[],\"adapters\":[],\"events\":[]");
     }
 
-    private static void appendControlPlane(StringBuilder json) {
+    private static void appendControlPlane(
+            StringBuilder json,
+            String pairingState,
+            int pairedPeerCount) {
         json.append(",\"controlPlane\":{")
                 .append("\"schemaVersion\":1")
                 .append(",\"simulated\":false")
                 .append(",\"discoveryState\":\"not_started\"")
-                .append(",\"pairingState\":\"not_configured\"")
+                .append(",\"pairingState\":");
+        appendQuoted(json, pairingState);
+        json
                 .append(",\"transportState\":\"not_connected\"")
                 .append(",\"catalogExchangeState\":\"not_connected\"")
                 .append(",\"discoveredCandidateCount\":0")
-                .append(",\"pairedPeerCount\":0")
+                .append(",\"pairedPeerCount\":").append(pairedPeerCount)
                 .append(",\"authenticatedConnectionCount\":0}");
     }
 

@@ -41,6 +41,10 @@ final class AndroidPairingDirectoryStore {
         return AndroidNativePairingDirectory.canonicalize(localNodeId, stored);
     }
 
+    int peerCount(byte[] canonicalDirectoryJson) {
+        return AndroidNativePairingDirectory.peerCount(localNodeId, canonicalDirectoryJson);
+    }
+
     void commit(byte[] directoryJson) throws IOException {
         if (directoryJson == null || directoryJson.length > MAX_DIRECTORY_BYTES) {
             throw new IllegalArgumentException("paired directory exceeds its bound");

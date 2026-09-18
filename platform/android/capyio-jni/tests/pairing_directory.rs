@@ -1,4 +1,7 @@
-use capyio_android_jni::{AndroidPairingDirectoryError, canonicalize_android_pairing_directory};
+use capyio_android_jni::{
+    AndroidPairingDirectoryError, android_pairing_directory_peer_count,
+    canonicalize_android_pairing_directory,
+};
 use capyio_core::NodeId;
 
 #[test]
@@ -13,6 +16,10 @@ fn empty_directory_is_canonical_and_stable() {
     assert_eq!(
         canonicalize_android_pairing_directory(&local.to_string(), &canonical).unwrap(),
         canonical
+    );
+    assert_eq!(
+        android_pairing_directory_peer_count(&local.to_string(), &canonical).unwrap(),
+        0
     );
 }
 

@@ -64,6 +64,17 @@ pub fn canonicalize_android_pairing_directory(
         .map_err(AndroidPairingDirectoryError::Directory)
 }
 
+pub fn android_pairing_directory_peer_count(
+    local_node_id: &str,
+    json: &[u8],
+) -> Result<usize, AndroidPairingDirectoryError> {
+    let local_node_id = NodeId::from_str(local_node_id)
+        .map_err(|_| AndroidPairingDirectoryError::InvalidLocalNodeId)?;
+    PairedPeerDirectory::decode_json(local_node_id, json)
+        .map(|directory| directory.peers().len())
+        .map_err(AndroidPairingDirectoryError::Directory)
+}
+
 #[derive(Debug)]
 pub enum AndroidCatalogRuntimeError {
     Catalog(AndroidCatalogProjectionError),

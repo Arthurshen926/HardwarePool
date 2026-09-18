@@ -167,8 +167,13 @@ directory or establish a connection. See ADR 1450.
 `AndroidPairingDirectoryStore` owns the matching no-backup `AtomicFile`, but
 delegates all trust-document interpretation through a byte-array JNI boundary
 to the shared Rust `capyio-pairing` decoder. An absent file is read-only empty;
-accepted writes are canonical schema-1 JSON. The ordinary Service does not yet
-admit this state or resolve its handles. See ADR 1451.
+accepted writes are canonical schema-1 JSON. See ADR 1451.
+
+ADR 1452 makes `AudioNodeService` the read-only application owner of those
+canonical bytes. Startup binds them to the stable Android Node UUID and exposes
+only store readiness and bounded peer count to the shared UI. Corruption reports
+failed while local hardware remains usable. No credential is resolved and no
+connection is opened merely because the store is ready.
 
 On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
 dedicated virtual-speaker Broker, privileged cross-session render mapping and

@@ -22,6 +22,11 @@ an isolated `AtomicFile` root. It covers absent read-only startup, canonical
 commit/reload, rejection without replacement, stored corruption and cleanup.
 The result is recorded in `CAPY_ANDROID_PAIRING_DIRECTORY_1451_REPORT.md`.
 
+ADR 1452 adds schema-5 contract cases for ready/failed states and a physical
+WebView readback after Service restart. The readback must show ready/zero peers
+while transport and catalog exchange remain disconnected. See
+`CAPY_ANDROID_PAIRING_HOST_1452_REPORT.md`.
+
 ADR 1447 adds Testkit local-catalog replacement cases and an Android JNI host
 test with an existing peer/Session. They verify identity/ownership rejection,
 idempotent updates, independent Route preservation, epoch invalidation, affected
@@ -127,6 +132,8 @@ Frontend uses `corepack pnpm typecheck` and `corepack pnpm build`.
   key/file without adding an application permission;
 - Android paired-directory tests retain the shared Rust schema across JNI and
   prove atomic isolated-device persistence without enrolling a peer;
+- Android Service startup owns the readable canonical directory and projects
+  ready/failed plus bounded count without implying a connection;
 - discovery ingress counts malformed frames against its fixed per-window rate
   budget, rejects backward time and admits only exact records;
 - the explicit UDP host fixes private-scope multicast address, dynamic/private
