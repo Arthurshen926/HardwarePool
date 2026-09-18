@@ -44,6 +44,30 @@ The temporary WebView inspection endpoint listened only on loopback and was
 closed with the test process after checking the remote page; no persistent
 debugging environment variable was configured.
 
+An elevated user retry later reported the same Node ID under an unexpected
+display name and a TLS `BadSignature`, while the persisted pairing directory
+still named `Lenovo Y700`. Read-only process inspection proved the elevated GUI
+ran as the same Windows user with the same executable and `LOCALAPPDATA` base.
+The exact elevated CLI verification then authenticated and received all three
+capabilities, so neither certificate replacement nor relaxed validation is
+justified. The remaining GUI-only pre-handshake operation was native VHF
+interface discovery. Control connection now authenticates the peer first and
+only then probes/registers the local touchpad Sink before preparing the catalog.
+This enforces a cleaner trust boundary and prevents failed endpoints from
+triggering driver discovery. It was not established as the concrete cause.
+
+The later endpoint audit established that `100.110.59.35:40657` was the current
+Android wireless-debugging/ADB endpoint, while the visible CapyIO Android page
+reported control port `43193`. The rebuilt executable failed closed against the
+ADB port (it is not the CapyIO protocol) and authenticated against `43193`,
+receiving three capabilities. Windows and Android non-secret pairing directory
+records also carry the same `pairedAtMs` value, proving they came from the same
+invitation. The certificate-error UI now explains that `BadSignature` can mean
+the user reached a different TLS service and asks for the CapyIO control port
+before suggesting pairing repair. The exact port entered in the earlier failing
+elevated GUI was not retained, so this is strong endpoint evidence rather than
+a claim that the historical click was directly observed.
+
 ## Connection timeout hotfix (ADR 1475)
 
 The user's repeated Windows timeout was reproduced against the actual Android

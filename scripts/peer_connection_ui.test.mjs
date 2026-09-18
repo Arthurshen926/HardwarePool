@@ -26,7 +26,7 @@ test('connection errors distinguish credentials, trust, endpoint and transport w
     ['manual endpoint belongs to a revoked Node', '吊销'],
     ['manual control endpoint is invalid', '无线调试端口'],
     ['authenticated control connection failed: refused', '不是 ADB 端口'],
-    ['authenticated control connection failed: invalid peer certificate: BadSignature', '配对证书校验失败'],
+    ['authenticated control connection failed: invalid peer certificate: BadSignature', '不是 Android 无线调试/ADB 端口'],
     ['pairing directory refresh failed: malformed JSON', '未使用旧凭据'],
     ['peer already has an authenticated control connection', '已经连接'],
     ['unexpected error', '下方原因'],

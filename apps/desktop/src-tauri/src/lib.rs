@@ -1903,10 +1903,6 @@ fn connect_control_plan(
         .snapshot()
         .local_node
         .id;
-    {
-        let mut node = state.node.lock().map_err(|_| "Node state lock poisoned")?;
-        touchpad_data::install_catalog(&mut node.runtime)?;
-    }
     let bundle = plan
         .store
         .load_control_credential(&plan.candidate.credential_handle)
@@ -1925,6 +1921,13 @@ fn connect_control_plan(
         expected_nodes,
     )
     .map_err(|error| format!("authenticated control connection failed: {error}"))?;
+    // Authenticate the remote endpoint before probing the local VHF-backed
+    // projection. Besides minimizing failed-connection side effects, this keeps
+    // platform driver discovery outside the TLS credential/signature path.
+    {
+        let mut node = state.node.lock().map_err(|_| "Node state lock poisoned")?;
+        touchpad_data::install_catalog(&mut node.runtime)?;
+    }
     let selected = state
         .local_shared_capabilities
         .lock()
