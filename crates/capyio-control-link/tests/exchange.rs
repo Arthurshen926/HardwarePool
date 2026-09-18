@@ -1,8 +1,9 @@
 use capyio_control_host::project_publication_catalog;
 use capyio_control_link::{CatalogControlLink, CatalogLinkError};
 use capyio_control_tls::{
-    AuthenticatedControlClientChannel, AuthenticatedControlServer, ControlTlsBinding,
-    ControlTlsClientIdentity, ControlTlsEndpoint, ControlTlsServerIdentity,
+    AuthenticatedControlClientChannel, AuthenticatedControlServer,
+    AuthenticatedControlServerChannel, ControlTlsBinding, ControlTlsClientIdentity,
+    ControlTlsEndpoint, ControlTlsNodeBinding, ControlTlsServerIdentity,
 };
 use capyio_core::{NodeDescriptor, SessionId};
 use capyio_runtime::NodeRuntime;
@@ -39,6 +40,39 @@ fn connected_pair() -> (
         windows,
         android,
     )
+}
+
+fn fresh_raw_pair() -> (
+    AuthenticatedControlServerChannel,
+    AuthenticatedControlClientChannel,
+    NodeDescriptor,
+    NodeDescriptor,
+) {
+    let windows = windows_node();
+    let android = android_node();
+    let nodes = ControlTlsNodeBinding::new(windows.id, android.id).unwrap();
+    let (server_identity, client_identity) = identities();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = AuthenticatedControlServer::from_listener_fresh_session(
+        listener,
+        server_identity,
+        nodes,
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let worker = thread::spawn(move || server.accept().unwrap());
+    let client = AuthenticatedControlClientChannel::connect_fresh_session(
+        ControlTlsEndpoint {
+            address,
+            io_timeout: Duration::from_secs(2),
+        },
+        "localhost",
+        client_identity,
+        nodes,
+    )
+    .unwrap();
+    (worker.join().unwrap(), client, windows, android)
 }
 
 fn connected_raw_pair() -> (
@@ -78,6 +112,80 @@ fn connected_raw_pair() -> (
         runtime(windows.clone(), android.clone(), session),
         runtime(android, windows, session),
     )
+}
+
+#[test]
+fn fresh_authenticated_pair_is_transactionally_admitted_into_both_runtimes() {
+    let (server, client, windows, android) = fresh_raw_pair();
+    let binding = client.binding();
+    assert_eq!(server.binding(), binding);
+    let mut windows_runtime = NodeRuntime::new(windows.clone()).unwrap();
+    let mut android_runtime = NodeRuntime::new(android.clone()).unwrap();
+
+    let windows_link = CatalogControlLink::admit_accepted_new_peer(
+        &mut windows_runtime,
+        server,
+        android.display_name.clone(),
+    )
+    .unwrap();
+    let android_link = CatalogControlLink::admit_dialed_new_peer(
+        &mut android_runtime,
+        client,
+        windows.display_name.clone(),
+    )
+    .unwrap();
+
+    assert!(!windows_link.is_closed());
+    assert!(!android_link.is_closed());
+    for (runtime, local, peer) in [
+        (&windows_runtime, windows.id, android.id),
+        (&android_runtime, android.id, windows.id),
+    ] {
+        let snapshot = runtime.snapshot();
+        assert_eq!(snapshot.local_node.id, local);
+        assert_eq!(snapshot.peers.len(), 1);
+        assert_eq!(snapshot.peers[0].id, peer);
+        assert!(snapshot.peers[0].adapter_instances.is_empty());
+        assert!(snapshot.peers[0].capabilities.is_empty());
+        assert!(matches!(
+            snapshot.peers[0].platform,
+            capyio_core::Platform::Unknown(ref value) if value == "pending_authenticated_catalog"
+        ));
+        assert_eq!(snapshot.sessions.len(), 1);
+        assert_eq!(snapshot.sessions[0].id, binding.session_id);
+        assert_eq!(snapshot.sessions[0].remote_node_id, peer);
+    }
+}
+
+#[test]
+fn fresh_admission_rejects_wrong_or_existing_peer_without_runtime_mutation() {
+    let (server, client, windows, android) = fresh_raw_pair();
+    let mut wrong_runtime = NodeRuntime::new(android.clone()).unwrap();
+    let before = wrong_runtime.snapshot();
+    assert!(matches!(
+        CatalogControlLink::admit_accepted_new_peer(
+            &mut wrong_runtime,
+            server,
+            android.display_name.clone()
+        ),
+        Err(CatalogLinkError::BindingMismatch)
+    ));
+    assert_eq!(wrong_runtime.snapshot(), before);
+
+    let mut android_runtime = NodeRuntime::new(android).unwrap();
+    android_runtime
+        .register_peer(windows.clone(), true)
+        .unwrap();
+    let before = android_runtime.snapshot();
+    assert!(matches!(
+        CatalogControlLink::admit_dialed_new_peer(
+            &mut android_runtime,
+            client,
+            windows.display_name
+        ),
+        Err(CatalogLinkError::PeerAlreadyPresent)
+    ));
+    assert_eq!(android_runtime.snapshot(), before);
 }
 
 #[test]

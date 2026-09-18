@@ -13,7 +13,9 @@ use capyio_control_tls::{
     AuthenticatedControlClientChannel, AuthenticatedControlServerChannel, ControlTlsBinding,
     ControlTlsError,
 };
-use capyio_core::{CapabilityId, MessageId, NodeId, SessionState};
+use capyio_core::{
+    CapabilityId, MessageId, NodeDescriptor, NodeId, Platform, ProtocolVersion, SessionState,
+};
 use capyio_protocol::decode_catalog_snapshot;
 use capyio_runtime::{NodeRuntime, RuntimeError};
 use thiserror::Error;
@@ -51,6 +53,26 @@ pub struct ReceivedCatalog {
 }
 
 impl CatalogControlLink {
+    /// Transactionally admits a first authenticated connection for a peer not
+    /// yet present in this Runtime. Reconnect of an existing peer is a separate
+    /// lifecycle operation and deliberately fails closed here.
+    pub fn admit_dialed_new_peer(
+        runtime: &mut NodeRuntime,
+        channel: AuthenticatedControlClientChannel,
+        paired_display_name: String,
+    ) -> Result<Self, CatalogLinkError> {
+        Self::admit_new_peer(runtime, Channel::Dialed(channel), paired_display_name)
+    }
+
+    /// Server-side counterpart to `admit_dialed_new_peer`.
+    pub fn admit_accepted_new_peer(
+        runtime: &mut NodeRuntime,
+        channel: AuthenticatedControlServerChannel,
+        paired_display_name: String,
+    ) -> Result<Self, CatalogLinkError> {
+        Self::admit_new_peer(runtime, Channel::Accepted(channel), paired_display_name)
+    }
+
     pub fn from_dialed(channel: AuthenticatedControlClientChannel) -> Self {
         let binding = channel.binding();
         Self::new(
@@ -80,6 +102,44 @@ impl CatalogControlLink {
             peer_node_id: peer,
             host: PeerCatalogControlHost::new(AdmittedPeerBinding::new(binding.session_id, peer)),
         }
+    }
+
+    fn admit_new_peer(
+        runtime: &mut NodeRuntime,
+        channel: Channel,
+        paired_display_name: String,
+    ) -> Result<Self, CatalogLinkError> {
+        let binding = match &channel {
+            Channel::Dialed(channel) => channel.binding(),
+            Channel::Accepted(channel) => channel.binding(),
+        };
+        let (local_node_id, peer_node_id) = match &channel {
+            Channel::Dialed(_) => (binding.client_node_id, binding.server_node_id),
+            Channel::Accepted(_) => (binding.server_node_id, binding.client_node_id),
+        };
+        let snapshot = runtime.snapshot();
+        if snapshot.local_node.id != local_node_id {
+            return Err(CatalogLinkError::BindingMismatch);
+        }
+        if snapshot.peers.iter().any(|peer| peer.id == peer_node_id) {
+            return Err(CatalogLinkError::PeerAlreadyPresent);
+        }
+
+        let mut candidate = runtime.clone();
+        let provisional_peer = NodeDescriptor::new(
+            peer_node_id,
+            paired_display_name,
+            Platform::Unknown("pending_authenticated_catalog".to_owned()),
+            "pending",
+            "pending",
+            [ProtocolVersion::new(1, 1)],
+        );
+        candidate.register_peer(provisional_peer, true)?;
+        candidate.open_session_with_id(binding.session_id, peer_node_id)?;
+        let link = Self::new(channel, binding, local_node_id, peer_node_id);
+        link.validate_runtime(&candidate)?;
+        *runtime = candidate;
+        Ok(link)
     }
 
     fn validate_runtime(&self, runtime: &NodeRuntime) -> Result<(), CatalogLinkError> {
@@ -207,6 +267,8 @@ pub enum CatalogLinkError {
     BindingMismatch,
     #[error("catalog control Session is not ready")]
     SessionNotReady,
+    #[error("authenticated peer already exists; reconnect requires explicit reconciliation")]
+    PeerAlreadyPresent,
     #[error("peer catalog is malformed, unsupported or belongs to another Session/Node")]
     InvalidPeerCatalog,
     #[error(transparent)]

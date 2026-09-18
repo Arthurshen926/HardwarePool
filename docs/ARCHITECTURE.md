@@ -219,6 +219,13 @@ the exact connection instance. Platform owners can release Runtime locks while
 waiting for peer traffic. This catalog-only link requires an already Ready,
 exactly bound Session and does not create trust or hardware grants. See ADR 1445.
 
+ADR 1456 adds a transactional first-connection admission path beside that
+existing-link constructor. It derives both Node IDs from the authenticated
+binding, clones Runtime, inserts only a resource-empty pending peer, opens the
+exact fresh Session and commits after link validation. Existing peers are
+rejected until reconnect reconciliation is defined, so admission cannot
+implicitly resume stale Sessions.
+
 `capyio-control-host` is the transport-agnostic seam between an already
 admitted peer connection, `capyio-protocol` decoding and `NodeRuntime` state.
 It binds one exact Session/peer tuple, applies complete CatalogSnapshot messages

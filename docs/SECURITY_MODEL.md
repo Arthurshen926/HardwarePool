@@ -1050,6 +1050,13 @@ rejected after mTLS. The platform owner must prevent reuse among active peer
 Sessions and close on failed Runtime admission; the identifier itself is not a
 bearer grant and supplies no hardware authority.
 
+ADR 1456 admits that binding into Runtime transactionally. The only pre-catalog
+peer metadata is the already-paired display label plus an explicit pending
+platform marker; Adapter and Capability maps are empty. Local/remote IDs come
+from the TLS binding, and an existing peer is rejected rather than implicitly
+reviving its suspended Sessions. Any failure drops the channel and leaves the
+original Runtime unchanged.
+
 ADR 1437 separates discovery hints from post-pairing trust metadata. The
 directory retains at most 64 peers and stores only Node identity, bounded UI
 label, TLS server name, SHA-256 peer-certificate fingerprint and an opaque
