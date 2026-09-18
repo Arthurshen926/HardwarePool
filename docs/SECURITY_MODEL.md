@@ -1063,6 +1063,14 @@ leases. Another live Session for the same peer prevents the global peer-presence
 flag from being cleared. Repeated cleanup is idempotent and cannot resurrect a
 closed Session.
 
+ADR 1457 exposes only a Node ID in the Windows WebView command. Endpoint,
+server name, exact leaf fingerprint and credential handle are re-derived from a
+fresh discovery observation plus active paired record; private material is
+decoded only through the typed DPAPI path. A link is not counted connected until
+the peer's bound catalog is decoded and atomically admitted. Failure at send,
+receive or apply closes the exact Session, and the fixed deadline prevents an
+unbounded UI-request network wait.
+
 ADR 1437 separates discovery hints from post-pairing trust metadata. The
 directory retains at most 64 peers and stores only Node identity, bounded UI
 label, TLS server name, SHA-256 peer-certificate fingerprint and an opaque

@@ -448,6 +448,8 @@ version = "0.1.0"
 dependencies = [
  "capyio-audio-share-adapter",
  "capyio-control-host",
+ "capyio-control-link",
+ "capyio-control-tls",
  "capyio-core",
  "capyio-data-plane",
  "capyio-discovery",

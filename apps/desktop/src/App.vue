@@ -106,6 +106,7 @@ const discoveryBusy = ref(false);
 const discoveryMessage = ref("");
 const discoveryCandidates = ref<import("./lib/types").UiDiscoveryCandidate[]>([]);
 const discoveryCandidatesError = ref("");
+const peerConnectionBusy = ref<string | null>(null);
 const gamepadAndroidHost = ref(initialPreferredPeerHost);
 const gamepadAndroidToken = ref("");
 const gamepadAndroidBusy = ref(false);
@@ -137,6 +138,7 @@ const discoveryStatus = computed(() => ({ not_started: "未启动监听", listen
 const pairingStatus = computed(() => ({ not_configured: "未配置凭据存储", ready: "已就绪", failed: "存储不可用", simulated: "模拟" })[controlPlane.value?.pairingState ?? "not_configured"]);
 const transportStatus = computed(() => ({ not_connected: "没有认证连接", connected: "已有认证连接", simulated: "模拟" })[controlPlane.value?.transportState ?? "not_connected"]);
 const catalogExchangeStatus = computed(() => ({ not_connected: "未交换目录", active: "正在交换目录", simulated: "模拟" })[controlPlane.value?.catalogExchangeState ?? "not_connected"]);
+const connectedPeerIds = computed(() => new Set((snapshot.value?.nodes ?? []).filter(node => !node.local && node.online).map(node => node.id)));
 const localBindings = computed(() => localResourceBindings(localNode.value?.id ?? null, realLocalCapabilities.value, quickActions.value));
 const visibleActions = computed(() => {
   const boundIds = new Set(Object.values(localBindings.value).map(action => action.id));
@@ -235,6 +237,28 @@ async function refreshDiscoveryCandidates(): Promise<void> {
     discoveryCandidates.value = [];
     discoveryCandidatesError.value = normalizeError(error);
   }
+}
+
+async function connectCandidate(nodeId: string): Promise<void> {
+  if (peerConnectionBusy.value) return;
+  peerConnectionBusy.value = nodeId;
+  errorMessage.value = "";
+  try {
+    await api.connectDiscoveredPeer(nodeId);
+    await refreshCatalog();
+  } catch (error) { errorMessage.value = normalizeError(error); }
+  finally { peerConnectionBusy.value = null; }
+}
+
+async function disconnectCandidate(nodeId: string): Promise<void> {
+  if (peerConnectionBusy.value) return;
+  peerConnectionBusy.value = nodeId;
+  errorMessage.value = "";
+  try {
+    await api.disconnectPeer(nodeId);
+    await refreshCatalog();
+  } catch (error) { errorMessage.value = normalizeError(error); }
+  finally { peerConnectionBusy.value = null; }
 }
 
 async function refreshAudioEndpoints(): Promise<void> {
@@ -556,6 +580,8 @@ function refreshSnapshot(): void {
             <span>{{ candidate.host }} · 控制端口 {{ candidate.controlPort }}</span>
             <small>节点 {{ candidate.nodeId }}</small>
             <small>最近 {{ Math.floor(candidate.lastSeenAgeMs / 1000) }} 秒内收到广播 · 不代表已认证或可用</small>
+            <button v-if="candidate.pairingState === 'paired' && !connectedPeerIds.has(candidate.nodeId)" class="primary-button" type="button" :disabled="peerConnectionBusy !== null" @click="connectCandidate(candidate.nodeId)">{{ peerConnectionBusy === candidate.nodeId ? '认证并交换目录中…' : '认证连接' }}</button>
+            <button v-else-if="connectedPeerIds.has(candidate.nodeId)" class="ghost-button" type="button" :disabled="peerConnectionBusy !== null" @click="disconnectCandidate(candidate.nodeId)">{{ peerConnectionBusy === candidate.nodeId ? '断开中…' : '断开连接' }}</button>
           </li>
         </ul>
         <button type="button" class="ghost-button" @click="navigate('settings')">发现与连接设置</button>

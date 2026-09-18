@@ -426,6 +426,8 @@ export interface UiDisplaySenderState {
 export interface CapyIOApi {
   getDiscoveryCandidates(): Promise<UiDiscoveryCandidate[]>;
   getDiscoveryInterfaces(): Promise<UiDiscoveryInterface[]>;
+  connectDiscoveredPeer(nodeId: string): Promise<void>;
+  disconnectPeer(nodeId: string): Promise<void>;
   getDisplaySenderState(): Promise<UiDisplaySenderState | null>;
   startDisplaySender(): Promise<UiDisplaySenderState | null>;
   stopDisplaySender(): Promise<UiDisplaySenderState | null>;

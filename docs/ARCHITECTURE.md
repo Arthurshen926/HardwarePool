@@ -232,6 +232,14 @@ with fresh epochs, leases are released, and peer presence becomes Offline only
 after its last live Session closes. A failed or Stopped Route is not falsely
 restarted or rewritten by disconnect cleanup.
 
+ADR 1457 makes Windows Desktop the first application owner of an outbound common
+control link. A Node-ID-only Tauri command rechecks a fresh paired discovery
+candidate, resolves its typed DPAPI credential, performs pinned mTLS/fresh
+Session admission and completes the initial bidirectional filtered-catalog
+exchange before retaining the link. Disconnect and application shutdown invoke
+the exact Session cleanup. No WebView address or key becomes connection
+authority, and no inbound/Android listener is implied.
+
 `capyio-control-host` is the transport-agnostic seam between an already
 admitted peer connection, `capyio-protocol` decoding and `NodeRuntime` state.
 It binds one exact Session/peer tuple, applies complete CatalogSnapshot messages
@@ -302,7 +310,8 @@ is consumed only to construct deterministic startup data; background audio,
 microphone, IMU and gamepad workers share the process-owned Runtime directly.
 This removes the test-fixture wrapper from the long-lived host ownership
 boundary so a later authenticated control connection can mutate the same
-Runtime. It does not itself create a connection or grant peer trust.
+Runtime. ADR 1457 now supplies one outbound paired-candidate owner; construction
+still grants no peer trust and opens no socket.
 
 ADR 1400 makes the Vue 3/TypeScript presentation shared across the Windows and
 future Android Tauri shells while keeping each platform's Runtime service,
@@ -324,8 +333,8 @@ and demo reset recover the bounded non-secret directory from the current-user
 Windows store; an absent file remains an empty directory without a write.
 `UiSnapshot` counts and states are derived from this process-owned inventory.
 Construction alone opens no discovery socket or authenticated connection, and
-startup does not decrypt a credential until a future connection attempt needs
-the referenced handle.
+startup does not decrypt a credential. Only an explicit ADR 1457 connection
+attempt for a fresh actively paired candidate resolves the referenced handle.
 
 Before a local catalog is encoded for an admitted Session, the shared control
 host applies that publication intent as a complete-Capability projection.

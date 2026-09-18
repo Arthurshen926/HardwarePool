@@ -20,6 +20,14 @@ live Routes Offline, preserves a Stopped Route, marks the peer Offline and
 proves repeated close is a no-op. Reconnect and process-owned lifecycle remain
 unproven.
 
+ADR 1457 adds Windows host regression for recovering a paired record, retaining
+its exact platform store, matching a fresh discovery endpoint and producing the
+closed dial inputs. Desktop Clippy/tests plus shared UI typecheck/build cover the
+command and Node-ID-only button. The lower layers retain real loopback mTLS,
+fresh admission, catalog exchange and teardown tests, but this is not a physical
+Windows-to-Android connection result: the current Android APK has no common
+control listener or advertisement.
+
 ADR 1449 tests absent-store read-only startup, bounded malformed input,
 wrong-owner rejection, closed credential-handle paths, atomic directory/blob
 replacement and a real current-user DPAPI credential round trip. Desktop tests

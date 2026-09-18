@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     net::IpAddr,
     str::FromStr,
     sync::{
@@ -12,10 +12,15 @@ use std::{
 };
 
 use capyio_control_host::project_publication_catalog;
+use capyio_control_link::CatalogControlLink;
+use capyio_control_tls::{
+    AuthenticatedControlClientChannel, ControlTlsClientIdentity, ControlTlsEndpoint,
+    ControlTlsNodeBinding,
+};
 use capyio_core::{
     AdapterDeploymentMode, AuthorizationState, Availability, CapabilityClass, CapabilityId,
-    NodeDescriptor, OnlineState, PermissionRequirement, PortDirection, PortRef, QosMode, Route,
-    RouteId, RouteState, SessionId,
+    NodeDescriptor, NodeId, OnlineState, PermissionRequirement, PortDirection, PortRef, QosMode,
+    Route, RouteId, RouteState, SessionId,
 };
 use capyio_data_plane::{
     BoundedFanout, BoundedJsonlRecorder, ImuSampleV1, NumericImuPanel, RecorderOutcome,
@@ -23,7 +28,7 @@ use capyio_data_plane::{
 };
 use capyio_discovery::DiscoveryIngress;
 use capyio_discovery_udp::{DiscoveryReceive, DiscoveryUdpSocket};
-use capyio_pairing::{CandidateTrust, PairedPeerDirectory};
+use capyio_pairing::{CandidateTrust, PairedControlCandidate, PairedPeerDirectory};
 use capyio_runtime::NodeRuntime;
 use capyio_sensor_server_adapter::{
     AssembleOutcome, SensorKind, SensorServerConnectionConfig, SensorServerEndpoint,
@@ -85,6 +90,7 @@ pub fn run_camera_broker_host(_requesting_user_sid: &str) -> Result<(), String> 
 struct AppState {
     node: Arc<Mutex<DesktopNodeState>>,
     control_plane: Arc<Mutex<DesktopControlPlaneState>>,
+    control_links: Mutex<BTreeMap<capyio_core::NodeId, CatalogControlLink>>,
     discovery_controller: Mutex<Option<DiscoveryController>>,
     local_shared_capabilities: Mutex<BTreeSet<CapabilityId>>,
     physical_imu: PhysicalImuRoute,
@@ -120,6 +126,13 @@ struct DesktopControlPlaneState {
     credential_store_failed: bool,
     authenticated_connection_count: usize,
     catalog_exchange_active: bool,
+    pairing_store: Option<WindowsPairingStore>,
+}
+
+struct ResolvedControlDial {
+    candidate: PairedControlCandidate,
+    display_name: String,
+    store: WindowsPairingStore,
 }
 
 impl DesktopControlPlaneState {
@@ -135,12 +148,14 @@ impl DesktopControlPlaneState {
             credential_store_failed: false,
             authenticated_connection_count: 0,
             catalog_exchange_active: false,
+            pairing_store: None,
         })
     }
 
     fn attach_pairing_store(&mut self, store: WindowsPairingStore) -> Result<(), String> {
         let directory = store.load_directory().map_err(|error| error.to_string())?;
         self.paired_peers = directory;
+        self.pairing_store = Some(store);
         self.credential_store_ready = true;
         self.credential_store_failed = false;
         Ok(())
@@ -153,7 +168,41 @@ impl DesktopControlPlaneState {
         if result.is_err() {
             self.credential_store_ready = false;
             self.credential_store_failed = true;
+            self.pairing_store = None;
         }
+    }
+
+    fn resolve_control_dial(
+        &mut self,
+        peer_id: NodeId,
+        now_ms: u64,
+    ) -> Result<ResolvedControlDial, String> {
+        self.discovery_ingress.expire(now_ms);
+        let candidate = self
+            .discovery_ingress
+            .candidates()
+            .find(|candidate| candidate.node_id == peer_id)
+            .copied()
+            .ok_or_else(|| "selected discovery candidate is absent or expired".to_owned())?;
+        let CandidateTrust::Paired(candidate) = self.paired_peers.classify(candidate, now_ms)
+        else {
+            return Err("selected discovery candidate is not actively paired".to_owned());
+        };
+        let display_name = self
+            .paired_peers
+            .peers()
+            .find(|peer| peer.node_id == peer_id)
+            .map(|peer| peer.display_name.clone())
+            .ok_or_else(|| "paired peer metadata is unavailable".to_owned())?;
+        let store = self
+            .pairing_store
+            .clone()
+            .ok_or_else(|| "pairing credential store is unavailable".to_owned())?;
+        Ok(ResolvedControlDial {
+            candidate,
+            display_name,
+            store,
+        })
     }
 }
 
@@ -221,6 +270,12 @@ impl Drop for AppState {
         self.gamepad_worker.stop.store(true, Ordering::Release);
         if let Some(worker) = self.gamepad_worker.worker.take() {
             let _ = worker.join();
+        }
+        if let (Ok(links), Ok(mut node)) = (self.control_links.get_mut(), self.node.lock()) {
+            for link in links.values_mut() {
+                let _ = link.close_and_reconcile(&mut node.runtime);
+            }
+            links.clear();
         }
         if let (Ok(mut node), Ok(mut gamepad)) = (self.node.lock(), self.gamepad_lab.lock()) {
             let _ = gamepad.stop_windows_projection(&mut node.runtime);
@@ -598,6 +653,158 @@ fn get_discovery_candidates(
         .map_err(|_| "control-plane state lock poisoned")?;
     let now_ms = u64::try_from(control.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(discovery_candidates(&mut control, now_ms))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PeerControlRequest {
+    node_id: String,
+}
+
+fn reconcile_control_link_failure(state: &AppState, link: &mut CatalogControlLink) {
+    if let Ok(mut node) = state.node.lock() {
+        let _ = link.close_and_reconcile(&mut node.runtime);
+    } else {
+        link.close();
+    }
+}
+
+#[tauri::command]
+fn connect_discovered_peer(
+    request: PeerControlRequest,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let peer_id = NodeId::from_str(&request.node_id)
+        .map_err(|_| "peer Node ID must be a canonical UUID".to_owned())?;
+    if peer_id.as_uuid().is_nil() {
+        return Err("peer Node ID must not be nil".to_owned());
+    }
+    let mut links = state
+        .control_links
+        .lock()
+        .map_err(|_| "control-link owner lock poisoned".to_owned())?;
+    if links.contains_key(&peer_id) {
+        return Err("peer already has an authenticated control connection".to_owned());
+    }
+    let plan = {
+        let mut control = state
+            .control_plane
+            .lock()
+            .map_err(|_| "control-plane state lock poisoned".to_owned())?;
+        let now_ms = u64::try_from(control.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        control.resolve_control_dial(peer_id, now_ms)?
+    };
+    let local_node_id = state
+        .node
+        .lock()
+        .map_err(|_| "Node state lock poisoned".to_owned())?
+        .runtime
+        .snapshot()
+        .local_node
+        .id;
+    let bundle = plan
+        .store
+        .load_control_credential(&plan.candidate.credential_handle)
+        .map_err(|error| format!("paired control credential could not be loaded: {error}"))?;
+    let identity =
+        ControlTlsClientIdentity::from_bundle(plan.candidate.peer_certificate_sha256, bundle);
+    let expected_nodes =
+        ControlTlsNodeBinding::new(peer_id, local_node_id).map_err(|error| error.to_string())?;
+    let channel = AuthenticatedControlClientChannel::connect_fresh_session(
+        ControlTlsEndpoint {
+            address: plan.candidate.endpoint,
+            io_timeout: Duration::from_secs(5),
+        },
+        &plan.candidate.server_name,
+        identity,
+        expected_nodes,
+    )
+    .map_err(|error| format!("authenticated control connection failed: {error}"))?;
+    let selected = state
+        .local_shared_capabilities
+        .lock()
+        .map_err(|_| "local Capability selection lock poisoned".to_owned())?
+        .clone();
+    let (mut link, prepared) = {
+        let mut node = state
+            .node
+            .lock()
+            .map_err(|_| "Node state lock poisoned".to_owned())?;
+        let mut link = CatalogControlLink::admit_dialed_new_peer(
+            &mut node.runtime,
+            channel,
+            plan.display_name,
+        )
+        .map_err(|error| format!("authenticated Session admission failed: {error}"))?;
+        let prepared = match link.prepare_catalog(&node.runtime, &selected) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let _ = link.close_and_reconcile(&mut node.runtime);
+                return Err(format!("local catalog preparation failed: {error}"));
+            }
+        };
+        (link, prepared)
+    };
+    if let Err(error) = link.send_catalog(prepared) {
+        reconcile_control_link_failure(&state, &mut link);
+        return Err(format!("local catalog send failed: {error}"));
+    }
+    let received = match link.receive_catalog() {
+        Ok(received) => received,
+        Err(error) => {
+            reconcile_control_link_failure(&state, &mut link);
+            return Err(format!("peer catalog receive failed: {error}"));
+        }
+    };
+    let apply_result = {
+        let mut node = state
+            .node
+            .lock()
+            .map_err(|_| "Node state lock poisoned".to_owned())?;
+        link.apply_catalog(&mut node.runtime, received)
+    };
+    if let Err(error) = apply_result {
+        reconcile_control_link_failure(&state, &mut link);
+        return Err(format!("peer catalog admission failed: {error}"));
+    }
+    links.insert(peer_id, link);
+    let connection_count = links.len();
+    drop(links);
+    let mut control = state
+        .control_plane
+        .lock()
+        .map_err(|_| "control-plane state lock poisoned".to_owned())?;
+    control.authenticated_connection_count = connection_count;
+    control.catalog_exchange_active = connection_count > 0;
+    Ok(())
+}
+
+#[tauri::command]
+fn disconnect_peer(request: PeerControlRequest, state: State<'_, AppState>) -> Result<(), String> {
+    let peer_id = NodeId::from_str(&request.node_id)
+        .map_err(|_| "peer Node ID must be a canonical UUID".to_owned())?;
+    let mut links = state
+        .control_links
+        .lock()
+        .map_err(|_| "control-link owner lock poisoned".to_owned())?;
+    let mut link = links
+        .remove(&peer_id)
+        .ok_or_else(|| "peer has no authenticated control connection".to_owned())?;
+    let result = {
+        let mut node = state
+            .node
+            .lock()
+            .map_err(|_| "Node state lock poisoned".to_owned())?;
+        link.close_and_reconcile(&mut node.runtime)
+            .map_err(|error| error.to_string())
+    };
+    let connection_count = links.len();
+    drop(links);
+    if let Ok(mut control) = state.control_plane.lock() {
+        control.authenticated_connection_count = connection_count;
+        control.catalog_exchange_active = connection_count > 0;
+    }
+    result
 }
 
 #[tauri::command]
@@ -1435,6 +1642,7 @@ pub fn run() {
         .manage(AppState {
             node,
             control_plane,
+            control_links: Mutex::new(BTreeMap::new()),
             discovery_controller: Mutex::new(None),
             local_shared_capabilities: Mutex::new(BTreeSet::new()),
             physical_imu,
@@ -1463,6 +1671,8 @@ pub fn run() {
             start_discovery,
             get_discovery_interfaces,
             get_discovery_candidates,
+            connect_discovered_peer,
+            disconnect_peer,
             stop_discovery,
             set_route,
             set_local_capability_shared,
@@ -1495,6 +1705,11 @@ fn to_ui_snapshot(
 ) -> UiSnapshot {
     let snapshot = node.runtime.snapshot();
     let local_node_id = snapshot.local_node.id;
+    let bootstrap_peer_id = node
+        .runtime
+        .session(node.bootstrap_session_id)
+        .ok()
+        .map(|session| session.remote_node_id);
     let all_nodes = std::iter::once(&snapshot.local_node).chain(snapshot.peers.iter());
     let nodes = all_nodes
         .clone()
@@ -1512,6 +1727,7 @@ fn to_ui_snapshot(
         .clone()
         .flat_map(|node| {
             let local = node.id == local_node_id;
+            let simulated = local || Some(node.id) == bootstrap_peer_id;
             node.capabilities.values().map(move |capability| {
                 let selectable_for_sharing = local
                     && capability.availability != Availability::Offline
@@ -1530,8 +1746,12 @@ fn to_ui_snapshot(
                     permission_requirement: permission_requirement_label(
                         capability.permission_requirement,
                     ),
-                    inventory_source: "runtime_catalog",
-                    simulated: true,
+                    inventory_source: if simulated {
+                        "runtime_catalog"
+                    } else {
+                        "authenticated_peer_catalog"
+                    },
+                    simulated,
                     selectable_for_sharing,
                     selected_for_sharing: selectable_for_sharing
                         && selected.contains(&capability.id),
@@ -2115,6 +2335,33 @@ mod tests {
     }
 
     #[test]
+    fn authenticated_peer_catalog_is_not_labeled_as_demo_inventory() {
+        let mut node = DesktopNodeState::demo().expect("demo Runtime bootstrap");
+        let mut peer = capyio_testkit::android_node();
+        peer.id = NodeId::new();
+        peer.display_name = "Authenticated tablet".to_owned();
+        let peer_id = peer.id;
+        node.runtime.register_peer(peer, true).expect("real peer");
+        node.runtime.open_session(peer_id).expect("peer Session");
+        let control = DesktopControlPlaneState::new(node.runtime.snapshot().local_node.id)
+            .expect("control plane");
+
+        let dto = to_ui_snapshot(&node, &BTreeSet::new(), &control);
+        let capabilities = dto
+            .capabilities
+            .iter()
+            .filter(|capability| capability.node_id == peer_id.to_string())
+            .collect::<Vec<_>>();
+        assert!(!capabilities.is_empty());
+        assert!(capabilities.iter().all(|capability| !capability.simulated));
+        assert!(
+            capabilities
+                .iter()
+                .all(|capability| capability.inventory_source == "authenticated_peer_catalog")
+        );
+    }
+
+    #[test]
     fn desktop_control_plane_recovers_paired_peer_metadata_from_store() {
         use capyio_pairing::{CertificateFingerprint, CredentialHandle, PairedPeerRecord};
 
@@ -2147,6 +2394,26 @@ mod tests {
         assert!(!control.credential_store_failed);
         assert_eq!(control.paired_peers.peers().count(), 1);
         assert_eq!(control.paired_peers.peers().next().unwrap().node_id, peer);
+        control
+            .discovery_ingress
+            .ingest(
+                Ipv4Addr::new(192, 168, 1, 50).into(),
+                &capyio_discovery::DiscoveryAnnouncement::new(peer, 42420, 9)
+                    .unwrap()
+                    .encode(),
+                100,
+            )
+            .unwrap();
+        let plan = control
+            .resolve_control_dial(peer, 101)
+            .expect("paired fresh dial plan");
+        assert_eq!(plan.candidate.node_id, peer);
+        assert_eq!(plan.candidate.endpoint.to_string(), "192.168.1.50:42420");
+        assert_eq!(plan.display_name, "Recovered tablet");
+        assert_eq!(
+            plan.candidate.credential_handle.as_str(),
+            format!("windows-dpapi:{}", "a".repeat(64))
+        );
     }
 
     #[test]

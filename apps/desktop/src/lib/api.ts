@@ -38,6 +38,8 @@ declare global {
 class AndroidNodeCapyIOApi implements CapyIOApi {
   async getDiscoveryCandidates() { return []; }
   async getDiscoveryInterfaces() { return []; }
+  connectDiscoveredPeer(): Promise<void> { return this.readOnly(); }
+  disconnectPeer(): Promise<void> { return this.readOnly(); }
   async getDisplaySenderState(): Promise<import("./types").UiDisplaySenderState | null> { return null; }
   async startDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { throw new Error("本机不提供 Windows 显示发送控制。"); }
   async stopDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { throw new Error("本机不提供 Windows 显示发送控制。"); }
@@ -284,6 +286,8 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
 class TauriCapyIOApi implements CapyIOApi {
   async getDiscoveryCandidates() { return parseDiscoveryCandidates(await invoke("get_discovery_candidates")); }
   async getDiscoveryInterfaces() { return parseDiscoveryInterfaces(await invoke("get_discovery_interfaces")); }
+  connectDiscoveredPeer(nodeId: string): Promise<void> { return invoke("connect_discovered_peer", { request: { nodeId } }); }
+  disconnectPeer(nodeId: string): Promise<void> { return invoke("disconnect_peer", { request: { nodeId } }); }
   async getDisplaySenderState(): Promise<import("./types").UiDisplaySenderState | null> { return parseDisplaySenderState(await invoke("get_display_sender_state")); }
   async startDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { return parseDisplaySenderState(await invoke("start_display_sender")); }
   async stopDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { return parseDisplaySenderState(await invoke("stop_display_sender")); }
