@@ -83,7 +83,7 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
       || snapshot.controlPlane?.schemaVersion !== 1
       || typeof snapshot.controlPlane.simulated !== "boolean"
       || !["not_started", "listening", "simulated"].includes(snapshot.controlPlane.discoveryState)
-      || !["not_configured", "ready", "simulated"].includes(snapshot.controlPlane.pairingState)
+      || !["not_configured", "ready", "failed", "simulated"].includes(snapshot.controlPlane.pairingState)
       || !["not_connected", "connected", "simulated"].includes(snapshot.controlPlane.transportState)
       || !["not_connected", "active", "simulated"].includes(snapshot.controlPlane.catalogExchangeState)
       || typeof snapshot.controlPlane.discoveredCandidateCount !== "number"

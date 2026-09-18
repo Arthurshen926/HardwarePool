@@ -134,7 +134,7 @@ const realLocalCapabilities = computed(() => localCapabilities.value.filter((cap
 const realPeerGroups = computed(() => peerResourceGroups(snapshot.value?.nodes ?? [], snapshot.value?.capabilities ?? []));
 const controlPlane = computed(() => snapshot.value?.controlPlane ?? null);
 const discoveryStatus = computed(() => ({ not_started: "未启动监听", listening: "正在监听", simulated: "模拟" })[controlPlane.value?.discoveryState ?? "not_started"]);
-const pairingStatus = computed(() => ({ not_configured: "未配置凭据存储", ready: "已就绪", simulated: "模拟" })[controlPlane.value?.pairingState ?? "not_configured"]);
+const pairingStatus = computed(() => ({ not_configured: "未配置凭据存储", ready: "已就绪", failed: "存储不可用", simulated: "模拟" })[controlPlane.value?.pairingState ?? "not_configured"]);
 const transportStatus = computed(() => ({ not_connected: "没有认证连接", connected: "已有认证连接", simulated: "模拟" })[controlPlane.value?.transportState ?? "not_connected"]);
 const catalogExchangeStatus = computed(() => ({ not_connected: "未交换目录", active: "正在交换目录", simulated: "模拟" })[controlPlane.value?.catalogExchangeState ?? "not_connected"]);
 const localBindings = computed(() => localResourceBindings(localNode.value?.id ?? null, realLocalCapabilities.value, quickActions.value));

@@ -1057,6 +1057,17 @@ credential bytes, and the DPAPI-owned plaintext allocation is cleared before
 release. Machine scope is not used. File placement, ACLs, deletion and rotation
 remain pending and must not be inferred from the protection primitive alone.
 
+ADR 1449 adds fixed current-user file placement and atomic replacement around
+that primitive. Credential handles are a closed prefix plus 64 lowercase hex
+characters and never become caller-selected paths. Reads are bounded; malformed
+or wrong-owner paired directories fail closed instead of becoming empty trust
+state. The directory inherits the current-user local-app-data ACL and credential
+blobs remain DPAPI protected; no custom hardened ACL is claimed. Credential-
+first, directory-last ordering prevents the supported commit path from
+publishing a reference before its blob write, but external deletion and orphan
+cleanup remain connection-manager/recovery concerns. Store readiness neither
+authenticates a peer nor proves that every referenced credential is present.
+
 ```text
 requesting_node
 providing_node

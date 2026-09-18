@@ -452,6 +452,7 @@ dependencies = [
  "capyio-viiper-adapter",
  "capyio-windows-camera-share",
  "capyio-windows-input",
+ "capyio-windows-pairing-store",
  "capyio-windows-service",
  "serde",
  "serde_json",
@@ -801,6 +802,17 @@ dependencies = [
  "capyio-testkit",
  "capyio-viiper-adapter",
  "tungstenite",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "capyio-windows-pairing-store"
+version = "0.1.0"
+dependencies = [
+ "capyio-core",
+ "capyio-pairing",
+ "capyio-windows-credential-protection",
+ "thiserror 2.0.20",
  "windows-sys 0.61.2",
 ]
 

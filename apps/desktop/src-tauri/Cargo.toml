@@ -34,6 +34,7 @@ capyio-sensor-server-adapter = { path = "../../../adapters/sensor-server" }
 capyio-testkit = { path = "../../../crates/capyio-testkit" }
 capyio-viiper-adapter = { path = "../../../adapters/viiper" }
 capyio-windows-input = { path = "../../../platform/windows/capyio-input" }
+capyio-windows-pairing-store = { path = "../../../platform/windows/capyio-pairing-store" }
 capyio-windows-service = { path = "../../../platform/windows/capyio-service" }
 serde.workspace = true
 serde_json.workspace = true

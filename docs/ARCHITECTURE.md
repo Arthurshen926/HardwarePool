@@ -149,6 +149,14 @@ boundary in `capyio-windows-credential-protection`. It performs no storage or
 enrollment; the paired directory continues to retain only an opaque handle.
 See ADR 1442.
 
+`capyio-windows-pairing-store` composes that primitive with bounded reads and
+same-directory atomic replacement below one fixed current-user local-app-data
+root. The non-secret directory is replaced only after callers have stored newly
+referenced DPAPI blobs. Windows Desktop recovers the directory on startup and
+reports corruption as unavailable instead of silently creating new trust. This
+is storage readiness, not enrollment or an authenticated connection. See
+ADR 1449.
+
 On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
 dedicated virtual-speaker Broker, privileged cross-session render mapping and
 child lifecycle. ADR 0034 gives ordinary CapyIO Desktop a bounded local
@@ -256,11 +264,14 @@ worker lifecycle remain distinct host-owned operations. The current Tauri
 catalog is fixture-backed and must remain labeled simulated until an Adapter
 has actually enumerated the host.
 
-The Windows `DesktopNodeState` now owns a `DiscoveryCandidateSet` and
-`PairedPeerDirectory` bound to the same local Node ID as its Runtime. Resetting
-the demo replaces that complete ownership unit. `UiSnapshot` counts and states
-are derived from this process-owned inventory; no discovery socket, OS
-credential load or authenticated connection is started by constructing it.
+The Windows control-plane state owns a `DiscoveryIngress` and
+`PairedPeerDirectory` bound to the same local Node ID as its Runtime. Startup
+and demo reset recover the bounded non-secret directory from the current-user
+Windows store; an absent file remains an empty directory without a write.
+`UiSnapshot` counts and states are derived from this process-owned inventory.
+Construction alone opens no discovery socket or authenticated connection, and
+startup does not decrypt a credential until a future connection attempt needs
+the referenced handle.
 
 Before a local catalog is encoded for an admitted Session, the shared control
 host applies that publication intent as a complete-Capability projection.

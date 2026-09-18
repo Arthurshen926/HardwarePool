@@ -5,6 +5,12 @@ real mTLS connection despite valid CA chains, and reject missing certificates
 or using an issuer as the leaf. Catalog/lease success fixtures explicitly pin
 their peer leaves. Run `cargo test -p capyio-control-tls -p capyio-control-link`.
 
+ADR 1449 tests absent-store read-only startup, bounded malformed input,
+wrong-owner rejection, closed credential-handle paths, atomic directory/blob
+replacement and a real current-user DPAPI credential round trip. Desktop tests
+recover paired metadata and reject corrupt state without partial admission.
+Run `cargo test -p capyio-windows-pairing-store -p capyio-desktop` on Windows.
+
 ADR 1447 adds Testkit local-catalog replacement cases and an Android JNI host
 test with an existing peer/Session. They verify identity/ownership rejection,
 idempotent updates, independent Route preservation, epoch invalidation, affected
@@ -102,6 +108,9 @@ Frontend uses `corepack pnpm typecheck` and `corepack pnpm build`.
   oversize input, unknown fields, unsupported schema and duplicate identities;
 - Windows current-user DPAPI round-trips a bounded fixture credential, rejects
   a modified protected blob and applies size checks before platform access;
+- the Windows pairing store performs read-only empty startup, bounded
+  fail-closed directory recovery, closed handle-to-path mapping, atomic
+  replacement and desktop restart admission without exposing credential bytes;
 - discovery ingress counts malformed frames against its fixed per-window rate
   budget, rejects backward time and admits only exact records;
 - the explicit UDP host fixes private-scope multicast address, dynamic/private

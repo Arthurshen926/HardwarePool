@@ -47,6 +47,7 @@ members = [
     "platform/windows/capyio-camera-mf",
     "platform/windows/capyio-input",
     "platform/windows/capyio-credential-protection",
+    "platform/windows/capyio-pairing-store",
     "platform/android/capyio-host",
     "platform/android/capyio-jni",
     "xtask",

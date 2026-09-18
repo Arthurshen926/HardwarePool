@@ -1,6 +1,6 @@
 # ADR 1442: Windows user-scoped credential protection
 
-- Status: Accepted protection boundary; application storage pending
+- Status: Accepted protection boundary; storage composed by ADR 1449
 - Date: 2026-09-18
 
 ## Context
@@ -32,7 +32,8 @@ to another account or host is not a supported recovery mechanism.
 
 - Windows has a tested OS-backed confidentiality and integrity boundary for a
   future paired credential bundle.
-- Atomic file placement, ACLs, deletion, rotation, backup/recovery and pairing
-  UX remain application-owned gates.
+- ADR 1449 supplies fixed current-user placement and atomic replacement. Custom
+  ACL hardening, deletion, rotation, backup/recovery and pairing UX remain
+  application-owned gates.
 - Android requires its own Keystore-backed implementation behind the same
   conceptual credential-handle boundary.

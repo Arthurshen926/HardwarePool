@@ -31,6 +31,7 @@ use capyio_sensor_server_adapter::{
     SensorServerWebSocketClient,
 };
 use capyio_testkit::{DemoLab, DemoRoutes};
+use capyio_windows_pairing_store::WindowsPairingStore;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -116,6 +117,7 @@ struct DesktopControlPlaneState {
     paired_peers: PairedPeerDirectory,
     discovery_listening: bool,
     credential_store_ready: bool,
+    credential_store_failed: bool,
     authenticated_connection_count: usize,
     catalog_exchange_active: bool,
 }
@@ -130,9 +132,28 @@ impl DesktopControlPlaneState {
                 .map_err(|error| error.to_string())?,
             discovery_listening: false,
             credential_store_ready: false,
+            credential_store_failed: false,
             authenticated_connection_count: 0,
             catalog_exchange_active: false,
         })
+    }
+
+    fn attach_pairing_store(&mut self, store: WindowsPairingStore) -> Result<(), String> {
+        let directory = store.load_directory().map_err(|error| error.to_string())?;
+        self.paired_peers = directory;
+        self.credential_store_ready = true;
+        self.credential_store_failed = false;
+        Ok(())
+    }
+
+    fn attach_default_pairing_store(&mut self, local_node_id: capyio_core::NodeId) {
+        let result = WindowsPairingStore::default_for_user(local_node_id)
+            .map_err(|error| error.to_string())
+            .and_then(|store| self.attach_pairing_store(store));
+        if result.is_err() {
+            self.credential_store_ready = false;
+            self.credential_store_failed = true;
+        }
     }
 }
 
@@ -767,11 +788,13 @@ fn reset_demo(state: State<'_, AppState>) -> Result<UiSnapshot, String> {
     }
     let mut node = state.node.lock().map_err(|_| "Node state lock poisoned")?;
     *node = DesktopNodeState::demo()?;
+    let local_node_id = node.runtime.snapshot().local_node.id;
+    let mut control_plane = DesktopControlPlaneState::new(local_node_id)?;
+    control_plane.attach_default_pairing_store(local_node_id);
     *state
         .control_plane
         .lock()
-        .map_err(|_| "control-plane state lock poisoned")? =
-        DesktopControlPlaneState::new(node.runtime.snapshot().local_node.id)?;
+        .map_err(|_| "control-plane state lock poisoned")? = control_plane;
     let session_id = node.bootstrap_session_id;
     PhysicalImuRoute::install(&mut node.runtime, session_id)?;
     *state
@@ -1356,10 +1379,11 @@ pub fn run() {
     let gamepad_lab = Arc::new(Mutex::new(
         GamepadLab::new_with_windows_host(windows_host).expect("valid gamepad simulator"),
     ));
-    let control_plane = Arc::new(Mutex::new(
-        DesktopControlPlaneState::new(node.runtime.snapshot().local_node.id)
-            .expect("valid desktop control-plane owner"),
-    ));
+    let local_node_id = node.runtime.snapshot().local_node.id;
+    let mut desktop_control_plane =
+        DesktopControlPlaneState::new(local_node_id).expect("valid desktop control-plane owner");
+    desktop_control_plane.attach_default_pairing_store(local_node_id);
+    let control_plane = Arc::new(Mutex::new(desktop_control_plane));
     let node = Arc::new(Mutex::new(node));
     let audio_stop = Arc::new(AtomicBool::new(false));
     let worker_stop = Arc::clone(&audio_stop);
@@ -1576,7 +1600,9 @@ fn to_ui_snapshot(
             } else {
                 "not_started"
             },
-            pairing_state: if control_plane.credential_store_ready {
+            pairing_state: if control_plane.credential_store_failed {
+                "failed"
+            } else if control_plane.credential_store_ready {
                 "ready"
             } else {
                 "not_configured"
@@ -1870,11 +1896,33 @@ fn unix_time_ms() -> Result<u64, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{Ipv4Addr, TcpListener};
+    use std::{
+        fs,
+        net::{Ipv4Addr, TcpListener},
+        path::PathBuf,
+    };
 
     use tungstenite::{Message, accept};
 
     use super::*;
+
+    struct TemporaryDirectory(PathBuf);
+
+    impl TemporaryDirectory {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("capyio-desktop-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir(&path).expect("create temporary desktop test directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for TemporaryDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     fn physical_node() -> (DesktopNodeState, PhysicalImuRoute) {
         let mut node = DesktopNodeState::demo().expect("demo Runtime bootstrap");
@@ -2049,6 +2097,61 @@ mod tests {
         assert_eq!(dto.control_plane.discovered_candidate_count, 1);
         assert_eq!(dto.control_plane.paired_peer_count, 1);
         assert_eq!(dto.control_plane.authenticated_connection_count, 1);
+
+        control_plane.credential_store_ready = false;
+        control_plane.credential_store_failed = true;
+        let failed = to_ui_snapshot(&node, &BTreeSet::new(), &control_plane);
+        assert_eq!(failed.control_plane.pairing_state, "failed");
+    }
+
+    #[test]
+    fn desktop_control_plane_recovers_paired_peer_metadata_from_store() {
+        use capyio_pairing::{CertificateFingerprint, CredentialHandle, PairedPeerRecord};
+
+        let temp = TemporaryDirectory::new("pairing-store");
+        let local = capyio_core::NodeId::new();
+        let peer = capyio_core::NodeId::new();
+        let store = WindowsPairingStore::from_local_app_data(&temp.0, local).expect("store");
+        let mut directory = PairedPeerDirectory::new(local).expect("directory");
+        directory
+            .add(
+                PairedPeerRecord::new(
+                    peer,
+                    "Recovered tablet",
+                    "tablet.capyio.test",
+                    CredentialHandle::new(format!("windows-dpapi:{}", "a".repeat(64)))
+                        .expect("handle"),
+                    CertificateFingerprint::new([9; 32]).expect("fingerprint"),
+                    100,
+                )
+                .expect("record"),
+            )
+            .expect("add record");
+        store
+            .commit_directory(&directory)
+            .expect("commit directory");
+
+        let mut control = DesktopControlPlaneState::new(local).expect("control plane");
+        control.attach_pairing_store(store).expect("load store");
+        assert!(control.credential_store_ready);
+        assert!(!control.credential_store_failed);
+        assert_eq!(control.paired_peers.peers().count(), 1);
+        assert_eq!(control.paired_peers.peers().next().unwrap().node_id, peer);
+    }
+
+    #[test]
+    fn desktop_control_plane_rejects_corrupt_pairing_directory_without_partial_load() {
+        let temp = TemporaryDirectory::new("corrupt-pairing-store");
+        let local = capyio_core::NodeId::new();
+        let store = WindowsPairingStore::from_local_app_data(&temp.0, local).expect("store");
+        let root = temp.0.join("CapyIO/Control/Pairing");
+        fs::create_dir_all(&root).expect("pairing root");
+        fs::write(root.join("peers-v1.json"), b"{}").expect("corrupt directory");
+
+        let mut control = DesktopControlPlaneState::new(local).expect("control plane");
+        assert!(control.attach_pairing_store(store).is_err());
+        assert!(!control.credential_store_ready);
+        assert_eq!(control.paired_peers.peers().count(), 0);
     }
 
     #[test]

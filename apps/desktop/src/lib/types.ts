@@ -366,7 +366,7 @@ export interface UiControlPlaneStatus {
   schemaVersion: 1;
   simulated: boolean;
   discoveryState: "not_started" | "listening" | "simulated";
-  pairingState: "not_configured" | "ready" | "simulated";
+  pairingState: "not_configured" | "ready" | "failed" | "simulated";
   transportState: "not_connected" | "connected" | "simulated";
   catalogExchangeState: "not_connected" | "active" | "simulated";
   discoveredCandidateCount: number;
