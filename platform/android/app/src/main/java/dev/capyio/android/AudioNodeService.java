@@ -103,14 +103,25 @@ public final class AudioNodeService extends Service {
                 if (destroying || catalogRuntime == null) return;
                 long job = AndroidNativeTouchpadData.nativePending(catalogRuntime.nativeHandle());
                 if (job != 0) {
-                    TransitionToken transition = touchpadController.beginStart();
-                    if (transition.accepted() && touchSurfacePresence == HardwarePresence.PRESENT
-                            && refreshForegroundSafely()) {
-                        touchpadAdapter.startSecure(transition.generation(), job);
-                    } else {
-                        AndroidNativeTouchpadData.nativeStop(job);
-                        if (transition.accepted()) touchpadController.fail(transition.generation(),
-                                TouchpadRouteAdapter.PROBLEM_TRANSPORT);
+                    CapabilityLifecycleSnapshot lifecycle = touchpadController.lifecycle();
+                    if (lifecycle.state() == CapabilityLifecycleState.ACTIVE
+                            || lifecycle.state() == CapabilityLifecycleState.STARTING) {
+                        // A user may have opened the old local-lab touchpad before a real
+                        // authenticated Route arrived. Stop that worker, retain the pending
+                        // secure listener, and let the next poll start the requested Route.
+                        TransitionToken stop = touchpadController.beginStop();
+                        if (stop.accepted()) touchpadAdapter.stop(stop.generation());
+                    } else if (lifecycle.state() != CapabilityLifecycleState.STOPPING) {
+                        TransitionToken transition = touchpadController.beginStart();
+                        if (transition.accepted()
+                                && touchSurfacePresence == HardwarePresence.PRESENT
+                                && refreshForegroundSafely()) {
+                            touchpadAdapter.startSecure(transition.generation(), job);
+                        } else {
+                            AndroidNativeTouchpadData.nativeStop(job);
+                            if (transition.accepted()) touchpadController.fail(
+                                    transition.generation(), TouchpadRouteAdapter.PROBLEM_TRANSPORT);
+                        }
                     }
                     notifyStateListener();
                 }

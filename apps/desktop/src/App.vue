@@ -588,13 +588,52 @@ function updateGamepad(update: GamepadControlUpdate): void {
     .finally(() => { gamepadBusy.value = false; });
 }
 
-let touchpadUpdates = Promise.resolve();
+const pendingTouchpadUpdates: TouchpadControlUpdate[] = [];
+let touchpadUpdateInFlight = false;
+
+function sameTouchpadContacts(left: TouchpadControlUpdate, right: TouchpadControlUpdate): boolean {
+  return left.contacts.length === right.contacts.length
+    && left.contacts.every((contact, index) => contact.contactId === right.contacts[index]?.contactId);
+}
+
 function updateTouchpad(update: TouchpadControlUpdate): void {
+  const stable = {
+    contacts: [...update.contacts]
+      .sort((left, right) => left.contactId - right.contactId)
+      .map(contact => ({ ...contact })),
+  };
+  const tail = pendingTouchpadUpdates.at(-1);
+  if (tail && sameTouchpadContacts(tail, stable)) {
+    // Pointer moves are complete snapshots: retain only the newest coordinates.
+    pendingTouchpadUpdates[pendingTouchpadUpdates.length - 1] = stable;
+  } else if (pendingTouchpadUpdates.length < 8) {
+    pendingTouchpadUpdates.push(stable);
+  } else if (stable.contacts.length === 0) {
+    // A release must overtake stale motion so Windows never keeps a stuck contact.
+    pendingTouchpadUpdates.splice(0, pendingTouchpadUpdates.length, stable);
+  }
   touchpadBusy.value = true;
-  touchpadUpdates = touchpadUpdates
-    .then(async () => { touchpad.value = await api.updateTouchpadState(update); })
-    .catch((error: unknown) => { errorMessage.value = normalizeError(error); })
-    .finally(() => { touchpadBusy.value = false; });
+  void drainTouchpadUpdates();
+}
+
+async function drainTouchpadUpdates(): Promise<void> {
+  if (touchpadUpdateInFlight) return;
+  const next = pendingTouchpadUpdates.shift();
+  if (!next) {
+    touchpadBusy.value = false;
+    return;
+  }
+  touchpadUpdateInFlight = true;
+  try {
+    touchpad.value = await api.updateTouchpadState(next);
+  } catch (error) {
+    pendingTouchpadUpdates.splice(0);
+    errorMessage.value = normalizeError(error);
+  } finally {
+    touchpadUpdateInFlight = false;
+    if (pendingTouchpadUpdates.length > 0) void drainTouchpadUpdates();
+    else touchpadBusy.value = false;
+  }
 }
 
 async function startGamepadDsu(): Promise<void> {

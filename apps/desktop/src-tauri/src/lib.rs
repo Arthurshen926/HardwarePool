@@ -129,22 +129,7 @@ pub fn verify_paired_control_endpoint_cli(
     let mut control = DesktopControlPlaneState::new(local_node_id)?;
     control.attach_default_pairing_store(local_node_id);
     let plan = control.resolve_manual_control_dial(peer_id, address)?;
-    let bundle = plan
-        .store
-        .load_control_credential(&plan.candidate.credential_handle)
-        .map_err(|error| error.to_string())?;
-    let identity =
-        ControlTlsClientIdentity::from_bundle(plan.candidate.peer_certificate_sha256, bundle);
-    let channel = AuthenticatedControlClientChannel::connect_fresh_session(
-        ControlTlsEndpoint {
-            address,
-            io_timeout: Duration::from_secs(5),
-        },
-        &plan.candidate.server_name,
-        identity,
-        ControlTlsNodeBinding::new(peer_id, local_node_id).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
+    let channel = connect_authenticated_control_channel(peer_id, local_node_id, &plan)?;
     let mut link =
         CatalogControlLink::admit_dialed_peer(&mut node.runtime, channel, plan.display_name)
             .map_err(|error| error.to_string())?;
@@ -1903,24 +1888,7 @@ fn connect_control_plan(
         .snapshot()
         .local_node
         .id;
-    let bundle = plan
-        .store
-        .load_control_credential(&plan.candidate.credential_handle)
-        .map_err(|error| format!("paired control credential could not be loaded: {error}"))?;
-    let identity =
-        ControlTlsClientIdentity::from_bundle(plan.candidate.peer_certificate_sha256, bundle);
-    let expected_nodes =
-        ControlTlsNodeBinding::new(peer_id, local_node_id).map_err(|error| error.to_string())?;
-    let channel = AuthenticatedControlClientChannel::connect_fresh_session(
-        ControlTlsEndpoint {
-            address: plan.candidate.endpoint,
-            io_timeout: Duration::from_secs(5),
-        },
-        &plan.candidate.server_name,
-        identity,
-        expected_nodes,
-    )
-    .map_err(|error| format!("authenticated control connection failed: {error}"))?;
+    let channel = connect_authenticated_control_channel(peer_id, local_node_id, &plan)?;
     // Authenticate the remote endpoint before probing the local VHF-backed
     // projection. Besides minimizing failed-connection side effects, this keeps
     // platform driver discovery outside the TLS credential/signature path.
@@ -1995,6 +1963,43 @@ fn connect_control_plan(
     control.authenticated_connection_count = connection_count;
     control.catalog_exchange_active = connection_count > 0;
     Ok(())
+}
+
+fn connect_authenticated_control_channel(
+    peer_id: NodeId,
+    local_node_id: NodeId,
+    plan: &ResolvedControlDial,
+) -> Result<AuthenticatedControlClientChannel, String> {
+    let fingerprint = plan.candidate.peer_certificate_sha256.as_bytes();
+    let public_context = format!(
+        "endpoint={}, paired_name={:?}, peer_cert_sha256_prefix={:02x}{:02x}{:02x}{:02x}",
+        plan.candidate.endpoint,
+        plan.display_name,
+        fingerprint[0],
+        fingerprint[1],
+        fingerprint[2],
+        fingerprint[3]
+    );
+    let bundle = plan
+        .store
+        .load_control_credential(&plan.candidate.credential_handle)
+        .map_err(|error| {
+            format!("paired control credential could not be loaded ({public_context}): {error}")
+        })?;
+    let identity =
+        ControlTlsClientIdentity::from_bundle(plan.candidate.peer_certificate_sha256, bundle);
+    let expected_nodes =
+        ControlTlsNodeBinding::new(peer_id, local_node_id).map_err(|error| error.to_string())?;
+    AuthenticatedControlClientChannel::connect_fresh_session(
+        ControlTlsEndpoint {
+            address: plan.candidate.endpoint,
+            io_timeout: Duration::from_secs(5),
+        },
+        &plan.candidate.server_name,
+        identity,
+        expected_nodes,
+    )
+    .map_err(|error| format!("authenticated control connection failed ({public_context}): {error}"))
 }
 
 #[tauri::command]

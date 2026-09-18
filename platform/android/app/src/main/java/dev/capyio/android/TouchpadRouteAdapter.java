@@ -73,7 +73,7 @@ final class TouchpadRouteAdapter {
         ArrayList<TouchpadContactSnapshot> sorted = new ArrayList<>(contacts);
         sorted.sort(Comparator.comparingInt(TouchpadContactSnapshot::contactId));
         List<TouchpadContactSnapshot> copy = List.copyOf(sorted);
-        return active.frames.offer(copy);
+        return active.offerFrame(copy);
     }
 
     synchronized void stop(long expectedGeneration) {
@@ -99,7 +99,8 @@ final class TouchpadRouteAdapter {
             if (!run.stopping()) listener.onStarted(run.generation);
             List<TouchpadContactSnapshot> previous = List.of();
             while (!run.stopping()) {
-                List<TouchpadContactSnapshot> current = run.frames.poll(HOLD_REFRESH_MILLIS, TimeUnit.MILLISECONDS);
+                List<TouchpadContactSnapshot> current = run.pollFrame(
+                        HOLD_REFRESH_MILLIS, TimeUnit.MILLISECONDS);
                 if (current == null) current = previous;
                 // Empty snapshots also keep the finite data-channel watchdog live.
                 TouchpadMotionFrame motion = TouchpadMotionFrame.between(previous, current);
@@ -155,7 +156,7 @@ final class TouchpadRouteAdapter {
             while (!run.stopping()) {
                 List<TouchpadContactSnapshot> current;
                 try {
-                    current = run.frames.poll(HOLD_REFRESH_MILLIS, TimeUnit.MILLISECONDS);
+                    current = run.pollFrame(HOLD_REFRESH_MILLIS, TimeUnit.MILLISECONDS);
                 } catch (InterruptedException stopped) {
                     Thread.currentThread().interrupt();
                     break;
