@@ -6,6 +6,7 @@ import { parseAudioPeerSettings } from "./audio-peer-settings";
 import { parseDiscoveryInterfaces } from "./discovery-interfaces";
 import { parseDiscoveryCandidates } from "./discovery-candidates";
 import { parsePairedPeers } from "./peer-connection";
+import { parseResourceRequests } from "./resource-consent";
 import type { CapyIOApi, GamepadControlUpdate, QuickActionOperation, TouchpadControlUpdate, UiAndroidAudioState, UiAndroidCameraSettings, UiAudioEndpointCatalog, UiGamepadState, UiLiveImu, UiQuickAction, UiSnapshot, UiTouchpadState, WindowsControllerKind } from "./types";
 
 declare global {
@@ -14,6 +15,8 @@ declare global {
       openNativeDiagnostics(): boolean;
       getDiagnosticsJson?(): string;
       getSnapshotJson(): string;
+      getResourceRequestsJson?(): string;
+      resolveResourceRequest?(routeId: string, allow: boolean): boolean;
       getQuickActionsJson(): string;
       getGamepadStateJson(): string;
       getTouchpadStateJson(): string;
@@ -38,6 +41,14 @@ declare global {
 }
 
 class AndroidNodeCapyIOApi implements CapyIOApi {
+  async getResourceRequests() {
+    const encoded = window.CapyIOAndroid?.getResourceRequestsJson?.() ?? "[]";
+    if (encoded.length > 32768) throw new Error("资源授权列表过大");
+    return parseResourceRequests(JSON.parse(encoded));
+  }
+  async resolveResourceRequest(routeId: string, allow: boolean) {
+    if (!window.CapyIOAndroid?.resolveResourceRequest?.(routeId, allow)) throw new Error("请求已过期、已处理或连接已断开，请刷新。");
+  }
   async getPairedPeers() { return []; }
   async getDiscoveryCandidates() { return []; }
   async getDiscoveryInterfaces() { return []; }
@@ -296,6 +307,8 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
 }
 
 class TauriCapyIOApi implements CapyIOApi {
+  async getResourceRequests() { return []; }
+  async resolveResourceRequest(): Promise<void> { throw new Error("本机尚未提供资源授权请求入口"); }
   async getPairedPeers() { return parsePairedPeers(await invoke("get_paired_peers")); }
   async getDiscoveryCandidates() { return parseDiscoveryCandidates(await invoke("get_discovery_candidates")); }
   async getDiscoveryInterfaces() { return parseDiscoveryInterfaces(await invoke("get_discovery_interfaces")); }

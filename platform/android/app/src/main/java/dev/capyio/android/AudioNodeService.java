@@ -1034,6 +1034,14 @@ public final class AudioNodeService extends Service {
             return touchpadController.lifecycle();
         }
 
+        public String touchpadRequestsJson() {
+            return catalogRuntime == null ? "[]" : catalogRuntime.touchpadRequestsJson();
+        }
+
+        public boolean resolveTouchpadRequest(String routeId, boolean allow) {
+            return catalogRuntime != null && catalogRuntime.resolveTouchpadRequest(routeId, allow);
+        }
+
         public TouchpadControlsSnapshot touchpadControls() {
             return touchpadController.controls();
         }

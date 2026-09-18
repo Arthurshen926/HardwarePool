@@ -602,6 +602,19 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String getResourceRequestsJson() {
+            AudioNodeService.NodeBinder current = binder;
+            return current == null ? "[]" : current.touchpadRequestsJson();
+        }
+
+        @JavascriptInterface
+        public boolean resolveResourceRequest(String routeId, boolean allow) {
+            AudioNodeService.NodeBinder current = binder;
+            return current != null && routeId != null && routeId.length() == 36
+                    && current.resolveTouchpadRequest(routeId, allow);
+        }
+
+        @JavascriptInterface
         public boolean setLocalCapabilityShared(String capabilityId, boolean selected) {
             AudioNodeService.NodeBinder current = binder;
             return current != null && current.setLocalCapabilityShared(capabilityId, selected);

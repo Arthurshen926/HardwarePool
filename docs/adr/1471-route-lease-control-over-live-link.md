@@ -1,5 +1,8 @@
 # ADR 1471: Route and lease control over the live authenticated link
 
+The publication-only Android policy below is superseded for local Touchpad
+Sources by ADR 1472's explicit owner confirmation. Other alpha policies remain.
+
 ## Context
 
 The integrated UI could discover, authenticate and synchronize catalogs, but a

@@ -39,6 +39,7 @@ use capyio_runtime::{NodeRuntime, RuntimeError, RuntimeSnapshot};
 
 #[cfg(target_os = "android")]
 mod android_ffi;
+mod touchpad_consent;
 
 pub const ANDROID_TOUCHPAD_JNI_CONTRACT_VERSION: u32 = 1;
 pub const ANDROID_ACTION_DOWN: i32 = 0;
@@ -298,6 +299,7 @@ impl From<CatalogLinkError> for AndroidCatalogRuntimeError {
 #[derive(Clone, Debug)]
 pub struct AndroidCatalogRuntimeV1 {
     runtime: NodeRuntime,
+    touchpad_consent: touchpad_consent::TouchpadConsentGate,
 }
 
 #[cfg(test)]
@@ -331,10 +333,43 @@ mod connected_catalog_tests {
 }
 
 impl AndroidCatalogRuntimeV1 {
+    pub fn touchpad_requires_confirmation(&self, route: &capyio_core::Route) -> bool {
+        touchpad_consent::TouchpadConsentGate::requires_confirmation(&self.runtime, route)
+    }
+
+    pub fn enqueue_touchpad_request(
+        &mut self,
+        route_id: RouteId,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        self.touchpad_consent
+            .enqueue(&mut self.runtime, route_id, now_ms)
+    }
+
+    pub fn expire_touchpad_requests(&mut self, now_ms: u64) {
+        self.touchpad_consent.expire(&mut self.runtime, now_ms);
+    }
+
+    pub fn resource_requests_json(&mut self, now_ms: u64) -> Result<Vec<u8>, String> {
+        serde_json::to_vec(&self.touchpad_consent.requests(&mut self.runtime, now_ms))
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn resolve_touchpad_request(
+        &mut self,
+        route_id: RouteId,
+        allow: bool,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        self.touchpad_consent
+            .resolve(&mut self.runtime, route_id, allow, now_ms)
+    }
+
     pub fn new(json: &str) -> Result<Self, AndroidCatalogRuntimeError> {
         let node = decode_android_catalog_json(json)?;
         Ok(Self {
             runtime: NodeRuntime::new(node)?,
+            touchpad_consent: touchpad_consent::TouchpadConsentGate::default(),
         })
     }
 

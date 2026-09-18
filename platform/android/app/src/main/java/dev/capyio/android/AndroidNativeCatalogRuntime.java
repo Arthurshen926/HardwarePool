@@ -32,6 +32,16 @@ public final class AndroidNativeCatalogRuntime implements AutoCloseable {
         return handle;
     }
 
+    public synchronized String touchpadRequestsJson() {
+        requireOpen();
+        return new String(nativeTouchpadRequests(handle), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    public synchronized boolean resolveTouchpadRequest(String routeId, boolean allow) {
+        requireOpen();
+        return nativeResolveTouchpadRequest(handle, routeId, allow);
+    }
+
     @Override
     public synchronized void close() {
         if (handle != 0) {
@@ -51,6 +61,8 @@ public final class AndroidNativeCatalogRuntime implements AutoCloseable {
     private static native boolean nativeReplace(long handle, String catalogJson);
 
     private static native int nativeCapabilityCount(long handle);
+    private static native byte[] nativeTouchpadRequests(long handle);
+    private static native boolean nativeResolveTouchpadRequest(long handle, String routeId, boolean allow);
 
     private static native void nativeClose(long handle);
 }

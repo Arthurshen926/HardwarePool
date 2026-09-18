@@ -1,5 +1,36 @@
 # Touchpad closed-loop status — 2026-09-18
 
+## Follow-up: explicit resource consent
+
+Implemented after the initial connection/cleanup slice:
+
+- Touchpad publication no longer automatically authorizes incoming Routes.
+  Android's shared UI exposes Allow once / Reject, a 60-second request deadline
+  and a finite five-minute exact-Route grant. No remembered permission is added.
+- Pending cannot acquire a lease. Repeated requests retain their original
+  deadline. Denial, expiration, disconnection and publication loss fail closed.
+- Windows preserves a pending Draft request for retry and preserves the remote
+  grant expiry in its local mirror. It bounds lease TTL to that expiry and no
+  longer reports Pending as denial or authorizes a Pending response locally.
+- Real device testing exposed that the ordinary Windows touchpad Sink is still
+  a StandardPort demo, incompatible with Android's AdapterManaged private
+  contract. The UI now reports this missing integration explicitly. It is not
+  solved by changing a fixture's label or marking it as real hardware.
+- A dedicated diagnostic uses a clearly labeled simulated compatible Sink only
+  to exercise the real Y700 resource consent UI. Explicit clicks on Reject and
+  Allow once were both observed: rejection returned without a lease; approval
+  completed logical Start/Stop and lease release. No input Adapter was opened.
+- Updated installed APK SHA-256:
+  `EBF2101FFF83AA594C3FF4764938D3E620C4553E7905055DB5252DA5A0EFB416`.
+  ARM64 JNI, Java, shared Vue build, Android Lint and APK assembly passed.
+  Host suites passed, including three new consent tests and the UI parser test.
+
+Still missing: actual Windows receiver catalog/data Route composition, first
+online device confirmation, reverse initiation and Windows-side use consent,
+remembered grants, and real input/cleanup acceptance. Android-only consent is
+not the complete bilateral permission workflow. Earlier evidence below pertains
+to the preceding APK and remains labeled by hash.
+
 ## Scope and acceptance
 
 Current priority: either device initiates, the tablet controls Windows through

@@ -186,6 +186,25 @@ pub fn verify_paired_route_endpoint_cli(
     port: u16,
     capability_id: &str,
 ) -> Result<RouteId, String> {
+    verify_paired_route_endpoint(target_node_id, host, port, capability_id, false)
+}
+
+/// Bounded consent gate; waits for the real owner UI and never starts a data Adapter.
+pub fn verify_paired_touchpad_consent_cli(
+    target_node_id: &str,
+    host: &str,
+    port: u16,
+) -> Result<RouteId, String> {
+    verify_paired_route_endpoint(target_node_id, host, port, "touchpad", true)
+}
+
+fn verify_paired_route_endpoint(
+    target_node_id: &str,
+    host: &str,
+    port: u16,
+    capability_id: &str,
+    wait_for_consent: bool,
+) -> Result<RouteId, String> {
     let peer_id = NodeId::from_str(target_node_id)
         .map_err(|_| "target Node ID must be a canonical UUID".to_owned())?;
     let capability_selector = capability_id.to_owned();
@@ -196,7 +215,29 @@ pub fn verify_paired_route_endpoint_cli(
     if port == 0 || address.ip().is_unspecified() || address.ip().is_multicast() {
         return Err("control endpoint is invalid".to_owned());
     }
-    let node = DesktopNodeState::demo()?;
+    let mut node = DesktopNodeState::demo()?;
+    if wait_for_consent {
+        // Diagnostic-only simulated Sink; never changes ordinary desktop inventory.
+        let mut catalog = node.runtime.snapshot().local_node;
+        let capability = catalog
+            .capabilities
+            .values_mut()
+            .find(|c| c.class == CapabilityClass::Touchpad)
+            .ok_or("touchpad consent fixture missing")?;
+        for port in capability.ports.values_mut() {
+            port.interoperability_mode = capyio_core::InteroperabilityMode::AdapterManaged;
+        }
+        catalog
+            .adapter_instances
+            .get_mut(&capability.adapter_instance_id)
+            .ok_or("fixture adapter missing")?
+            .supported_route_modes
+            .insert(RouteBackend::AdapterManaged);
+        node.runtime
+            .replace_local_catalog(catalog)
+            .map_err(|e| e.to_string())?;
+        println!("CAPYIO_CONSENT_FIXTURE sink=simulated input_injected=false");
+    }
     let local_node_id = node.runtime.snapshot().local_node.id;
     let mut control = DesktopControlPlaneState::new(local_node_id)?;
     control.attach_default_pairing_store(local_node_id);
@@ -267,7 +308,32 @@ pub fn verify_paired_route_endpoint_cli(
             })
             .ok_or_else(|| "Capability selector is absent from the peer catalog".to_owned())?
     };
-    let (route_id, remote_port) = start_remote_capability_route(&mut link, &node, capability_id)?;
+    let deadline = Instant::now() + Duration::from_secs(45);
+    let (route_id, remote_port) = loop {
+        match start_remote_capability_route(&mut link, &node, capability_id) {
+            Ok(started) => break started,
+            Err(error) => {
+                let pending = node
+                    .lock()
+                    .map_err(|_| "Node state lock poisoned")?
+                    .runtime
+                    .snapshot()
+                    .routes
+                    .iter()
+                    .any(|route| {
+                        route.session_id == link.session_id()
+                            && route.source.capability_id == capability_id
+                            && route.authorization == AuthorizationState::Pending
+                            && route.state == RouteState::Draft
+                    });
+                if !wait_for_consent || !pending || Instant::now() >= deadline {
+                    return Err(error);
+                }
+                println!("CAPYIO_RESOURCE_CONSENT_PENDING input_injected=false");
+                thread::sleep(Duration::from_secs(1));
+            }
+        }
+    };
     stop_remote_capability_route(&mut link, &node, route_id, remote_port)?;
     {
         let mut node_guard = node
@@ -569,8 +635,28 @@ fn receive_route_status_for(
                 let mut node = node
                     .lock()
                     .map_err(|_| "Node state lock poisoned".to_owned())?;
-                link.apply_route_status(&mut node.runtime, &status, true)
+                link.apply_route_status(&mut node.runtime, &status, false)
                     .map_err(|error| error.to_string())?;
+                if let AuthorizationState::Authorized { expires_at_ms } = peer_route.authorization {
+                    if node
+                        .runtime
+                        .route(peer_route.id)
+                        .map_err(|e| e.to_string())?
+                        .authorization
+                        == AuthorizationState::Pending
+                    {
+                        node.runtime
+                            .authorize_route(peer_route.id, expires_at_ms)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    link.apply_route_status(&mut node.runtime, &status, true)
+                        .map_err(|e| e.to_string())?;
+                }
+                if peer_route.authorization == AuthorizationState::Denied {
+                    node.runtime
+                        .deny_pending_route(peer_route.id)
+                        .map_err(|e| e.to_string())?;
+                }
                 return Ok(peer_route);
             }
             ReceivedControlMessage::Catalog(catalog) => {
@@ -595,6 +681,7 @@ fn start_remote_capability_route(
     node: &Arc<Mutex<DesktopNodeState>>,
     capability_id: CapabilityId,
 ) -> Result<(RouteId, PortRef), String> {
+    let request_time = unix_now_ms()?;
     let (route, remote_port) = {
         let mut node = node
             .lock()
@@ -632,6 +719,7 @@ fn start_remote_capability_route(
             .find(|(_, port)| {
                 port.direction == PortDirection::Sink
                     && port.profile == source.profile
+                    && port.interoperability_mode == source.interoperability_mode
                     && port
                         .formats
                         .iter()
@@ -647,18 +735,29 @@ fn start_remote_capability_route(
                 port_id: port.id,
             })
             .ok_or_else(|| {
+                if capability.class == CapabilityClass::Touchpad {
+                    return "Windows 触控板接收器尚未接入此远程资源协议；当前演示 Sink 不能代替真实接收器。请勿将目录已连接当作触控板已就绪。".to_owned();
+                }
                 format!(
                     "Windows has no compatible Sink for {}/{}",
                     source.profile.name, source.profile.major
                 )
             })?;
         let mut last_error = None;
-        let mut route_id = None;
+        let mut route_id = snapshot.routes.iter().find(|route| {
+            route.session_id == link.session_id() && route.source == remote_port && route.sink == local_port
+                && route.state == RouteState::Draft
+                && matches!(route.authorization, AuthorizationState::Pending | AuthorizationState::Authorized { .. })
+                && !matches!(route.authorization, AuthorizationState::Authorized { expires_at_ms: Some(expiry) } if expiry <= request_time.saturating_add(1_000))
+        }).map(|route| route.id);
         for backend in [
             RouteBackend::CapyDataPlane,
             RouteBackend::AdapterManaged,
             RouteBackend::ExternalProtocol,
         ] {
+            if route_id.is_some() {
+                break;
+            }
             match node
                 .runtime
                 .create_route(link.session_id(), remote_port, local_port, backend)
@@ -688,15 +787,27 @@ fn start_remote_capability_route(
         accepted.authorization,
         AuthorizationState::Authorized { .. }
     ) {
-        return Err("remote node denied Route authorization".to_owned());
+        return Err(if accepted.authorization == AuthorizationState::Pending {
+            "等待平板确认触控板使用请求；请在平板允许后，再点一次申请。请求不会启动硬件。"
+                .to_owned()
+        } else {
+            "平板已拒绝或请求已过期，未申请占用、未启动硬件。".to_owned()
+        });
+    }
+    let lease_ttl = match accepted.authorization {
+        AuthorizationState::Authorized {
+            expires_at_ms: Some(expiry),
+        } => expiry
+            .saturating_sub(unix_now_ms()?)
+            .saturating_sub(1_000)
+            .min(MAX_PORT_LEASE_TTL_MS),
+        _ => MAX_PORT_LEASE_TTL_MS,
+    };
+    if lease_ttl == 0 {
+        return Err("资源授权已到期，请重新申请。".to_owned());
     }
     let request_id = link
-        .send_port_lease_request(
-            route.id,
-            remote_port,
-            PortLeaseAction::Acquire,
-            MAX_PORT_LEASE_TTL_MS,
-        )
+        .send_port_lease_request(route.id, remote_port, PortLeaseAction::Acquire, lease_ttl)
         .map_err(|error| error.to_string())?;
     let response = match link
         .receive_control_message()

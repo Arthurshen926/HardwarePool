@@ -102,6 +102,37 @@ fn main() {
         }
         return;
     }
+    if broker_command.as_deref() == Some("--verify-paired-touchpad-consent") {
+        let node_id = broker_arguments.next();
+        let host = broker_arguments.next();
+        let port = broker_arguments
+            .next()
+            .and_then(|value| value.parse::<u16>().ok());
+        if node_id.is_none()
+            || host.is_none()
+            || port.is_none()
+            || broker_arguments.next().is_some()
+        {
+            eprintln!(
+                "usage: capyio-desktop --verify-paired-touchpad-consent <node-uuid> <ip> <port>"
+            );
+            std::process::exit(2);
+        }
+        match capyio_desktop_lib::verify_paired_touchpad_consent_cli(
+            node_id.as_deref().unwrap(),
+            host.as_deref().unwrap(),
+            port.unwrap(),
+        ) {
+            Ok(route) => {
+                println!("CAPYIO_TOUCHPAD_CONSENT_PASSED route={route} input_injected=false")
+            }
+            Err(error) => {
+                eprintln!("CAPYIO_TOUCHPAD_CONSENT_FAILED: {error}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
     if broker_command.as_deref() == Some("--verify-paired-route-endpoint") {
         let node_id = broker_arguments.next();
         let host = broker_arguments.next();

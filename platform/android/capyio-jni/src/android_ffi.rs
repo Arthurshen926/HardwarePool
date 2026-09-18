@@ -591,6 +591,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                     .get_mut(&runtime_handle)
                 {
                     runtime.runtime.expire_port_leases(now_ms);
+                    runtime.expire_touchpad_requests(now_ms);
                 }
                 let service_result = match owner.link.as_mut() {
                     Some(link) => match link.receive_control_message() {
@@ -648,8 +649,18 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                                     runtimes.get_mut(&runtime_handle).ok_or_else(|| {
                                         "unknown native catalog Runtime handle".to_owned()
                                     })?;
-                                link.apply_route_status(&mut runtime.runtime, &status, true)
-                                    .map_err(|error| error.to_string())?
+                                let confirm = runtime.touchpad_requires_confirmation(&status.route);
+                                let route = link
+                                    .apply_route_status(&mut runtime.runtime, &status, !confirm)
+                                    .map_err(|error| error.to_string())?;
+                                if confirm {
+                                    runtime.enqueue_touchpad_request(route.id, now_ms)?;
+                                }
+                                runtime
+                                    .runtime
+                                    .route(route.id)
+                                    .map_err(|e| e.to_string())?
+                                    .clone()
                             };
                             link.send_route_status(&route)
                                 .map_err(|error| error.to_string())
@@ -985,6 +996,73 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeCatalogRuntime_nativ
                     false
                 }
             })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativeCatalogRuntime_nativeTouchpadRequests(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jbyteArray {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<_> {
+            let result = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<u8>, String> {
+                let handle = catalog_handle(handle)?;
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|e| e.to_string())?
+                    .as_millis() as u64;
+                let mut runtimes = catalog_runtimes()
+                    .lock()
+                    .map_err(|_| "native Runtime registry poisoned")?;
+                let runtime = runtimes.get_mut(&handle).ok_or("unknown native Runtime")?;
+                runtime.resource_requests_json(now)
+            }));
+            Ok(match result {
+                Ok(Ok(bytes)) => byte_array(env, &bytes),
+                _ => {
+                    throw(
+                        env,
+                        "java/lang/IllegalStateException",
+                        "cannot read resource requests",
+                    );
+                    ptr::null_mut()
+                }
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativeCatalogRuntime_nativeResolveTouchpadRequest(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    route_id: JString<'_>,
+    allow: jboolean,
+) -> jboolean {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<_> {
+            let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+                let handle = catalog_handle(handle)?;
+                let route_text = string(env, route_id)?;
+                if route_text.len() != 36 {
+                    return Err("invalid Route ID".into());
+                }
+                let id = capyio_core::RouteId::from_str(&route_text).map_err(|e| e.to_string())?;
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|e| e.to_string())?
+                    .as_millis() as u64;
+                let mut runtimes = catalog_runtimes()
+                    .lock()
+                    .map_err(|_| "native Runtime registry poisoned")?;
+                let runtime = runtimes.get_mut(&handle).ok_or("unknown native Runtime")?;
+                runtime.resolve_touchpad_request(id, allow, now)
+            }));
+            Ok(matches!(result, Ok(Ok(()))))
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }

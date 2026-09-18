@@ -147,6 +147,25 @@ const audioEndpoints = ref<UiAudioEndpointCatalog | null>(null);
 const busyActionId = ref<string | null>(null);
 const busyCapabilityId = ref<string | null>(null);
 const remoteUseBusy = ref(false);
+const resourceRequests = ref<import("./lib/types").UiResourceRequest[]>([]);
+const resourceRequestBusy = ref(false);
+const resourceRequestError = ref("");
+let resourceRequestPolling = false;
+async function refreshResourceRequests(): Promise<void> {
+  if (resourceRequestPolling || resourceRequestBusy.value) return;
+  resourceRequestPolling = true;
+  try { resourceRequests.value = await api.getResourceRequests(); }
+  catch (error) { resourceRequests.value = []; resourceRequestError.value = normalizeError(error); }
+  finally { resourceRequestPolling = false; }
+}
+async function resolveResourceRequest(routeId: string, allow: boolean): Promise<void> {
+  if (resourceRequestBusy.value) return;
+  resourceRequestBusy.value = true;
+  resourceRequestError.value = "";
+  try { await api.resolveResourceRequest(routeId, allow); }
+  catch (error) { resourceRequestError.value = normalizeError(error); }
+  finally { resourceRequestBusy.value = false; await refreshResourceRequests(); }
+}
 const catalogRefreshing = ref(false);
 const catalogUpdatedAt = ref<Date | null>(null);
 let livePoll: ReturnType<typeof setInterval> | null = null;
@@ -673,6 +692,7 @@ function normalizeError(error: unknown): string {
 onMounted(() => {
   void load().then(refreshPairedPeers).then(initializeAutomaticControlConnection);
   catalogPoll = setInterval(() => {
+    void refreshResourceRequests();
     if (!loading.value && !discoveryBusy.value && (view.value === 'settings' || view.value === 'remote')) void refreshCatalog();
   }, 2000);
   livePoll = setInterval(() => { void refreshLiveImu(); void refreshGamepad(); void refreshTouchpad(); void refreshAndroidAudio(); void refreshAndroidCamera(); void refreshQuickActions(); }, 500);
@@ -721,6 +741,18 @@ function refreshSnapshot(): void {
       <p v-else-if="view === 'settings'">连接配置、应用信息与运行诊断。</p>
     </section>
 
+    <section v-if="resourceRequests.length || resourceRequestError" class="info-panel" aria-label="待确认资源请求" aria-live="polite">
+      <h2>有设备申请使用本机触控板</h2>
+      <p>共享开关只发布资源；是否允许使用由你单独确认。请求 60 秒内有效，允许本次最多授权 5 分钟，不会记住为永久许可。</p>
+      <article v-for="request in resourceRequests" :key="request.routeId" class="pairing-panel">
+        <h3>{{ request.peerName }} → {{ request.capabilityName }}</h3>
+        <p>已认证节点：<code>{{ request.peerNodeId }}</code></p>
+        <p>当前阶段仅确认 Route 使用权限，尚不自动启动触控数据通道。</p>
+        <button class="primary-button" type="button" :disabled="resourceRequestBusy" @click="resolveResourceRequest(request.routeId, true)">允许本次</button>
+        <button class="ghost-button" type="button" :disabled="resourceRequestBusy" @click="resolveResourceRequest(request.routeId, false)">拒绝</button>
+      </article>
+      <p v-if="resourceRequestError" role="alert">{{ resourceRequestError }}</p>
+    </section>
     <template v-if="view === 'local'">
       <CapabilityCatalog catalog-id="local-resources" eyebrow="本机硬件" title="硬件资源" description="选择要共享的资源，打开详情配置和使用。连接已认证设备后，勾选变化会自动同步资源目录，但不会自动启动采集或授权使用。" :capabilities="realLocalCapabilities" :busy-id="busyCapabilityId" :action-bindings="localBindings" @toggle="toggleCapability" @open="openAction" @inspect="inspectCapability" />
       <p v-if="!androidNode && !realLocalCapabilities.length" class="info-panel">当前未探测到可发布的 Windows 宿主适配器资源。兼容 fixture 位于设置中的开发诊断，不会作为真实硬件显示。</p>

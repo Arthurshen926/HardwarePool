@@ -1073,6 +1073,13 @@ flag from being cleared. Repeated cleanup is idempotent and cannot resurrect a
 closed Session.
 
 ADR 1471 carries Route and lease operations on that same authenticated link.
+ADR 1472 supersedes its publication-only authorization for an Android-local
+Touchpad Source: a bounded 60-second request requires explicit local Allow,
+produces a Route-specific grant lasting at most five minutes, and fails closed
+on denial, expiry, disconnection or loss of publication. Pending responses grant
+neither local mirror authority nor an owner lease. Other alpha capability
+policies are unchanged. This is resource consent, not online first-device
+pairing, remembered trust, transport configuration or physical input evidence.
 An incoming Route proposal must be Draft/Pending, use the exact bound Session
 and resolve one endpoint on each admitted Node. Android's alpha authorization
 policy is limited to its current publication-filtered catalog. The Port owner

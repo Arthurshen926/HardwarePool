@@ -187,6 +187,8 @@ function initialSnapshot(): UiSnapshot {
 }
 
 export class BrowserMockCapyIOApi implements CapyIOApi {
+  async getResourceRequests() { return []; }
+  async resolveResourceRequest(): Promise<void> { throw new Error("演示目录没有真实授权请求"); }
   async getPairedPeers() { return []; }
   async getDisplaySenderState(): Promise<import("./types").UiDisplaySenderState | null> { return null; }
   async startDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { throw new Error("模拟界面不启动真实显示共享。"); }

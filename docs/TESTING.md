@@ -1060,6 +1060,17 @@ read-only evidence and are not required by hosted CI.
 
 ## Live Android-to-Windows touchpad lab
 
+ADR 1472 adds host tests for Pending lease rejection, finite single-Route
+approval, denial/idempotence, request expiry, retransmission deadlines, Session
+loss and a sixteen-request bound. Shared UI parsing is covered by
+`node --test scripts/resource_consent_ui.test.mjs`. The explicit
+`--verify-paired-touchpad-consent <node-uuid> <ip> <port>` diagnostic waits at
+most 45 seconds for the real owner's UI decision and uses an explicitly labeled
+simulated AdapterManaged Sink. It never opens an input device. Its simulated
+catalog changes are scoped to this diagnostic, not ordinary desktop inventory.
+An observed Allow/lease/Start/Stop result proves control protocol only; a Reject
+must return without occupancy or input. Physical cursor evidence is separate.
+
 The integrated sender's transport-generation contract verifies immediate socket
 close on Stop, a late socket arriving after Stop, stale Stop-token rejection,
 independent retry queues and the eight-frame bound. Run

@@ -425,6 +425,8 @@ export interface UiDisplaySenderState {
 }
 
 export interface CapyIOApi {
+  getResourceRequests(): Promise<UiResourceRequest[]>;
+  resolveResourceRequest(routeId: string, allow: boolean): Promise<void>;
   getPairedPeers(): Promise<UiPairedPeer[]>;
   getDiscoveryCandidates(): Promise<UiDiscoveryCandidate[]>;
   getDiscoveryInterfaces(): Promise<UiDiscoveryInterface[]>;
@@ -485,6 +487,14 @@ export interface UiPairedPeer {
   nodeId: string;
   displayName: string;
   revoked: boolean;
+}
+
+export interface UiResourceRequest {
+  routeId: string;
+  peerNodeId: string;
+  peerName: string;
+  capabilityName: string;
+  expiresAtMs: number;
 }
 
 export interface UiDiscoveryCandidate {

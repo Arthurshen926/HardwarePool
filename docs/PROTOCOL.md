@@ -1,5 +1,12 @@
 # CapyIO Protocol v1
 
+ADR 1472 refines touchpad control policy without changing wire fields: an owner
+may return a Draft/Pending Route while local consent is outstanding. A caller
+must not treat Pending as Authorized or acquire a lease; it may retransmit the
+same bound Route after confirmation. Denied remains a distinct terminal decision
+for that proposal. Authorization, lease acquisition and data-plane readiness
+remain separate stages.
+
 ## Purpose
 
 `capyio.v1` represents Node identity/catalogs, Sessions, Route intent/status,

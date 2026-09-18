@@ -328,6 +328,27 @@ impl NodeRuntime {
         Ok(())
     }
 
+    /// Reject a still-pending request. Repeated rejection is idempotent; an
+    /// active/previously authorized Route requires a separate revocation path.
+    pub fn deny_pending_route(&mut self, route_id: RouteId) -> Result<(), RuntimeError> {
+        let route = self
+            .routes
+            .get_mut(&route_id)
+            .ok_or(RuntimeError::UnknownRoute(route_id))?;
+        if route.authorization == AuthorizationState::Denied {
+            return Ok(());
+        }
+        if route.authorization != AuthorizationState::Pending || route.state != RouteState::Draft {
+            return Err(CoreError::InvalidAuthorizationTransition.into());
+        }
+        route.authorization = AuthorizationState::Denied;
+        self.emit(RuntimeEventKind::RouteChanged {
+            route_id,
+            state: RouteState::Draft,
+        });
+        Ok(())
+    }
+
     pub fn set_local_port_lease_policy(
         &mut self,
         port: PortRef,

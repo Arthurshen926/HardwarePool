@@ -357,6 +357,8 @@ dependencies = [
  "capyio-testkit",
  "jni 0.22.4",
  "rcgen",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

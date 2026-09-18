@@ -21,6 +21,8 @@ capyio-input = { path = "../../../crates/capyio-input" }
 capyio-pairing = { path = "../../../crates/capyio-pairing" }
 capyio-runtime = { path = "../../../crates/capyio-runtime" }
 capyio-remote-touchpad-adapter = { path = "../../../adapters/remote-touchpad" }
+serde.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni.workspace = true
