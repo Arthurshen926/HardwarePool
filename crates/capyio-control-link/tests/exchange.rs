@@ -175,6 +175,72 @@ fn fresh_authenticated_pair_is_transactionally_admitted_into_both_runtimes() {
 }
 
 #[test]
+fn closed_peer_sessions_can_reconnect_but_live_duplicates_cannot() {
+    let (server, client, windows, android) = fresh_raw_pair();
+    let mut windows_runtime = NodeRuntime::new(windows.clone()).unwrap();
+    let mut android_runtime = NodeRuntime::new(android.clone()).unwrap();
+    let mut windows_link = CatalogControlLink::admit_accepted_peer(
+        &mut windows_runtime,
+        server,
+        android.display_name.clone(),
+    )
+    .unwrap();
+    let mut android_link = CatalogControlLink::admit_dialed_peer(
+        &mut android_runtime,
+        client,
+        windows.display_name.clone(),
+    )
+    .unwrap();
+    windows_link
+        .close_and_reconcile(&mut windows_runtime)
+        .unwrap();
+    android_link
+        .close_and_reconcile(&mut android_runtime)
+        .unwrap();
+
+    let nodes = ControlTlsNodeBinding::new(windows.id, android.id).unwrap();
+    let (server_identity, client_identity) = identities();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = AuthenticatedControlServer::from_listener_fresh_session(
+        listener,
+        server_identity,
+        nodes,
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let worker = thread::spawn(move || server.accept().unwrap());
+    let client = AuthenticatedControlClientChannel::connect_fresh_session(
+        ControlTlsEndpoint {
+            address,
+            io_timeout: Duration::from_secs(2),
+        },
+        "localhost",
+        client_identity,
+        nodes,
+    )
+    .unwrap();
+    let server = worker.join().unwrap();
+    let reconnected_windows =
+        CatalogControlLink::admit_accepted_peer(&mut windows_runtime, server, android.display_name)
+            .unwrap();
+    let reconnected_android =
+        CatalogControlLink::admit_dialed_peer(&mut android_runtime, client, windows.display_name)
+            .unwrap();
+    assert!(!reconnected_windows.is_closed());
+    assert!(!reconnected_android.is_closed());
+    assert_eq!(
+        windows_runtime
+            .snapshot()
+            .sessions
+            .iter()
+            .filter(|session| session.state == capyio_core::SessionState::Ready)
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn fresh_admission_rejects_wrong_or_existing_peer_without_runtime_mutation() {
     let (server, client, windows, android) = fresh_raw_pair();
     let mut wrong_runtime = NodeRuntime::new(android.clone()).unwrap();

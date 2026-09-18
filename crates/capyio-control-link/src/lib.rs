@@ -53,6 +53,24 @@ pub struct ReceivedCatalog {
 }
 
 impl CatalogControlLink {
+    /// Admits either the first connection or an explicit reconnect after every
+    /// earlier Session for this peer is closed.
+    pub fn admit_dialed_peer(
+        runtime: &mut NodeRuntime,
+        channel: AuthenticatedControlClientChannel,
+        paired_display_name: String,
+    ) -> Result<Self, CatalogLinkError> {
+        Self::admit_peer(runtime, Channel::Dialed(channel), paired_display_name)
+    }
+
+    pub fn admit_accepted_peer(
+        runtime: &mut NodeRuntime,
+        channel: AuthenticatedControlServerChannel,
+        paired_display_name: String,
+    ) -> Result<Self, CatalogLinkError> {
+        Self::admit_peer(runtime, Channel::Accepted(channel), paired_display_name)
+    }
+
     /// Transactionally admits a first authenticated connection for a peer not
     /// yet present in this Runtime. Reconnect of an existing peer is a separate
     /// lifecycle operation and deliberately fails closed here.
@@ -135,6 +153,41 @@ impl CatalogControlLink {
             [ProtocolVersion::new(1, 1)],
         );
         candidate.register_peer(provisional_peer, true)?;
+        candidate.open_session_with_id(binding.session_id, peer_node_id)?;
+        let link = Self::new(channel, binding, local_node_id, peer_node_id);
+        link.validate_runtime(&candidate)?;
+        *runtime = candidate;
+        Ok(link)
+    }
+
+    fn admit_peer(
+        runtime: &mut NodeRuntime,
+        channel: Channel,
+        paired_display_name: String,
+    ) -> Result<Self, CatalogLinkError> {
+        let binding = match &channel {
+            Channel::Dialed(channel) => channel.binding(),
+            Channel::Accepted(channel) => channel.binding(),
+        };
+        let (local_node_id, peer_node_id) = match &channel {
+            Channel::Dialed(_) => (binding.client_node_id, binding.server_node_id),
+            Channel::Accepted(_) => (binding.server_node_id, binding.client_node_id),
+        };
+        let snapshot = runtime.snapshot();
+        if snapshot.local_node.id != local_node_id {
+            return Err(CatalogLinkError::BindingMismatch);
+        }
+        if !snapshot.peers.iter().any(|peer| peer.id == peer_node_id) {
+            return Self::admit_new_peer(runtime, channel, paired_display_name);
+        }
+        if snapshot.sessions.iter().any(|session| {
+            session.remote_node_id == peer_node_id && session.state != SessionState::Closed
+        }) {
+            return Err(CatalogLinkError::PeerAlreadyPresent);
+        }
+
+        let mut candidate = runtime.clone();
+        candidate.set_peer_online(peer_node_id, true)?;
         candidate.open_session_with_id(binding.session_id, peer_node_id)?;
         let link = Self::new(channel, binding, local_node_id, peer_node_id);
         link.validate_runtime(&candidate)?;

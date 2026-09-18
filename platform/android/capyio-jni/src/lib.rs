@@ -375,7 +375,7 @@ impl AndroidCatalogRuntimeV1 {
         paired_display_name: String,
         selected_capabilities: &BTreeSet<CapabilityId>,
     ) -> Result<CatalogControlLink, AndroidCatalogRuntimeError> {
-        let mut link = CatalogControlLink::admit_accepted_new_peer(
+        let mut link = CatalogControlLink::admit_accepted_peer(
             &mut self.runtime,
             channel,
             paired_display_name,

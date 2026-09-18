@@ -81,6 +81,10 @@ gate cross-compile/package the periodic announcer and discovery-state UI
 projection. Physical multicast delivery remains an environment gate; see
 `CAPY_ANDROID_DISCOVERY_1463_REPORT.md`.
 
+ADR 1464 adds a two-generation real mTLS reconnect test covering exact Session
+close, retained peer state, fresh Session admission and duplicate-live rejection.
+See `CAPY_CONTROL_RECONNECT_1464_REPORT.md`.
+
 ADR 1453 tests exact typed-bundle round trips and rejection of malformed,
 truncated, extended, empty, excessive-chain and oversized input. Windows tests
 exercise a real DPAPI typed round trip and reject protected arbitrary plaintext;

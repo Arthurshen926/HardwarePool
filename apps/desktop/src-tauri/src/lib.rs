@@ -730,12 +730,9 @@ fn connect_discovered_peer(
             .node
             .lock()
             .map_err(|_| "Node state lock poisoned".to_owned())?;
-        let mut link = CatalogControlLink::admit_dialed_new_peer(
-            &mut node.runtime,
-            channel,
-            plan.display_name,
-        )
-        .map_err(|error| format!("authenticated Session admission failed: {error}"))?;
+        let mut link =
+            CatalogControlLink::admit_dialed_peer(&mut node.runtime, channel, plan.display_name)
+                .map_err(|error| format!("authenticated Session admission failed: {error}"))?;
         let prepared = match link.prepare_catalog(&node.runtime, &selected) {
             Ok(prepared) => prepared,
             Err(error) => {

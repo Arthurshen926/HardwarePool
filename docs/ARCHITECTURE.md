@@ -217,6 +217,11 @@ multicast record every five seconds. Android uses a send-only ephemeral socket
 and the operating system's active route; Windows still treats the source address
 and record as an untrusted candidate until paired mTLS succeeds.
 
+ADR 1464 permits a known authenticated peer to open a fresh Session only after
+all of its earlier Sessions are closed. First admission, offline reconnect and
+concurrent-duplicate rejection share one transactional composition on both
+Windows and Android.
+
 On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
 dedicated virtual-speaker Broker, privileged cross-session render mapping and
 child lifecycle. ADR 0034 gives ordinary CapyIO Desktop a bounded local

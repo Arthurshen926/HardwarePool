@@ -1165,6 +1165,11 @@ in Android's discovery datagram. It carries no name, certificate, credential or
 capability inventory. TTL one limits intended scope but is not an authorization
 boundary; the receiving host must continue exact pairing and TLS checks.
 
+ADR 1464 does not treat retained peer metadata as current authentication. Every
+reconnect performs fresh mutual TLS, exact leaf pinning and a fresh bound
+Session. A previous non-closed Session blocks admission to prevent concurrent
+duplicate control ownership.
+
 ```text
 requesting_node
 providing_node
