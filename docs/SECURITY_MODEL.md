@@ -1,5 +1,13 @@
 # CapyIO Security Model
 
+ADR 1473 binds a separate touchpad TLS 1.3 connection to the exact paired leaf,
+Session, Route, Source/Sink, Stream, epoch and finite grant expiry. Endpoint
+offers may change only the port on the authenticated control peer's address.
+Both hosts recheck Runtime authorization/leases; the Windows receiver opens its
+native Sink only after admission and Hello validation. Stop interrupts bounded
+I/O and closes the Sink. No plaintext LAN fallback, driver ACL change, new
+Android permission, or automatic elevation is introduced.
+
 ADR 1448 makes the stored peer leaf-certificate fingerprint mandatory in both
 control TLS configurations. After normal mTLS/ALPN verification, the channel
 must match the exact leaf before sending or accepting application binding

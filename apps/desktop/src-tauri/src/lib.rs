@@ -56,6 +56,7 @@ mod network_interfaces;
 mod pairing_enrollment;
 mod physical_imu_runtime;
 mod quick_actions;
+mod touchpad_data;
 mod windows_gamepad_host;
 
 use gamepad_lab::{GamepadLab, UiGamepadState, UpdateGamepadRequest};
@@ -186,7 +187,7 @@ pub fn verify_paired_route_endpoint_cli(
     port: u16,
     capability_id: &str,
 ) -> Result<RouteId, String> {
-    verify_paired_route_endpoint(target_node_id, host, port, capability_id, false)
+    verify_paired_route_endpoint(target_node_id, host, port, capability_id, false, false)
 }
 
 /// Bounded consent gate; waits for the real owner UI and never starts a data Adapter.
@@ -195,7 +196,17 @@ pub fn verify_paired_touchpad_consent_cli(
     host: &str,
     port: u16,
 ) -> Result<RouteId, String> {
-    verify_paired_route_endpoint(target_node_id, host, port, "touchpad", true)
+    verify_paired_route_endpoint(target_node_id, host, port, "touchpad", true, false)
+}
+
+/// Explicit physical gate; real input opens only after local preflight and
+/// the tablet owner's visible consent. No driver deployment is performed.
+pub fn verify_paired_touchpad_data_cli(
+    node: &str,
+    host: &str,
+    port: u16,
+) -> Result<RouteId, String> {
+    verify_paired_route_endpoint(node, host, port, "touchpad", true, true)
 }
 
 fn verify_paired_route_endpoint(
@@ -204,6 +215,7 @@ fn verify_paired_route_endpoint(
     port: u16,
     capability_id: &str,
     wait_for_consent: bool,
+    real_data: bool,
 ) -> Result<RouteId, String> {
     let peer_id = NodeId::from_str(target_node_id)
         .map_err(|_| "target Node ID must be a canonical UUID".to_owned())?;
@@ -216,7 +228,11 @@ fn verify_paired_route_endpoint(
         return Err("control endpoint is invalid".to_owned());
     }
     let mut node = DesktopNodeState::demo()?;
-    if wait_for_consent {
+    if real_data {
+        touchpad_data::preflight_projection()?;
+        touchpad_data::install_catalog(&mut node.runtime)?;
+    }
+    if wait_for_consent && !real_data {
         // Diagnostic-only simulated Sink; never changes ordinary desktop inventory.
         let mut catalog = node.runtime.snapshot().local_node;
         let capability = catalog
@@ -263,8 +279,12 @@ fn verify_paired_route_endpoint(
         let mut node_guard = node
             .lock()
             .map_err(|_| "Node state lock poisoned".to_owned())?;
-        CatalogControlLink::admit_dialed_peer(&mut node_guard.runtime, channel, plan.display_name)
-            .map_err(|error| error.to_string())?
+        CatalogControlLink::admit_dialed_peer(
+            &mut node_guard.runtime,
+            channel,
+            plan.display_name.clone(),
+        )
+        .map_err(|error| error.to_string())?
     };
     let prepared = {
         let node_guard = node
@@ -309,31 +329,54 @@ fn verify_paired_route_endpoint(
             .ok_or_else(|| "Capability selector is absent from the peer catalog".to_owned())?
     };
     let deadline = Instant::now() + Duration::from_secs(45);
-    let (route_id, remote_port) = loop {
-        match start_remote_capability_route(&mut link, &node, capability_id) {
-            Ok(started) => break started,
-            Err(error) => {
-                let pending = node
-                    .lock()
-                    .map_err(|_| "Node state lock poisoned")?
-                    .runtime
-                    .snapshot()
-                    .routes
-                    .iter()
-                    .any(|route| {
-                        route.session_id == link.session_id()
-                            && route.source.capability_id == capability_id
-                            && route.authorization == AuthorizationState::Pending
-                            && route.state == RouteState::Draft
-                    });
-                if !wait_for_consent || !pending || Instant::now() >= deadline {
-                    return Err(error);
+    let (route_id, remote_port, worker) = loop {
+        match start_remote_capability_route_with_data(
+            &mut link,
+            &node,
+            capability_id,
+            real_data.then_some(&plan),
+        ) {
+            Ok(Some(started)) => break started,
+            Ok(None) => {
+                if !wait_for_consent || Instant::now() >= deadline {
+                    return Err("等待本机资源所有者确认超时；未启动输入".into());
                 }
                 println!("CAPYIO_RESOURCE_CONSENT_PENDING input_injected=false");
                 thread::sleep(Duration::from_secs(1));
             }
+            Err(error) => return Err(error),
         }
     };
+    if real_data {
+        if worker.is_none() {
+            return Err("peer did not negotiate a real touchpad data connection".into());
+        }
+        println!("CAPYIO_TOUCHPAD_DATA_READY transport=mtls driver_installed=false");
+        for sequence in 1..=15 {
+            thread::sleep(Duration::from_secs(1));
+            if worker.as_ref().is_none_or(|worker| worker.is_finished()) {
+                return Err("触控板数据接收器提前退出；不能判定实机验证通过".into());
+            }
+            link.send_heartbeat(sequence, false)
+                .map_err(|e| e.to_string())?;
+            loop {
+                match link.receive_control_message().map_err(|e| e.to_string())? {
+                    ReceivedControlMessage::Heartbeat(heartbeat)
+                        if heartbeat.acknowledgement && heartbeat.sequence == sequence =>
+                    {
+                        break;
+                    }
+                    ReceivedControlMessage::Catalog(catalog) => {
+                        let mut node = node.lock().map_err(|_| "Node lock poisoned")?;
+                        link.apply_catalog(&mut node.runtime, catalog)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    _ => return Err("unexpected physical gate control response".into()),
+                }
+            }
+        }
+    }
+    drop(worker);
     stop_remote_capability_route(&mut link, &node, route_id, remote_port)?;
     {
         let mut node_guard = node
@@ -625,6 +668,14 @@ fn receive_route_status_for(
     node: &Arc<Mutex<DesktopNodeState>>,
     route_id: RouteId,
 ) -> Result<Route, String> {
+    receive_route_status_details_for(link, node, route_id).map(|status| status.route)
+}
+
+fn receive_route_status_details_for(
+    link: &mut CatalogControlLink,
+    node: &Arc<Mutex<DesktopNodeState>>,
+    route_id: RouteId,
+) -> Result<capyio_protocol::ValidatedRouteStatus, String> {
     for _ in 0..8 {
         match link
             .receive_control_message()
@@ -657,7 +708,7 @@ fn receive_route_status_for(
                         .deny_pending_route(peer_route.id)
                         .map_err(|e| e.to_string())?;
                 }
-                return Ok(peer_route);
+                return Ok(status);
             }
             ReceivedControlMessage::Catalog(catalog) => {
                 let mut node = node
@@ -676,11 +727,14 @@ fn receive_route_status_for(
     Err("peer Route response limit exceeded".to_owned())
 }
 
-fn start_remote_capability_route(
+type StartedRemoteRoute = (RouteId, PortRef, Option<touchpad_data::TouchpadDataWorker>);
+
+fn start_remote_capability_route_with_data(
     link: &mut CatalogControlLink,
     node: &Arc<Mutex<DesktopNodeState>>,
     capability_id: CapabilityId,
-) -> Result<(RouteId, PortRef), String> {
+    dial: Option<&ResolvedControlDial>,
+) -> Result<Option<StartedRemoteRoute>, String> {
     let request_time = unix_now_ms()?;
     let (route, remote_port) = {
         let mut node = node
@@ -701,6 +755,9 @@ fn start_remote_capability_route(
             .values()
             .find(|port| port.direction == PortDirection::Source)
             .ok_or_else(|| "selected remote Capability has no Source Port".to_owned())?;
+        if source.profile == capyio_core::ProfileId::touchpad_frames_v1() && dial.is_some() {
+            touchpad_data::preflight_projection()?;
+        }
         let remote_port = PortRef {
             node_id: peer.id,
             capability_id,
@@ -783,16 +840,14 @@ fn start_remote_capability_route(
     link.send_route_status(&route)
         .map_err(|error| error.to_string())?;
     let accepted = receive_route_status_for(link, node, route.id)?;
+    if accepted.authorization == AuthorizationState::Pending {
+        return Ok(None);
+    }
     if !matches!(
         accepted.authorization,
         AuthorizationState::Authorized { .. }
     ) {
-        return Err(if accepted.authorization == AuthorizationState::Pending {
-            "等待平板确认触控板使用请求；请在平板允许后，再点一次申请。请求不会启动硬件。"
-                .to_owned()
-        } else {
-            "平板已拒绝或请求已过期，未申请占用、未启动硬件。".to_owned()
-        });
+        return Err("平板已拒绝或请求已过期，未申请占用、未启动硬件。".to_owned());
     }
     let lease_ttl = match accepted.authorization {
         AuthorizationState::Authorized {
@@ -831,9 +886,31 @@ fn start_remote_capability_route(
             _ => "remote node denied the hardware lease".to_owned(),
         });
     }
+    if route.profile == capyio_core::ProfileId::touchpad_frames_v1() && dial.is_none() {
+        // Consent-only diagnostic: do not request or open a real data endpoint.
+        return Ok(Some((route.id, remote_port, None)));
+    }
     link.send_route_command(route.id, RouteCommandAction::Start)
         .map_err(|error| error.to_string())?;
-    let remote = receive_route_status_for(link, node, route.id)?;
+    let status = receive_route_status_details_for(link, node, route.id)?;
+    let remote = status.route;
+    if let Some(offer) = status.touchpad_data {
+        let dial = dial.ok_or("触控板返回真实数据端口；当前诊断模式不会打开输入设备")?;
+        let worker = touchpad_data::start(node.clone(), dial, link.tls_binding(), remote, offer);
+        return match worker {
+            Ok(worker) => Ok(Some((route.id, remote_port, Some(worker)))),
+            Err(error) => {
+                let _ = stop_remote_capability_route(link, node, route.id, remote_port);
+                Err(error)
+            }
+        };
+    }
+    if route.profile == capyio_core::ProfileId::touchpad_frames_v1() {
+        let _ = stop_remote_capability_route(link, node, route.id, remote_port);
+        return Err(
+            "对端没有返回加密触控数据端点，请更新两端软件；未将逻辑连接当作输入就绪。".into(),
+        );
+    }
     if remote.state != RouteState::Active {
         return Err("remote Route did not become active".to_owned());
     }
@@ -843,7 +920,7 @@ fn start_remote_capability_route(
         .runtime
         .set_route_active(route.id, true, now_ms)
         .map_err(|error| error.to_string())?;
-    Ok((route.id, remote_port))
+    Ok(Some((route.id, remote_port, None)))
 }
 
 fn stop_remote_capability_route(
@@ -874,6 +951,29 @@ fn stop_remote_capability_route(
         .map_err(|error| error.to_string())
 }
 
+fn cancel_pending_remote_route(
+    link: &mut CatalogControlLink,
+    node: &Arc<Mutex<DesktopNodeState>>,
+    route_id: RouteId,
+) -> Result<(), String> {
+    link.send_route_command(route_id, RouteCommandAction::Stop)
+        .map_err(|e| e.to_string())?;
+    receive_route_status_for(link, node, route_id)?;
+    let mut node = node.lock().map_err(|_| "Node state lock poisoned")?;
+    if node
+        .runtime
+        .route(route_id)
+        .map_err(|e| e.to_string())?
+        .authorization
+        == AuthorizationState::Pending
+    {
+        node.runtime
+            .deny_pending_route(route_id)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 fn unix_now_ms() -> Result<u64, String> {
     let value = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -888,6 +988,7 @@ impl ControlLinkController {
         node: Arc<Mutex<DesktopNodeState>>,
         control_plane: Arc<Mutex<DesktopControlPlaneState>>,
         local_shared_capabilities: Arc<Mutex<BTreeSet<CapabilityId>>>,
+        dial: ResolvedControlDial,
     ) -> Result<Self, String> {
         let active = Arc::new(AtomicBool::new(true));
         let worker_active = Arc::clone(&active);
@@ -898,7 +999,53 @@ impl ControlLinkController {
                 let mut sequence = 1_u64;
                 let mut outcome = Ok(());
                 let mut managed_routes = BTreeMap::<CapabilityId, (RouteId, PortRef)>::new();
+                let mut data_workers =
+                    BTreeMap::<CapabilityId, touchpad_data::TouchpadDataWorker>::new();
+                let mut pending_routes = BTreeMap::<CapabilityId, (RouteId, Instant)>::new();
                 loop {
+                    let finished: Vec<_> = data_workers
+                        .iter()
+                        .filter(|(_, worker)| worker.is_finished())
+                        .map(|(capability, _)| *capability)
+                        .collect();
+                    for capability in finished {
+                        data_workers.remove(&capability);
+                        if let Some((route, port)) = managed_routes.remove(&capability) {
+                            let _ = stop_remote_capability_route(&mut link, &node, route, port);
+                        }
+                    }
+                    // Consent polling runs on the existing control owner, not the UI
+                    // thread. Reuse the exact proposal; denial never creates a retry.
+                    let pending: Vec<_> = pending_routes
+                        .iter()
+                        .map(|(capability, value)| (*capability, *value))
+                        .collect();
+                    for (capability, (route, deadline)) in pending {
+                        if Instant::now() >= deadline {
+                            pending_routes.remove(&capability);
+                            let _ = cancel_pending_remote_route(&mut link, &node, route);
+                            continue;
+                        }
+                        match start_remote_capability_route_with_data(
+                            &mut link,
+                            &node,
+                            capability,
+                            Some(&dial),
+                        ) {
+                            Ok(None) => {}
+                            Ok(Some((route, port, worker))) => {
+                                pending_routes.remove(&capability);
+                                managed_routes.insert(capability, (route, port));
+                                if let Some(worker) = worker {
+                                    data_workers.insert(capability, worker);
+                                }
+                            }
+                            Err(_) => {
+                                pending_routes.remove(&capability);
+                                let _ = cancel_pending_remote_route(&mut link, &node, route);
+                            }
+                        }
+                    }
                     match receiver.recv_timeout(Duration::from_secs(2)) {
                         Ok(ControlLinkCommand::Publish) => {
                             let selected = match local_shared_capabilities.lock() {
@@ -928,17 +1075,51 @@ impl ControlLinkController {
                             capability_id,
                             reply,
                         }) => {
-                            let result = if let std::collections::btree_map::Entry::Vacant(entry) =
-                                managed_routes.entry(capability_id)
-                            {
-                                start_remote_capability_route(&mut link, &node, capability_id).map(
-                                    |route| {
-                                        entry.insert(route);
-                                    },
-                                )
-                            } else {
-                                Ok(())
-                            };
+                            let result =
+                                if let std::collections::btree_map::Entry::Vacant(pending_entry) =
+                                    pending_routes.entry(capability_id)
+                                    && let std::collections::btree_map::Entry::Vacant(entry) =
+                                        managed_routes.entry(capability_id)
+                                {
+                                    start_remote_capability_route_with_data(
+                                        &mut link,
+                                        &node,
+                                        capability_id,
+                                        Some(&dial),
+                                    )
+                                    .and_then(|started| {
+                                        if let Some((route, port, worker)) = started {
+                                            entry.insert((route, port));
+                                            if let Some(worker) = worker {
+                                                data_workers.insert(capability_id, worker);
+                                            }
+                                        } else {
+                                            let route = node
+                                                .lock()
+                                                .map_err(|_| "Node state lock poisoned")?
+                                                .runtime
+                                                .snapshot()
+                                                .routes
+                                                .into_iter()
+                                                .find(|route| {
+                                                    route.session_id == link.session_id()
+                                                        && route.source.capability_id
+                                                            == capability_id
+                                                        && route.state == RouteState::Draft
+                                                        && route.authorization
+                                                            == AuthorizationState::Pending
+                                                })
+                                                .ok_or("pending resource request disappeared")?;
+                                            pending_entry.insert((
+                                                route.id,
+                                                Instant::now() + Duration::from_secs(60),
+                                            ));
+                                        }
+                                        Ok(())
+                                    })
+                                } else {
+                                    Ok(())
+                                };
                             let failed = result.is_err();
                             let _ = reply.send(result);
                             if failed {
@@ -950,12 +1131,18 @@ impl ControlLinkController {
                             capability_id,
                             reply,
                         }) => {
-                            let result = match managed_routes.get(&capability_id).copied() {
-                                Some((route_id, port)) => {
-                                    stop_remote_capability_route(&mut link, &node, route_id, port)
-                                }
-                                None => Ok(()),
-                            };
+                            data_workers.remove(&capability_id);
+                            let result =
+                                if let Some((route, _)) = pending_routes.remove(&capability_id) {
+                                    cancel_pending_remote_route(&mut link, &node, route)
+                                } else {
+                                    match managed_routes.get(&capability_id).copied() {
+                                        Some((route_id, port)) => stop_remote_capability_route(
+                                            &mut link, &node, route_id, port,
+                                        ),
+                                        None => Ok(()),
+                                    }
+                                };
                             if result.is_ok() {
                                 managed_routes.remove(&capability_id);
                             }
@@ -1686,6 +1873,10 @@ fn connect_control_plan(
         .snapshot()
         .local_node
         .id;
+    {
+        let mut node = state.node.lock().map_err(|_| "Node state lock poisoned")?;
+        touchpad_data::install_catalog(&mut node.runtime)?;
+    }
     let bundle = plan
         .store
         .load_control_credential(&plan.candidate.credential_handle)
@@ -1714,9 +1905,12 @@ fn connect_control_plan(
             .node
             .lock()
             .map_err(|_| "Node state lock poisoned".to_owned())?;
-        let mut link =
-            CatalogControlLink::admit_dialed_peer(&mut node.runtime, channel, plan.display_name)
-                .map_err(|error| format!("authenticated Session admission failed: {error}"))?;
+        let mut link = CatalogControlLink::admit_dialed_peer(
+            &mut node.runtime,
+            channel,
+            plan.display_name.clone(),
+        )
+        .map_err(|error| format!("authenticated Session admission failed: {error}"))?;
         let prepared = match link.prepare_catalog(&node.runtime, &selected) {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -1753,6 +1947,7 @@ fn connect_control_plan(
         Arc::clone(&state.node),
         Arc::clone(&state.control_plane),
         Arc::clone(&state.local_shared_capabilities),
+        plan,
     )?;
     links.insert(peer_id, controller);
     let connection_count = links

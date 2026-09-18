@@ -470,6 +470,7 @@ dependencies = [
  "capyio-micyou-host-config",
  "capyio-pairing",
  "capyio-protocol",
+ "capyio-remote-touchpad-adapter",
  "capyio-runtime",
  "capyio-sensor-server-adapter",
  "capyio-testkit",
@@ -674,11 +675,13 @@ name = "capyio-remote-touchpad-adapter"
 version = "0.1.0"
 dependencies = [
  "capyio-android-host",
+ "capyio-control-tls",
  "capyio-core",
  "capyio-input",
  "capyio-runtime",
  "capyio-testkit",
  "capyio-windows-input",
+ "rcgen",
 ]
 
 [[package]]

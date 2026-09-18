@@ -36,6 +36,7 @@ final class TouchpadRouteAdapter {
     private final Listener listener;
     private Thread worker;
     private TouchpadTransportGeneration active;
+    private long secureJob;
 
     TouchpadRouteAdapter(Listener listener) {
         this.listener = listener;
@@ -49,6 +50,19 @@ final class TouchpadRouteAdapter {
         TouchpadTransportGeneration run = new TouchpadTransportGeneration(nextGeneration);
         active = run;
         worker = new Thread(() -> run(run), "capyio-touchpad-route");
+        worker.start();
+    }
+
+    synchronized void startSecure(long nextGeneration, long job) {
+        if (active != null || job <= 0) {
+            AndroidNativeTouchpadData.nativeStop(job);
+            listener.onFailed(nextGeneration, PROBLEM_TRANSPORT);
+            return;
+        }
+        TouchpadTransportGeneration run = new TouchpadTransportGeneration(nextGeneration);
+        active = run;
+        secureJob = job;
+        worker = new Thread(() -> runSecure(run, job), "capyio-touchpad-tls");
         worker.start();
     }
 
@@ -68,9 +82,53 @@ final class TouchpadRouteAdapter {
             return;
         }
         if (!active.stop(expectedGeneration)) return;
+        if (secureJob != 0) AndroidNativeTouchpadData.nativeStop(secureJob);
         Thread current = worker;
         if (current != null) {
             current.interrupt();
+        }
+    }
+
+    private void runSecure(TouchpadTransportGeneration run, long job) {
+        long handle = 0;
+        String failure = null;
+        try {
+            handle = AndroidNativeTouchpadData.nativeOpen(job);
+            sendSecure(job, NativeTouchpadRecordBridge.nativeRecordHello(handle));
+            sendSecure(job, NativeTouchpadRecordBridge.nativeRecordStart(handle, SystemClock.elapsedRealtimeNanos()));
+            if (!run.stopping()) listener.onStarted(run.generation);
+            List<TouchpadContactSnapshot> previous = List.of();
+            while (!run.stopping()) {
+                List<TouchpadContactSnapshot> current = run.frames.poll(HOLD_REFRESH_MILLIS, TimeUnit.MILLISECONDS);
+                if (current == null) current = previous;
+                // Empty snapshots also keep the finite data-channel watchdog live.
+                TouchpadMotionFrame motion = TouchpadMotionFrame.between(previous, current);
+                sendSecure(job, NativeTouchpadRecordBridge.nativeRecordMotion(handle,
+                        SystemClock.elapsedRealtimeNanos(), motion.action, motion.actionIndex,
+                        motion.ids, motion.tools, motion.x, motion.y, motion.pressure));
+                previous = current;
+            }
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+        } catch (RuntimeException rejected) {
+            failure = PROBLEM_TRANSPORT;
+        } finally {
+            if (handle != 0) {
+                try { NativeTouchpadRecordBridge.nativeRecordTakeClose(handle); }
+                catch (RuntimeException ignored) { failure = PROBLEM_TRANSPORT; }
+            }
+            AndroidNativeTouchpadData.nativeClose(job);
+            synchronized (this) {
+                if (active == run) { active = null; worker = null; secureJob = 0; }
+            }
+            if (run.stopping() || failure == null) listener.onStopped(run.terminalGeneration());
+            else listener.onFailed(run.generation, failure);
+        }
+    }
+
+    private static void sendSecure(long job, byte[] record) {
+        if (!AndroidNativeTouchpadData.nativeSend(job, record)) {
+            throw new IllegalStateException("secure touchpad data connection stopped");
         }
     }
 

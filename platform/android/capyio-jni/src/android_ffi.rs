@@ -30,6 +30,8 @@ use capyio_control_link::{CatalogControlLink, ReceivedControlMessage};
 use capyio_discovery::DiscoveryAnnouncement;
 use capyio_discovery_udp::DiscoveryUdpAnnouncer;
 
+mod secure_touchpad;
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlCredential_nativeValidate(
     mut unowned_env: EnvUnowned<'_>,
@@ -676,7 +678,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                                 .map_err(|error| error.to_string())
                         }
                         Ok(ReceivedControlMessage::RouteCommand(command)) => {
-                            let route = {
+                            let (route, touchpad) = {
                                 let mut runtimes = catalog_runtimes().lock().map_err(|_| {
                                     "native catalog Runtime registry is poisoned".to_owned()
                                 })?;
@@ -684,11 +686,43 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                                     runtimes.get_mut(&runtime_handle).ok_or_else(|| {
                                         "unknown native catalog Runtime handle".to_owned()
                                     })?;
-                                link.apply_route_command(&mut runtime.runtime, &command, now_ms)
-                                    .map_err(|error| error.to_string())?
+                                let touchpad = runtime.touchpad_requires_confirmation(
+                                    runtime
+                                        .runtime
+                                        .route(command.route_id)
+                                        .map_err(|e| e.to_string())?,
+                                );
+                                let route = if touchpad {
+                                    link.stage_route_command(&mut runtime.runtime, &command, now_ms)
+                                } else {
+                                    link.apply_route_command(&mut runtime.runtime, &command, now_ms)
+                                }
+                                .map_err(|error| error.to_string())?;
+                                (route, touchpad)
                             };
-                            link.send_route_status(&route)
-                                .map_err(|error| error.to_string())
+                            if touchpad
+                                && command.action == capyio_protocol::RouteCommandAction::Start
+                            {
+                                let binding =
+                                    capyio_control_tls::touchpad::TouchpadTlsBinding::from_route(
+                                        link.tls_binding(),
+                                        &route,
+                                        capyio_core::StreamId::new(),
+                                        now_ms,
+                                    )
+                                    .map_err(|e| e.to_string())?;
+                                let listener = owner.listener.touchpad_listener(binding)?;
+                                let offer =
+                                    secure_touchpad::prepare(runtime_handle, binding, listener)?;
+                                link.send_touchpad_data_offer(&route, offer)
+                                    .map_err(|e| e.to_string())
+                            } else {
+                                if touchpad {
+                                    secure_touchpad::stop_runtime(runtime_handle, Some(route.id));
+                                }
+                                link.send_route_status(&route)
+                                    .map_err(|error| error.to_string())
+                            }
                         }
                         Ok(ReceivedControlMessage::PortLeaseResponse(_)) => {
                             Err("dialing peer sent an unsolicited Port lease response".to_owned())
@@ -704,6 +738,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                 if service_result.is_ok() {
                     return Ok(true);
                 }
+                secure_touchpad::stop_runtime(runtime_handle, None);
                 if let Some(link) = owner.link.as_mut()
                     && let Some(runtime) = catalog_runtimes()
                         .lock()
@@ -738,6 +773,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                     .map_err(|_| "native control listener registry is poisoned".to_owned())?
                     .remove(&listener_handle)
                     .ok_or_else(|| "unknown native control listener handle".to_owned())?;
+                secure_touchpad::stop_runtime(runtime_handle, None);
                 if let Some(link) = owner.link.as_mut() {
                     if let Some(runtime) = catalog_runtimes()
                         .lock()

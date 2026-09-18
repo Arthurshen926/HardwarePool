@@ -60,6 +60,32 @@ pub struct ValidatedRouteStatus {
     pub message_id: MessageId,
     pub session_id: SessionId,
     pub route: capyio_core::Route,
+    pub touchpad_data: Option<TouchpadDataOffer>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TouchpadDataOffer {
+    pub port: u16,
+    pub stream_id: capyio_core::StreamId,
+}
+
+impl TouchpadDataOffer {
+    fn validate(self, route: &capyio_core::Route) -> Result<(), ProtocolError> {
+        use capyio_core::{AuthorizationState, RouteBackend, RouteState};
+        if self.port == 0
+            || self.stream_id.as_uuid().is_nil()
+            || route.epoch == 0
+            || route.profile != capyio_core::ProfileId::touchpad_frames_v1()
+            || route.backend != RouteBackend::AdapterManaged
+            || !matches!(route.state, RouteState::Starting | RouteState::Active)
+            || !matches!(route.authorization, AuthorizationState::Authorized { expires_at_ms: Some(expiry) } if expiry > 0)
+        {
+            return Err(ProtocolError::InvalidRouteControl(
+                "invalid touchpad data offer",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -307,15 +333,30 @@ pub fn encode_route_status(
     session_id: SessionId,
     route: &capyio_core::Route,
 ) -> Result<Vec<u8>, ProtocolError> {
+    encode_route_status_with_touchpad_data(session_id, route, None)
+}
+
+pub fn encode_route_status_with_touchpad_data(
+    session_id: SessionId,
+    route: &capyio_core::Route,
+    touchpad_data: Option<TouchpadDataOffer>,
+) -> Result<Vec<u8>, ProtocolError> {
     if route.session_id != session_id {
         return Err(ProtocolError::InvalidRouteControl(
             "Route belongs to another Session",
         ));
     }
+    if let Some(offer) = touchpad_data {
+        offer.validate(route)?;
+    }
     let envelope = new_envelope(
         Some(session_id),
         v1::envelope::Payload::RouteStatus(Box::new(v1::RouteStatus {
             route: Some(route.try_into()?),
+            touchpad_data: touchpad_data.map(|offer| v1::TouchpadDataOffer {
+                port: u32::from(offer.port),
+                stream_id: offer.stream_id.to_string(),
+            }),
         })),
     );
     encode_envelope_checked(&envelope)
@@ -341,10 +382,26 @@ pub fn decode_route_status(bytes: &[u8]) -> Result<ValidatedRouteStatus, Protoco
             "Route belongs to another Session",
         ));
     }
+    let touchpad_data = status
+        .touchpad_data
+        .map(|offer| {
+            let offer = TouchpadDataOffer {
+                port: u16::try_from(offer.port).map_err(|_| {
+                    ProtocolError::InvalidRouteControl("touchpad data port exceeds 65535")
+                })?,
+                stream_id: capyio_core::StreamId::from_str(&offer.stream_id).map_err(|_| {
+                    ProtocolError::InvalidRouteControl("invalid touchpad Stream ID")
+                })?,
+            };
+            offer.validate(&route)?;
+            Ok::<_, ProtocolError>(offer)
+        })
+        .transpose()?;
     Ok(ValidatedRouteStatus {
         message_id,
         session_id,
         route,
+        touchpad_data,
     })
 }
 
@@ -809,6 +866,55 @@ mod tests {
         assert_eq!(command.session_id, lab.session_id);
         assert_eq!(command.route_id, route_id);
         assert_eq!(command.action, RouteCommandAction::Start);
+    }
+
+    #[test]
+    fn touchpad_offer_is_only_endpoint_metadata_for_a_finitely_authorized_route() {
+        use capyio_core::{AuthorizationState, ProfileId, RouteBackend, RouteState, StreamId};
+        let lab = DemoLab::new().unwrap();
+        let mut route = lab
+            .runtime
+            .route(lab.routes.phone_microphone_to_windows)
+            .unwrap()
+            .clone();
+        route.profile = ProfileId::touchpad_frames_v1();
+        route.backend = RouteBackend::AdapterManaged;
+        route.state = RouteState::Starting;
+        route.epoch = 1;
+        route.authorization = AuthorizationState::Authorized {
+            expires_at_ms: Some(60_000),
+        };
+        let offer = TouchpadDataOffer {
+            port: 49152,
+            stream_id: StreamId::new(),
+        };
+        let bytes =
+            encode_route_status_with_touchpad_data(lab.session_id, &route, Some(offer)).unwrap();
+        assert_eq!(
+            decode_route_status(&bytes).unwrap().touchpad_data,
+            Some(offer)
+        );
+        let mut wire = decode_envelope(&bytes).unwrap();
+        if let Some(v1::envelope::Payload::RouteStatus(status)) = &mut wire.payload {
+            status.touchpad_data.as_mut().unwrap().port = 65_536;
+        }
+        assert!(decode_route_status(&encode_envelope(&wire)).is_err());
+        route.authorization = AuthorizationState::Pending;
+        assert!(
+            encode_route_status_with_touchpad_data(lab.session_id, &route, Some(offer)).is_err()
+        );
+        route.authorization = AuthorizationState::Authorized {
+            expires_at_ms: None,
+        };
+        assert!(
+            encode_route_status_with_touchpad_data(lab.session_id, &route, Some(offer)).is_err()
+        );
+        assert_eq!(
+            decode_route_status(&encode_route_status(lab.session_id, &route).unwrap())
+                .unwrap()
+                .touchpad_data,
+            None
+        );
     }
 
     #[test]

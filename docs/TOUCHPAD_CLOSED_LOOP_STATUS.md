@@ -1,5 +1,64 @@
 # Touchpad closed-loop status — 2026-09-18
 
+## Latest slice: dynamic encrypted data connection (ADR 1473)
+
+This section supersedes the missing receiver/data-composition notes below;
+older APK hashes and physical evidence remain historical.
+
+- Added a separate pinned mTLS touchpad stream, exact Route/Stream/epoch binding,
+  dynamic listener offer and service-owned Android record session. No ADB data
+  forwarding or fixed lab identity is used by this new path.
+- Windows registers a separate native AdapterManaged Sink, checks projection
+  access, acquires its local lease and opens the existing VHF/synthetic factory.
+  Logical Start alone no longer marks this path Active: an initial record must
+  reach the receiver and be acknowledged. Missing offers fail closed.
+- Owner confirmation is polled on the Windows control worker; the shared UI
+  displays waiting/cancel and Android opens its touchpad panel on activation.
+  Declining or cancelling a pending proposal cannot turn into authorization.
+- Explicit stop interrupts bounded data I/O; receiver exit closes its Sink and
+  removes the managed worker/Route. Fixed Java-normalized 10,000-unit coordinate
+  scaling (not 65,535 input units).
+- TLS, protocol and control-link suites pass (21 + 21 + 14 tests). Real TLS with
+  fake Sink admission/cleanup has three passing integration tests. Desktop/JNI
+  all-target Clippy passes. Shared Vue build and Android Lint/assembly pass.
+- Y700 wireless ADB connected at `100.110.59.35:40897`. The new data diagnostic
+  correctly refuses this ordinary Windows token: existing VHF requires an
+  elevated process. The user launched an elevated GUI, but Computer Use reports
+  its integrity level is higher than the helper; automated input is unavailable.
+
+**Not yet accepted:** physical Windows cursor/gesture delivery and held-contact
+disconnect cleanup on this APK, online first pairing, tablet-initiated Routes,
+Windows-side use confirmation, and remembered grants. The full requested
+either-end initiation workflow is not finished. No driver/ACL/security-policy
+change was made. Desktop CLI data readiness is not a physical-input pass.
+
+Final artifacts in this slice:
+
+- `target/debug/capyio-desktop.exe`: rebuilt with packaged shared web assets
+  after the user closed the elevated GUI. Desktop library tests: 80 passed,
+  10 physical tests ignored. JNI host tests: 17 passed. Formatting, Clippy,
+  document traceability and manifest validation passed.
+- Unified debug APK SHA-256:
+  `8A104A176A8049B7B40837069BAE9A169CC8DF3589AE56FFFA88B0B5EEB74025`.
+  ADB reported installation Success and started MainActivity on the Y700. Its
+  subsequent PID read succeeded (17835), then the device went offline and the
+  same wireless port refused reconnection. Post-install control/data regression
+  is therefore not recorded as passed.
+  The subsequently supplied ADB port `45423` also returned connection refused,
+  including outside the sandbox; the previously observed CapyIO control port
+  `36547` refused the read-only mTLS diagnostic as well.
+
+Manual trial (paired devices only): run the rebuilt Windows EXE elevated for
+the existing lab VHF; enable Android local touchpad publication; connect from
+Windows Settings using the paired-device selector and Android's **CapyIO control
+port**, not its wireless ADB port. In Windows remote resources open the tablet
+touchpad and select Use. Confirm once on the tablet; Windows should proceed
+without another click and Android should open its touchpad panel. Test actual
+motion, one/two-finger gestures, Stop, cancellation before consent, retry, and
+disconnect while holding a contact. Record failures; do not infer a physical
+pass from an Active badge. New-device first pairing and tablet-initiated use
+are not yet available through this flow.
+
 ## Follow-up: explicit resource consent
 
 Implemented after the initial connection/cleanup slice:

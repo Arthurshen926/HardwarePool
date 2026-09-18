@@ -22,7 +22,13 @@ implementation. Minor evolution appends optional fields. Removed field numbers
 are reserved forever within v1. Profile and Adapter-control versions negotiate
 independently.
 
-Envelope constants are now `1.2`; minor 1 appends owner-authoritative Port
+Envelope constants are now `1.3`; minor 3 appends optional `RouteStatus.touchpad_data`
+at field 2. It contains a nonzero listener port and fresh Stream UUID, never a
+host address or input payload. It is valid only for a finitely authorized,
+nonzero-epoch Starting/Active AdapterManaged touchpad Route. The recipient uses
+the authenticated control peer's address and pins the same paired identity on
+a separate TLS connection (`capyio-touchpad/1`). Missing offers cannot establish
+real touchpad readiness. Minor 1 appends owner-authoritative Port
 lease request/response payloads. Minor 2 appends `ControlHeartbeat` at Envelope
 field 47. It carries a nonzero connection-local sequence and acknowledgement
 flag under an authenticated Session ID, but no clock, authorization, catalog or

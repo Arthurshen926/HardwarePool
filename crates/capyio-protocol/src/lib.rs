@@ -24,7 +24,8 @@ pub use codec::{
     encode_port_lease_response, encode_route_command, encode_route_status, new_envelope,
     validate_envelope, validate_envelope_version,
 };
+pub use codec::{TouchpadDataOffer, encode_route_status_with_touchpad_data};
 pub use error::ProtocolError;
 
 pub const PROTOCOL_MAJOR: u32 = 1;
-pub const PROTOCOL_MINOR: u32 = 2;
+pub const PROTOCOL_MINOR: u32 = 3;

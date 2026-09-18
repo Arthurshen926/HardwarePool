@@ -148,6 +148,7 @@ impl Error for AndroidControlListenerError {
 /// after the platform Service has retained this object and its bound port.
 pub struct AndroidControlListenerV1 {
     server: AuthenticatedControlServer,
+    touchpad_identity: ControlTlsServerIdentity,
     paired_display_name: String,
 }
 
@@ -177,13 +178,14 @@ impl AndroidControlListenerV1 {
         let identity = ControlTlsServerIdentity::from_bundle(peer.peer_certificate_sha256, bundle);
         let server = AuthenticatedControlServer::from_listener_fresh_session(
             listener,
-            identity,
+            identity.clone(),
             expected_nodes,
             io_timeout,
         )
         .map_err(AndroidControlListenerError::Transport)?;
         Ok(Self {
             server,
+            touchpad_identity: identity,
             paired_display_name: peer.display_name.clone(),
         })
     }
@@ -192,6 +194,21 @@ impl AndroidControlListenerV1 {
         self.server
             .local_addr()
             .map_err(AndroidControlListenerError::Transport)
+    }
+
+    pub fn touchpad_listener(
+        &self,
+        binding: capyio_control_tls::touchpad::TouchpadTlsBinding,
+    ) -> Result<capyio_control_tls::touchpad::TouchpadTlsListener, String> {
+        let socket =
+            TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).map_err(|e| e.to_string())?;
+        capyio_control_tls::touchpad::TouchpadTlsListener::from_listener(
+            socket,
+            self.touchpad_identity.clone(),
+            binding,
+            Duration::from_secs(2),
+        )
+        .map_err(|e| e.to_string())
     }
 
     pub fn accept_and_exchange(

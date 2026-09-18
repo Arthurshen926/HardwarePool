@@ -68,6 +68,7 @@ const selectedCatalogNode = computed(() => (snapshot.value?.nodes ?? []).find(no
 const selectedCatalogRoutes = computed(() => (snapshot.value?.routes ?? []).filter(route => route.sourceCapabilityId === selectedCatalogCapability.value?.id || route.sinkCapabilityId === selectedCatalogCapability.value?.id));
 const selectedCatalogActiveRoutes = computed(() => selectedCatalogRoutes.value.filter(route => route.active));
 const selectedRemoteCapabilityInUse = computed(() => !selectedCatalogCapability.value?.local && selectedCatalogActiveRoutes.value.length > 0);
+const selectedRemoteCapabilityPending = computed(() => !selectedCatalogCapability.value?.local && selectedCatalogRoutes.value.some(route => route.state === "draft" && route.authorization === "pending"));
 const selectedCatalogLeases = computed(() => (snapshot.value?.portLeases ?? []).filter(lease => lease.capabilityId === selectedCatalogCapability.value?.id));
 const pageTitle = computed(() => ({ local: "本机共享", remote: "远程资源", settings: "设置", quick: selectedAction.value ? actionPresentation(selectedAction.value).title : "资源操作", capability: selectedCatalogCapability.value?.displayName ?? "资源详情", workspace: "开发诊断", controller: "手柄与体感", touchpad: "触控板", display: "显示共享", imu: "兼容 IMU 接入", "audio-settings": "音频连接设置" })[view.value]);
 const isPrimaryView = computed(() => isHomeView(view.value));
@@ -101,6 +102,9 @@ const gamepad = ref<UiGamepadState | null>(null);
 const gamepadBusy = ref(false);
 const touchpad = ref<UiTouchpadState | null>(null);
 const touchpadBusy = ref(false);
+watch(() => touchpad.value?.status, (status, previous) => {
+  if (androidNode.value && status === "active" && previous !== "active") void navigate("touchpad");
+});
 const androidAudio = ref<UiAndroidAudioState | null>(null);
 const androidCamera = ref<UiAndroidCameraSettings | null>(null);
 const cameraSettingsBusy = ref(false);
@@ -559,7 +563,7 @@ async function toggleRemoteCapabilityUse(): Promise<void> {
   remoteUseBusy.value = true;
   errorMessage.value = "";
   try {
-    snapshot.value = await api.setRemoteCapabilityUse(capability.id, !selectedRemoteCapabilityInUse.value);
+    snapshot.value = await api.setRemoteCapabilityUse(capability.id, !selectedRemoteCapabilityInUse.value && !selectedRemoteCapabilityPending.value);
   } catch (error) { errorMessage.value = normalizeError(error); }
   finally { remoteUseBusy.value = false; }
 }
@@ -747,7 +751,7 @@ function refreshSnapshot(): void {
       <article v-for="request in resourceRequests" :key="request.routeId" class="pairing-panel">
         <h3>{{ request.peerName }} → {{ request.capabilityName }}</h3>
         <p>已认证节点：<code>{{ request.peerNodeId }}</code></p>
-        <p>当前阶段仅确认 Route 使用权限，尚不自动启动触控数据通道。</p>
+        <p>允许后，申请设备可在本次授权有效期内建立加密触控连接。成功启动后将自动打开触控板面板；停止共享或断线会释放触点。</p>
         <button class="primary-button" type="button" :disabled="resourceRequestBusy" @click="resolveResourceRequest(request.routeId, true)">允许本次</button>
         <button class="ghost-button" type="button" :disabled="resourceRequestBusy" @click="resolveResourceRequest(request.routeId, false)">拒绝</button>
       </article>
@@ -804,7 +808,7 @@ function refreshSnapshot(): void {
         <div><dt>节点状态</dt><dd>{{ selectedCatalogNode?.online ? '在线' : '离线或未确认' }}</dd></div>
         <div><dt>使用状态</dt><dd>{{ selectedCatalogCapability.availability === 'busy' ? '宿主报告忙碌' : selectedCatalogCapability.availability === 'available' ? '目录报告可用' : '当前不可直接使用' }}</dd></div>
         <div><dt>本节点已知使用状态</dt><dd>{{ selectedCatalogLeases.length ? `${selectedCatalogLeases.length} 个所有者权威租约` : selectedCatalogActiveRoutes.length ? `${selectedCatalogActiveRoutes.length} 条活动 Route；没有可见租约` : '没有活动 Route；远程资源不等于全局空闲' }}</dd></div>
-        <div><dt>远程授权</dt><dd>{{ selectedCatalogCapability.local ? '由本机启动流程确认' : selectedRemoteCapabilityInUse ? '已获得 Route 授权和宿主租约' : '可通过下方按钮申请' }}</dd></div>
+        <div><dt>远程授权</dt><dd>{{ selectedCatalogCapability.local ? '由本机启动流程确认' : selectedRemoteCapabilityInUse ? '已获得 Route 授权和宿主租约' : selectedRemoteCapabilityPending ? '等待对端确认，允许后自动继续' : '可通过下方按钮申请' }}</dd></div>
       </dl>
       <template v-if="selectedCatalogRoutes.length">
         <h3>本节点已知 Route</h3>
@@ -826,7 +830,7 @@ function refreshSnapshot(): void {
         </li>
       </ul>
       <div v-if="!selectedCatalogCapability.local" class="resource-detail-links" aria-label="远程资源控制">
-        <button class="primary-button" type="button" :disabled="remoteUseBusy || !selectedCatalogNode?.online || selectedCatalogCapability.availability === 'offline'" @click="toggleRemoteCapabilityUse">{{ remoteUseBusy ? '正在协商…' : selectedRemoteCapabilityInUse ? '停止使用' : '申请并使用' }}</button>
+        <button class="primary-button" type="button" :disabled="remoteUseBusy || !selectedCatalogNode?.online || selectedCatalogCapability.availability === 'offline'" @click="toggleRemoteCapabilityUse">{{ remoteUseBusy ? '正在协商…' : selectedRemoteCapabilityInUse ? '停止使用' : selectedRemoteCapabilityPending ? '取消申请' : '申请并使用' }}</button>
       </div>
       <p v-if="!selectedCatalogCapability.local" class="resource-detail__notice">“申请并使用”会在当前认证连接上创建双方一致的 Route、取得宿主端独占租约并发送启动命令。初版仍由各功能适配器承载数据；没有兼容 Windows Sink 的资源会明确拒绝，不会伪装成功。</p>
     </section>
@@ -1165,7 +1169,7 @@ function refreshSnapshot(): void {
           <button class="ghost-button" type="button" :disabled="touchpadBusy || touchpad.status !== 'active'" @click="updateTouchpad({ contacts: [] })">释放全部触点</button>
         </div>
       </header>
-      <p class="gamepad-lab__note">请先在本机共享的触控板功能详情中启动，再使用此面板。离开面板会释放全部触点，但不会停止后台共享。Windows 是否收到输入需结合接收端状态确认。</p>
+      <p class="gamepad-lab__note">先共享本机触控板，再由已连接的 Windows 节点申请使用并在本机确认。加密连接成功后会自动打开此面板。离开面板会释放全部触点，但不会停止后台共享；Windows 是否收到输入仍需实机确认。</p>
       <div class="gamepad-lab__grid">
         <div><h3>Android local touch source</h3><TouchpadSurface :state="touchpad" :disabled="touchpad.status !== 'active'" @update="updateTouchpad" /></div>
         <div>

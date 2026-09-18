@@ -1,5 +1,14 @@
 # CapyIO Testing Strategy
 
+ADR 1473: run `cargo test -p capyio-control-tls -p capyio-control-link
+-p capyio-protocol` and `cargo test -p capyio-remote-touchpad-adapter --features
+tls --test secure_receiver`. These cover real loopback TLS with fake Sinks,
+pin/ALPN/binding rejection, authorization/lease admission and cleanup. They do
+not prove Windows cursor movement. The opt-in desktop diagnostic
+`--verify-paired-touchpad-data <node> <ip> <control-port>
+--acknowledge-desktop-input` uses the native receiver and requires resource
+consent; its transport success alone still does not prove physical gestures.
+
 ADR 1448 control TLS tests reject an incorrect paired leaf on both sides of a
 real mTLS connection despite valid CA chains, and reject missing certificates
 or using an issuer as the leaf. Catalog/lease success fixtures explicitly pin

@@ -3,6 +3,12 @@
 > Version: 0.4-pre-alpha
 > Status: normative for the CapyIO foundation
 
+ADR 1473 adds service-owned Android touchpad data listeners and a Windows native
+Sink worker. Control negotiates the Route and endpoint; CPTR records travel on
+a separate pinned mTLS stream. Starting is not Active: the initial record must
+be acknowledged by the native receiver. The shared UI only requests lifecycle
+actions and renders consent/status; it owns no sockets or certificate material.
+
 ## 1. Architecture objective
 
 CapyIO uses a modular-monolith Node Runtime with selectively isolated Adapters.

@@ -94,6 +94,27 @@ public final class AudioNodeService extends Service {
     private AndroidHapticsSinkAdapter hapticsAdapter;
     private AndroidNativeCatalogRuntime catalogRuntime;
     private AndroidNativeControlListener controlListener;
+    private final Runnable secureTouchpadPoll = new Runnable() {
+        @Override public void run() {
+            synchronized (AudioNodeService.this) {
+                if (destroying || catalogRuntime == null) return;
+                long job = AndroidNativeTouchpadData.nativePending(catalogRuntime.nativeHandle());
+                if (job != 0) {
+                    TransitionToken transition = touchpadController.beginStart();
+                    if (transition.accepted() && touchSurfacePresence == HardwarePresence.PRESENT
+                            && refreshForegroundSafely()) {
+                        touchpadAdapter.startSecure(transition.generation(), job);
+                    } else {
+                        AndroidNativeTouchpadData.nativeStop(job);
+                        if (transition.accepted()) touchpadController.fail(transition.generation(),
+                                TouchpadRouteAdapter.PROBLEM_TRANSPORT);
+                    }
+                    notifyStateListener();
+                }
+            }
+            mainHandler.postDelayed(this, 100);
+        }
+    };
     private AndroidPairingDirectoryStore pairingDirectoryStore;
     private byte[] pairedDirectoryJson;
     private String pairingStoreState = "not_configured";
@@ -295,6 +316,7 @@ public final class AudioNodeService extends Service {
                 java.util.Arrays.fill(pendingControlCredential, (byte) 0);
             }
         }
+        mainHandler.post(secureTouchpadPoll);
     }
 
     @Override
@@ -353,6 +375,7 @@ public final class AudioNodeService extends Service {
     @Override
     public synchronized void onDestroy() {
         destroying = true;
+        mainHandler.removeCallbacks(secureTouchpadPoll);
         TransitionToken microphone = controller.beginStop(AudioCapabilityKind.MICROPHONE_SOURCE);
         if (microphone.accepted()) {
             microphoneAdapter.stop(microphone.generation());

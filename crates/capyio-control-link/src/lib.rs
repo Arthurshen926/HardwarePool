@@ -85,6 +85,10 @@ impl ReceivedPortLeaseRequest {
 
 impl CatalogControlLink {
     #[must_use]
+    pub const fn tls_binding(&self) -> ControlTlsBinding {
+        self.binding
+    }
+    #[must_use]
     pub const fn session_id(&self) -> capyio_core::SessionId {
         self.binding.session_id
     }
@@ -396,6 +400,18 @@ impl CatalogControlLink {
         self.send_bytes(&encode_route_status(self.binding.session_id, route)?)
     }
 
+    pub fn send_touchpad_data_offer(
+        &mut self,
+        route: &Route,
+        offer: capyio_protocol::TouchpadDataOffer,
+    ) -> Result<(), CatalogLinkError> {
+        self.send_bytes(&capyio_protocol::encode_route_status_with_touchpad_data(
+            self.binding.session_id,
+            route,
+            Some(offer),
+        )?)
+    }
+
     pub fn send_route_command(
         &mut self,
         route_id: RouteId,
@@ -509,8 +525,31 @@ impl CatalogControlLink {
         command: &ValidatedRouteCommand,
         now_ms: u64,
     ) -> Result<Route, CatalogLinkError> {
+        self.apply_route_command_mode(runtime, command, now_ms, false)
+    }
+
+    /// Starts only the staged Runtime lifecycle. A real Adapter must report
+    /// readiness separately; receiving Start alone never proves data delivery.
+    pub fn stage_route_command(
+        &self,
+        runtime: &mut NodeRuntime,
+        command: &ValidatedRouteCommand,
+        now_ms: u64,
+    ) -> Result<Route, CatalogLinkError> {
+        self.apply_route_command_mode(runtime, command, now_ms, true)
+    }
+
+    fn apply_route_command_mode(
+        &self,
+        runtime: &mut NodeRuntime,
+        command: &ValidatedRouteCommand,
+        now_ms: u64,
+        staged: bool,
+    ) -> Result<Route, CatalogLinkError> {
         self.validate_runtime(runtime)?;
-        if command.session_id != self.binding.session_id {
+        if command.session_id != self.binding.session_id
+            || runtime.route(command.route_id)?.session_id != self.binding.session_id
+        {
             return Err(CatalogLinkError::BindingMismatch);
         }
         if matches!(command.action, RouteCommandAction::Start) {
@@ -528,6 +567,40 @@ impl CatalogControlLink {
             if claim.expires_at_ms <= now_ms {
                 return Err(CatalogLinkError::RouteLeaseRequired);
             }
+        }
+        if staged && matches!(command.action, RouteCommandAction::Start) {
+            let route = runtime.route(command.route_id)?.clone();
+            if route.state == RouteState::Draft {
+                let qos = route
+                    .compatible_qos_modes
+                    .iter()
+                    .next()
+                    .cloned()
+                    .ok_or(CatalogLinkError::InvalidPeerRoute)?;
+                runtime.prepare_route(
+                    route.id,
+                    route.compatible_formats.first().cloned(),
+                    qos,
+                    now_ms,
+                )?;
+            }
+            if runtime.route(route.id)?.state == RouteState::Prepared {
+                runtime.begin_route_start(route.id, now_ms)?;
+            }
+            if !matches!(
+                runtime.route(route.id)?.state,
+                RouteState::Starting | RouteState::Active
+            ) {
+                return Err(CatalogLinkError::InvalidPeerRoute);
+            }
+            return Ok(runtime.route(route.id)?.clone());
+        }
+        if matches!(command.action, RouteCommandAction::Stop)
+            && runtime.route(command.route_id)?.state == RouteState::Draft
+            && runtime.route(command.route_id)?.authorization == AuthorizationState::Pending
+        {
+            runtime.deny_pending_route(command.route_id)?;
+            return Ok(runtime.route(command.route_id)?.clone());
         }
         runtime.set_route_active(
             command.route_id,

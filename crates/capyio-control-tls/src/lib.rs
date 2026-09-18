@@ -3,6 +3,8 @@
 //! Mutually authenticated TLS 1.3 framing for CapyIO control Envelopes.
 //! Credential enrollment and persistence are deliberately caller-owned.
 
+pub mod touchpad;
+
 use std::{
     io::{Read, Write},
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
@@ -111,6 +113,7 @@ impl ControlTlsEndpoint {
     }
 }
 
+#[derive(Clone)]
 pub struct ControlTlsServerIdentity {
     /// Exact paired client leaf certificate, independent of its issuing root.
     pub expected_peer_certificate: CertificateFingerprint,
@@ -1163,7 +1166,7 @@ mod tests {
         ))
     }
 
-    fn test_identities() -> (ControlTlsServerIdentity, ControlTlsClientIdentity) {
+    pub(super) fn test_identities() -> (ControlTlsServerIdentity, ControlTlsClientIdentity) {
         let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("CA params");
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca_params.key_usages = vec![

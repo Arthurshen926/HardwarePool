@@ -192,10 +192,48 @@ fn authenticated_route_authorization_lease_and_start_round_trip() {
         ReceivedControlMessage::RouteCommand(command) => command,
         _ => panic!("expected Route start"),
     };
+    let staged = android_link
+        .stage_route_command(&mut android, &command, 1_001)
+        .unwrap();
+    assert_eq!(staged.state, RouteState::Starting);
+    let repeated = android_link
+        .stage_route_command(&mut android, &command, 1_001)
+        .unwrap();
+    assert_eq!(repeated.epoch, staged.epoch);
+    android.activate_route(route_id).unwrap();
     let active = android_link
         .apply_route_command(&mut android, &command, 1_001)
         .unwrap();
     assert_eq!(active.state, RouteState::Active);
+
+    let pending_id = android
+        .create_route(
+            android_link.session_id(),
+            source,
+            sink,
+            RouteBackend::CapyDataPlane,
+        )
+        .unwrap();
+    windows_link
+        .send_route_command(pending_id, RouteCommandAction::Stop)
+        .unwrap();
+    let cancel = match android_link.receive_control_message().unwrap() {
+        ReceivedControlMessage::RouteCommand(command) => command,
+        _ => panic!("expected cancellation"),
+    };
+    let cancelled = android_link
+        .stage_route_command(&mut android, &cancel, 1_002)
+        .unwrap();
+    assert_eq!(
+        cancelled.authorization,
+        capyio_core::AuthorizationState::Denied
+    );
+    assert!(android.authorize_route(pending_id, Some(10_000)).is_err());
+    assert!(
+        android_link
+            .stage_route_command(&mut android, &cancel, 1_003)
+            .is_ok()
+    );
 }
 
 fn fresh_raw_pair() -> (

@@ -34,6 +34,7 @@ capyio-micyou-host-config = { path = "../../../platform/windows/micyou-host-conf
 capyio-pairing = { path = "../../../crates/capyio-pairing" }
 capyio-protocol = { path = "../../../crates/capyio-protocol" }
 capyio-runtime = { path = "../../../crates/capyio-runtime" }
+capyio-remote-touchpad-adapter = { path = "../../../adapters/remote-touchpad", features = ["tls"] }
 capyio-sensor-server-adapter = { path = "../../../adapters/sensor-server" }
 capyio-testkit = { path = "../../../crates/capyio-testkit" }
 capyio-viiper-adapter = { path = "../../../adapters/viiper" }
