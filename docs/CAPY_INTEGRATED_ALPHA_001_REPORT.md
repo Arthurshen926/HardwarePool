@@ -280,8 +280,15 @@ Precision Touchpad child all started with problem code zero. The current
 interactive session is `rdp-tcp#0`, whose visible pointer uses the separate
 Remote Desktop input device rather than the host Precision Touchpad stack. The
 desktop preflight now fails explicitly in that topology instead of claiming a
-usable VHF projection. A fresh local-console acceptance is still required; no
-driver restart, replacement or removal was performed in this follow-up.
+usable VHF projection. A subsequent GameViewer-backed `console` session reran
+the exact hash-pinned four-frame acceptance: all frames were acknowledged, but
+the cursor remained `(720,450)` with delta `(0,0)`. `SPI_GETTOUCHPADPARAMETERS`
+reported the device present, enabled and active with five contacts, tap,
+tap-and-drag, pan and zoom enabled; PnP still reported no problem. RDP was
+therefore a separate invalid observation surface, not the sole failure cause.
+The remaining boundary is the long-lived installed VHF device/Windows 25H2
+input stack state. No driver restart, replacement or removal was performed in
+this follow-up.
 
 ## Explicit exclusions
 
