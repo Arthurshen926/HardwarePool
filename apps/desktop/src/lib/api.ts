@@ -33,6 +33,8 @@ declare global {
       updateGamepad(kind: string, target: string, x: number, y: number, pressed: boolean): boolean;
       configureControllerRoute(host: string, port: number, token: string): boolean;
       updateTouchpad(encodedContacts: string): boolean;
+      setTouchpadImmersive?(active: boolean): boolean;
+      performTouchpadHaptic?(effect: "tap" | "drag"): boolean;
       refreshCameraSources(): boolean;
       selectCameraSource(sourceKey: string): boolean;
       selectCameraQuality(quality: string): boolean;

@@ -184,6 +184,12 @@ const ordinaryQuickRoutes = computed(() => (snapshot.value?.routes ?? []).filter
 const localCapabilities = computed(() => (snapshot.value?.capabilities ?? []).filter((capability) => capability.local));
 const peerCapabilities = computed(() => (snapshot.value?.capabilities ?? []).filter((capability) => !capability.local));
 const androidNode = computed(() => snapshot.value?.backendMode === "android_node");
+const touchpadImmersive = computed(() => androidNode.value
+  && view.value === "touchpad"
+  && touchpad.value?.status === "active");
+watch(touchpadImmersive, (active) => {
+  window.CapyIOAndroid?.setTouchpadImmersive?.(active);
+}, { immediate: true });
 const realLocalCapabilities = computed(() => localCapabilities.value.filter((capability) => !capability.simulated));
 const realPeerGroups = computed(() => peerResourceGroups(snapshot.value?.nodes ?? [], snapshot.value?.capabilities ?? []));
 const controlPlane = computed(() => snapshot.value?.controlPlane ?? null);
@@ -762,7 +768,15 @@ function refreshSnapshot(): void {
 </script>
 
 <template>
-  <main class="app-shell">
+  <main class="app-shell" :class="{ 'app-shell--touchpad': touchpadImmersive }">
+    <TouchpadSurface
+      v-if="touchpadImmersive && touchpad"
+      :state="touchpad"
+      :disabled="false"
+      immersive
+      @update="updateTouchpad"
+    />
+    <template v-else>
     <header class="topbar">
       <a class="brand" href="#overview" aria-label="CapyIO 远程资源" @click.prevent="navigate('remote')">
         <span class="brand__mark" aria-hidden="true">IO</span>
@@ -1331,5 +1345,6 @@ function refreshSnapshot(): void {
     </section>
 
     <footer v-if="view === 'settings'" class="app-footer"><span>CapyIO pre-alpha</span><span>当前实验传输仅限可信网络</span></footer>
+    </template>
   </main>
 </template>

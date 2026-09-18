@@ -3,12 +3,23 @@ import { onMounted, onUnmounted, ref, watch } from "vue";
 
 import type { TouchpadControlUpdate, UiTouchpadContact, UiTouchpadState } from "../lib/types";
 
-const props = defineProps<{ state: UiTouchpadState; disabled: boolean }>();
+const props = withDefaults(defineProps<{ state: UiTouchpadState; disabled: boolean; immersive?: boolean }>(), {
+  immersive: false,
+});
 const emit = defineEmits<{ update: [value: TouchpadControlUpdate] }>();
 
 const visibleContacts = ref<UiTouchpadContact[]>([]);
 const pointerSlots = new Map<number, number>();
 let pendingFrame: number | null = null;
+let primaryPointerId: number | null = null;
+let primaryDownAt = 0;
+let primaryDownX = 0;
+let primaryDownY = 0;
+let priorTapAt = 0;
+let priorTapX = 0;
+let priorTapY = 0;
+let dragFeedbackSent = false;
+let primaryMaxContacts = 0;
 
 function begin(event: PointerEvent): void {
   if (props.disabled || pointerSlots.has(event.pointerId) || pointerSlots.size >= 5) return;
@@ -16,12 +27,33 @@ function begin(event: PointerEvent): void {
   const element = event.currentTarget as HTMLElement;
   element.setPointerCapture(event.pointerId);
   pointerSlots.set(event.pointerId, nextSlot());
+  primaryMaxContacts = Math.max(primaryMaxContacts, pointerSlots.size);
+  if (pointerSlots.size === 1) {
+    primaryPointerId = event.pointerId;
+    primaryDownAt = event.timeStamp;
+    primaryDownX = event.clientX;
+    primaryDownY = event.clientY;
+    dragFeedbackSent = false;
+    primaryMaxContacts = 1;
+  }
   updateContact(event, true);
+}
+
+function cancelPointer(event: PointerEvent): void {
+  const slot = pointerSlots.get(event.pointerId);
+  if (slot === undefined) return;
+  event.preventDefault();
+  pointerSlots.delete(event.pointerId);
+  visibleContacts.value = visibleContacts.value.filter((contact) => contact.contactId !== slot);
+  if (event.pointerId === primaryPointerId) primaryPointerId = null;
+  priorTapAt = 0;
+  flushImmediately();
 }
 
 function move(event: PointerEvent): void {
   if (!pointerSlots.has(event.pointerId)) return;
   event.preventDefault();
+  maybeSignalDrag(event);
   updateContact(event, false);
 }
 
@@ -29,15 +61,49 @@ function end(event: PointerEvent): void {
   const slot = pointerSlots.get(event.pointerId);
   if (slot === undefined) return;
   event.preventDefault();
+  maybeSignalTap(event);
   pointerSlots.delete(event.pointerId);
   visibleContacts.value = visibleContacts.value.filter((contact) => contact.contactId !== slot);
   flushImmediately();
+}
+
+function distance(ax: number, ay: number, bx: number, by: number): number {
+  return Math.hypot(bx - ax, by - ay);
+}
+
+function maybeSignalDrag(event: PointerEvent): void {
+  if (event.pointerId !== primaryPointerId || dragFeedbackSent || primaryMaxContacts !== 1) return;
+  const isSecondTap = event.timeStamp - priorTapAt <= 500
+    && distance(priorTapX, priorTapY, primaryDownX, primaryDownY) <= 64;
+  if (isSecondTap && distance(primaryDownX, primaryDownY, event.clientX, event.clientY) > 18) {
+    dragFeedbackSent = true;
+    priorTapAt = 0;
+    window.CapyIOAndroid?.performTouchpadHaptic?.("drag");
+  }
+}
+
+function maybeSignalTap(event: PointerEvent): void {
+  if (event.pointerId !== primaryPointerId) return;
+  const isTap = primaryMaxContacts === 1 && !dragFeedbackSent
+    && event.timeStamp - primaryDownAt <= 300
+    && distance(primaryDownX, primaryDownY, event.clientX, event.clientY) <= 18;
+  if (isTap) {
+    priorTapAt = event.timeStamp;
+    priorTapX = event.clientX;
+    priorTapY = event.clientY;
+    window.CapyIOAndroid?.performTouchpadHaptic?.("tap");
+  } else if (!dragFeedbackSent) {
+    priorTapAt = 0;
+  }
+  primaryPointerId = null;
 }
 
 function cancelAll(): void {
   if (pointerSlots.size === 0 && visibleContacts.value.length === 0) return;
   pointerSlots.clear();
   visibleContacts.value = [];
+  primaryPointerId = null;
+  priorTapAt = 0;
   flushImmediately();
 }
 
@@ -121,15 +187,15 @@ onUnmounted(() => {
 <template>
   <div
     class="touchpad-surface"
-    :class="{ 'touchpad-surface--disabled': disabled }"
+    :class="{ 'touchpad-surface--disabled': disabled, 'touchpad-surface--immersive': immersive }"
     role="application"
     aria-label="Android 本机多点触控板"
     tabindex="0"
     @pointerdown="begin"
     @pointermove="move"
     @pointerup="end"
-    @pointercancel="end"
-    @lostpointercapture="end"
+    @pointercancel="cancelPointer"
+    @lostpointercapture="cancelPointer"
     @contextmenu.prevent
     @blur="cancelAll"
   >
@@ -149,6 +215,7 @@ onUnmounted(() => {
 <style scoped>
 .touchpad-surface { position: relative; min-height: 430px; overflow: hidden; touch-action: none; user-select: none; border: 1px solid rgba(121,227,179,.28); border-radius: 28px; background: radial-gradient(circle at 50% 35%, rgba(58,111,88,.44), transparent 45%), linear-gradient(145deg,#172a22,#0d1914); box-shadow: inset 0 1px rgba(255,255,255,.08),0 24px 50px rgba(13,34,25,.22); }
 .touchpad-surface--disabled { opacity: .55; pointer-events: none; }
+.touchpad-surface--immersive { position: fixed; inset: 0; z-index: 1000; width: 100dvw; height: 100dvh; min-height: 100dvh; border: 0; border-radius: 0; }
 .touchpad-surface__copy { position: absolute; inset: 0; display: grid; place-content: center; gap: 8px; text-align: center; color: #9fb9ad; pointer-events: none; }
 .touchpad-surface__copy strong { color: #eefbf5; font-size: 22px; }
 .touchpad-surface__copy span { font-size: 12px; letter-spacing: .08em; }

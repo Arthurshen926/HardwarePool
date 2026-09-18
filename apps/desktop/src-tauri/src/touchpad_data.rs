@@ -90,14 +90,34 @@ pub(super) fn preflight_projection() -> Result<(), String> {
     match probe_vhf_broker_interface() {
         VhfBrokerInterfaceProbe::Single => {
             #[cfg(windows)]
-            if !crate::camera_session::process_is_elevated()? {
-                return Err("已检测到 VHF 触控板，但当前 Windows 进程没有权限。请以管理员身份运行 CapyIO 后重试；不会自动安装驱动或更改权限。".into());
+            {
+                validate_vhf_session(
+                    windows_remote_session(),
+                    crate::camera_session::process_is_elevated()?,
+                )?;
             }
             Ok(())
         }
         VhfBrokerInterfaceProbe::Absent => Ok(()),
         _ => Err("Windows 触控板投影检测失败或存在多个设备；未启动输入。".into()),
     }
+}
+
+fn validate_vhf_session(remote_session: bool, elevated: bool) -> Result<(), String> {
+    if remote_session {
+        return Err("当前 CapyIO 运行在 Windows 远程桌面（RDP）会话中。VHF 会把触控报告交给本机 Precision Touchpad 栈，而 RDP 可见指针使用独立的远程输入通道，因此不能在此会话中验收原生触控。请在 Windows 本机控制台会话运行 CapyIO 后重试。".into());
+    }
+    if !elevated {
+        return Err("已检测到 VHF 触控板，但当前 Windows 进程没有权限。请以管理员身份运行 CapyIO 后重试；不会自动安装驱动或更改权限。".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn windows_remote_session() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
+    // Read-only process/session query; no window or device state is changed.
+    unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
 }
 
 pub(super) struct TouchpadDataWorker {
@@ -287,12 +307,16 @@ fn run_projection(
     ready: &SyncSender<Result<(), String>>,
 ) -> Result<(), String> {
     use capyio_remote_touchpad_adapter::{
-        WindowsSyntheticTouchpadSinkFactory, WindowsVhfTouchpadSinkFactory,
+        WindowsSyntheticTouchpadSinkFactory, WindowsVhfPrecisionTouchpadSinkFactory,
     };
     match probe_vhf_broker_interface() {
-        VhfBrokerInterfaceProbe::Single => {
-            run_receiver(channel, node, binding, WindowsVhfTouchpadSinkFactory, ready)
-        }
+        VhfBrokerInterfaceProbe::Single => run_receiver(
+            channel,
+            node,
+            binding,
+            WindowsVhfPrecisionTouchpadSinkFactory,
+            ready,
+        ),
         VhfBrokerInterfaceProbe::Absent => run_receiver(
             channel,
             node,
@@ -341,7 +365,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::sink_lease_expiry;
+    use super::{sink_lease_expiry, validate_vhf_session};
 
     #[test]
     fn local_lease_uses_absolute_expiry_not_a_wire_ttl() {
@@ -353,5 +377,18 @@ mod tests {
         assert!(sink_lease_expiry(now + 1_000, now).is_err());
         assert!(sink_lease_expiry(now - 1, now).is_err());
         assert!(sink_lease_expiry(0, now).is_err());
+    }
+
+    #[test]
+    fn vhf_preflight_rejects_rdp_before_elevation_and_accepts_local_admin() {
+        assert!(validate_vhf_session(false, true).is_ok());
+        assert!(
+            validate_vhf_session(false, false)
+                .unwrap_err()
+                .contains("管理员")
+        );
+        let remote = validate_vhf_session(true, true).unwrap_err();
+        assert!(remote.contains("RDP"));
+        assert!(remote.contains("本机控制台"));
     }
 }

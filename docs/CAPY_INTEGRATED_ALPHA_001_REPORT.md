@@ -259,6 +259,30 @@ Camera Service to open ID 1. Active mutation was rejected and Stop released it.
   is not invalidated, but this host regression remains open and this run does
   not claim a fresh capture-ring pass.
 
+## Unified touchpad parity follow-up (2026-09-19)
+
+The authenticated touchpad Route now preempts the obsolete loopback worker,
+uses bounded/coalescing Android delivery under normal input pressure, and uses
+the production VHF ClickPad sink with the standalone lab's double-tap-drag
+latch. The Android shared UI switches an active touchpad Route into a dedicated
+full-screen surface with no navigation controls, keeps the display awake,
+excludes system-edge gestures, and emits distinct tap/drag haptic feedback.
+Cancellation and multi-contact input do not produce false tap vibration.
+
+The installed Lenovo Y700 debug APK SHA-256 is
+`03758C2508B5F62E2A2C2C852CD528F3477D531D05ADE5B7DF5C4FD5317A70FB`.
+Its shared UI rendered after cold start and retained the paired Node identity.
+Android composition passed 283 assertions; the remote-touchpad latch tests and
+82 desktop unit tests passed. A direct, separately authorized VHF fixture was
+acknowledged by the installed driver but did not move the current Windows
+cursor. PnP inspection reports the CapyIO parent, VHF lower filter, and HID
+Precision Touchpad child all started with problem code zero. The current
+interactive session is `rdp-tcp#0`, whose visible pointer uses the separate
+Remote Desktop input device rather than the host Precision Touchpad stack. The
+desktop preflight now fails explicitly in that topology instead of claiming a
+usable VHF projection. A fresh local-console acceptance is still required; no
+driver restart, replacement or removal was performed in this follow-up.
+
 ## Explicit exclusions
 
 - no push, pull request, package publication or production signing;

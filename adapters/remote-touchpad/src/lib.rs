@@ -85,7 +85,10 @@ pub use worker::{
     PrivateTouchpadRuntimeWorkerMetrics, PrivateTouchpadSinkFactory,
 };
 #[cfg(windows)]
-pub use worker::{WindowsSyntheticTouchpadSinkFactory, WindowsVhfTouchpadSinkFactory};
+pub use worker::{
+    WindowsSyntheticTouchpadSinkFactory, WindowsVhfPrecisionTouchpadSinkFactory,
+    WindowsVhfTouchpadSinkFactory,
+};
 
 use std::{error::Error, fmt};
 

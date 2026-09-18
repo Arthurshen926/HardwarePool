@@ -13,10 +13,16 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
+import android.graphics.Rect;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -89,6 +95,7 @@ public final class MainActivity extends Activity {
     private View nativeControls;
     private WebView sharedUi;
     private boolean sharedUiLoaded;
+    private boolean touchpadImmersive;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -133,6 +140,10 @@ public final class MainActivity extends Activity {
     private void configureSystemBarInsets() {
         View root = findViewById(R.id.activity_root);
         root.setOnApplyWindowInsetsListener((view, windowInsets) -> {
+            if (touchpadImmersive) {
+                view.setPadding(0, 0, 0, 0);
+                return windowInsets;
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 android.graphics.Insets bars = windowInsets.getInsets(
                         WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -504,7 +515,79 @@ public final class MainActivity extends Activity {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private void setTouchpadImmersive(boolean active) {
+        if (touchpadImmersive == active || isDestroyed() || isFinishing()) {
+            return;
+        }
+        touchpadImmersive = active;
+        View root = findViewById(R.id.activity_root);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                if (active) {
+                    controller.hide(WindowInsets.Type.systemBars());
+                    controller.setSystemBarsBehavior(
+                            WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                } else {
+                    controller.show(WindowInsets.Type.systemBars());
+                }
+            }
+        } else if (active) {
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                            | View.SYSTEM_UI_FLAG_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        }
+        if (active) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            root.setPadding(0, 0, 0, 0);
+            sharedUi.post(() -> sharedUi.setSystemGestureExclusionRects(List.of(
+                    new Rect(0, 0, sharedUi.getWidth(), sharedUi.getHeight()))));
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            sharedUi.setSystemGestureExclusionRects(List.of());
+            root.requestApplyInsets();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean performTouchpadHaptic(String effect) {
+        if (!touchpadImmersive || !("tap".equals(effect) || "drag".equals(effect))) {
+            return false;
+        }
+        Vibrator vibrator;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            VibratorManager manager = getSystemService(VibratorManager.class);
+            vibrator = manager == null ? null : manager.getDefaultVibrator();
+        } else {
+            vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+        }
+        if (vibrator == null || !vibrator.hasVibrator()) {
+            return false;
+        }
+        boolean drag = "drag".equals(effect);
+        vibrator.vibrate(VibrationEffect.createOneShot(drag ? 20L : 12L, drag ? 180 : 128));
+        return true;
+    }
+
     private final class ObserverBridge {
+        @JavascriptInterface
+        public boolean setTouchpadImmersive(boolean active) {
+            handler.post(() -> MainActivity.this.setTouchpadImmersive(active));
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean performTouchpadHaptic(String effect) {
+            return MainActivity.this.performTouchpadHaptic(effect);
+        }
+
         @JavascriptInterface
         public String getDisplayStateJson() {
             return dev.capyio.display.app.DisplayNodeFacade.stateJson(MainActivity.this);
