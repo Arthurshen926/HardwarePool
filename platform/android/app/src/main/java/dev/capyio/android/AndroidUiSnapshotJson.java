@@ -47,7 +47,7 @@ public final class AndroidUiSnapshotJson {
             String pairingState,
             int pairedPeerCount) {
         return encode(catalog, platformVersion, projectVersion, selectedCapabilityIds,
-                pairingState, pairedPeerCount, false, false);
+                pairingState, pairedPeerCount, false, false, 0);
     }
 
     public static String encode(
@@ -59,6 +59,21 @@ public final class AndroidUiSnapshotJson {
             int pairedPeerCount,
             boolean discoveryAnnouncing,
             boolean authenticatedCatalogConnected) {
+        return encode(catalog, platformVersion, projectVersion, selectedCapabilityIds,
+                pairingState, pairedPeerCount, discoveryAnnouncing,
+                authenticatedCatalogConnected, 0);
+    }
+
+    public static String encode(
+            CapabilityCatalogSnapshot catalog,
+            String platformVersion,
+            String projectVersion,
+            Set<String> selectedCapabilityIds,
+            String pairingState,
+            int pairedPeerCount,
+            boolean discoveryAnnouncing,
+            boolean authenticatedCatalogConnected,
+            int controlListenPort) {
         if (catalog == null) {
             return encodeDisconnected(platformVersion, projectVersion);
         }
@@ -74,13 +89,16 @@ public final class AndroidUiSnapshotJson {
                 || (!"ready".equals(pairingState) && pairedPeerCount != 0)) {
             throw new IllegalArgumentException("Paired peer count is invalid");
         }
+        if (controlListenPort < 0 || controlListenPort > 65_535) {
+            throw new IllegalArgumentException("Control listen port is invalid");
+        }
         StringBuilder json = new StringBuilder(4096);
         json.append('{');
         appendStringField(json, "backendMode", "android_node");
         json.append(",\"schemaVersion\":5");
         appendStringField(json, "projectVersion", requireText(projectVersion, "project version"));
         appendControlPlane(json, pairingState, pairedPeerCount, discoveryAnnouncing,
-                authenticatedCatalogConnected);
+                authenticatedCatalogConnected, controlListenPort);
         json.append(",\"nodes\":[{");
         appendStringField(json, "id", catalog.nodeId());
         appendStringField(json, "displayName", NODE_NAME);
@@ -106,7 +124,7 @@ public final class AndroidUiSnapshotJson {
         appendStringField(json, "backendMode", "android_node");
         json.append(",\"schemaVersion\":5");
         appendStringField(json, "projectVersion", requireText(projectVersion, "project version"));
-        appendControlPlane(json, "not_configured", 0, false, false);
+        appendControlPlane(json, "not_configured", 0, false, false, 0);
         json.append(",\"nodes\":[{");
         appendStringField(json, "id", "android.pending");
         appendStringField(json, "displayName", NODE_NAME);
@@ -619,7 +637,8 @@ public final class AndroidUiSnapshotJson {
             String pairingState,
             int pairedPeerCount,
             boolean discoveryAnnouncing,
-            boolean authenticatedCatalogConnected) {
+            boolean authenticatedCatalogConnected,
+            int controlListenPort) {
         json.append(",\"controlPlane\":{")
                 .append("\"schemaVersion\":1")
                 .append(",\"simulated\":false")
@@ -637,7 +656,11 @@ public final class AndroidUiSnapshotJson {
                 .append(",\"discoveredCandidateCount\":0")
                 .append(",\"pairedPeerCount\":").append(pairedPeerCount)
                 .append(",\"authenticatedConnectionCount\":")
-                .append(authenticatedCatalogConnected ? 1 : 0).append('}');
+                .append(authenticatedCatalogConnected ? 1 : 0)
+                .append(",\"listenPort\":");
+        if (controlListenPort == 0) json.append("null");
+        else json.append(controlListenPort);
+        json.append('}');
     }
 
     private static void appendStringField(StringBuilder json, String name, String value) {

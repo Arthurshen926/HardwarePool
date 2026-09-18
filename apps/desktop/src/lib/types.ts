@@ -372,6 +372,7 @@ export interface UiControlPlaneStatus {
   discoveredCandidateCount: number;
   pairedPeerCount: number;
   authenticatedConnectionCount: number;
+  listenPort: number | null;
 }
 
 export interface UiSnapshot {
@@ -427,6 +428,7 @@ export interface CapyIOApi {
   getDiscoveryCandidates(): Promise<UiDiscoveryCandidate[]>;
   getDiscoveryInterfaces(): Promise<UiDiscoveryInterface[]>;
   connectDiscoveredPeer(nodeId: string): Promise<void>;
+  connectPairedPeerAt(nodeId: string, host: string, port: number): Promise<void>;
   disconnectPeer(nodeId: string): Promise<void>;
   createPairingInvitation(nodeId: string, displayName: string): Promise<string>;
   importPairingInvitation(): Promise<void>;

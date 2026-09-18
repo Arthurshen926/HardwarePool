@@ -17,3 +17,8 @@ installs, launches, retains notification/camera/microphone grants and retains it
 stable Node ID. A full invitation import and authenticated reconnect remains a
 separate physical acceptance case; no such pass is inferred from installation.
 
+A subsequent physical pass imported the target-bound invitation through the
+Android system picker. The app retained one encrypted credential, one canonical
+peer directory entry, reported `pairedPeerCount=1`, and began discovery
+announcements. Multicast did not traverse the active overlay-network path, which
+motivated the still-mTLS-authenticated manual endpoint fallback in ADR 1470.

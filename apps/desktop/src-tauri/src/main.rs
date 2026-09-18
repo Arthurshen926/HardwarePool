@@ -45,6 +45,63 @@ fn main() {
         }
         return;
     }
+    if broker_command.as_deref() == Some("--create-pairing-invitation") {
+        let target_node_id = broker_arguments.next();
+        let target_display_name = broker_arguments.next();
+        if target_node_id.is_none()
+            || target_display_name.is_none()
+            || broker_arguments.next().is_some()
+        {
+            eprintln!(
+                "CAPYIO_PAIRING_INVITATION_FAILED: usage: capyio-desktop --create-pairing-invitation <target-node-uuid> <display-name>"
+            );
+            std::process::exit(2);
+        }
+        match capyio_desktop_lib::create_pairing_invitation_cli(
+            target_node_id.as_deref().expect("checked target Node ID"),
+            target_display_name
+                .as_deref()
+                .expect("checked display name"),
+        ) {
+            Ok(path) => println!("{}", path.display()),
+            Err(error) => {
+                eprintln!("CAPYIO_PAIRING_INVITATION_FAILED: {error}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
+    if broker_command.as_deref() == Some("--verify-paired-control-endpoint") {
+        let node_id = broker_arguments.next();
+        let host = broker_arguments.next();
+        let port = broker_arguments
+            .next()
+            .and_then(|value| value.parse::<u16>().ok());
+        if node_id.is_none()
+            || host.is_none()
+            || port.is_none()
+            || broker_arguments.next().is_some()
+        {
+            eprintln!(
+                "CAPYIO_CONTROL_VERIFY_FAILED: usage: capyio-desktop --verify-paired-control-endpoint <node-uuid> <ip> <port>"
+            );
+            std::process::exit(2);
+        }
+        match capyio_desktop_lib::verify_paired_control_endpoint_cli(
+            node_id.as_deref().expect("checked Node ID"),
+            host.as_deref().expect("checked host"),
+            port.expect("checked port"),
+        ) {
+            Ok(capabilities) => {
+                println!("CAPYIO_CONTROL_VERIFY_PASSED capabilities={capabilities}")
+            }
+            Err(error) => {
+                eprintln!("CAPYIO_CONTROL_VERIFY_FAILED: {error}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
     #[cfg(debug_assertions)]
     {
         let mut arguments = std::env::args().skip(1);

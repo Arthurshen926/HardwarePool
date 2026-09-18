@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    net::IpAddr,
+    net::{IpAddr, SocketAddr},
     str::FromStr,
     sync::{
         Arc, Mutex,
@@ -28,7 +28,7 @@ use capyio_data_plane::{
 };
 use capyio_discovery::DiscoveryIngress;
 use capyio_discovery_udp::{DiscoveryReceive, DiscoveryUdpSocket};
-use capyio_pairing::{CandidateTrust, PairedControlCandidate, PairedPeerDirectory};
+use capyio_pairing::{CandidateTrust, PairedControlCandidate, PairedPeerDirectory, PairingState};
 use capyio_runtime::NodeRuntime;
 use capyio_sensor_server_adapter::{
     AssembleOutcome, SensorKind, SensorServerConnectionConfig, SensorServerEndpoint,
@@ -81,6 +81,96 @@ pub fn run_camera_broker_host(requesting_user_sid: &str) -> Result<(), String> {
         Arc::new(AtomicBool::new(false)),
         requesting_user_sid,
     )
+}
+
+/// Headless counterpart of the Settings action for lab automation and
+/// accessibility tooling. It prints/returns only the invitation path.
+pub fn create_pairing_invitation_cli(
+    target_node_id: &str,
+    target_display_name: &str,
+) -> Result<std::path::PathBuf, String> {
+    let node = DesktopNodeState::demo()?;
+    let snapshot = node.runtime.snapshot();
+    let local_node_id = snapshot.local_node.id;
+    let mut control = DesktopControlPlaneState::new(local_node_id)?;
+    control.attach_default_pairing_store(local_node_id);
+    pairing_enrollment::create_invitation(
+        &mut control,
+        local_node_id,
+        &snapshot.local_node.display_name,
+        NodeId::from_str(target_node_id)
+            .map_err(|_| "target Node ID must be a canonical UUID".to_owned())?,
+        target_display_name,
+    )
+}
+
+/// Performs one bounded authenticated catalog exchange and heartbeat without
+/// starting any hardware Route. Intended for installer/lab diagnostics.
+pub fn verify_paired_control_endpoint_cli(
+    target_node_id: &str,
+    host: &str,
+    port: u16,
+) -> Result<usize, String> {
+    let peer_id = NodeId::from_str(target_node_id)
+        .map_err(|_| "target Node ID must be a canonical UUID".to_owned())?;
+    let address = SocketAddr::new(
+        IpAddr::from_str(host).map_err(|_| "control host must be a numeric IP".to_owned())?,
+        port,
+    );
+    if port == 0 || address.ip().is_unspecified() || address.ip().is_multicast() {
+        return Err("control endpoint is invalid".to_owned());
+    }
+    let mut node = DesktopNodeState::demo()?;
+    let local_node_id = node.runtime.snapshot().local_node.id;
+    let mut control = DesktopControlPlaneState::new(local_node_id)?;
+    control.attach_default_pairing_store(local_node_id);
+    let plan = control.resolve_manual_control_dial(peer_id, address)?;
+    let bundle = plan
+        .store
+        .load_control_credential(&plan.candidate.credential_handle)
+        .map_err(|error| error.to_string())?;
+    let identity =
+        ControlTlsClientIdentity::from_bundle(plan.candidate.peer_certificate_sha256, bundle);
+    let channel = AuthenticatedControlClientChannel::connect_fresh_session(
+        ControlTlsEndpoint {
+            address,
+            io_timeout: Duration::from_secs(5),
+        },
+        &plan.candidate.server_name,
+        identity,
+        ControlTlsNodeBinding::new(peer_id, local_node_id).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    let mut link =
+        CatalogControlLink::admit_dialed_peer(&mut node.runtime, channel, plan.display_name)
+            .map_err(|error| error.to_string())?;
+    let prepared = link
+        .prepare_catalog(&node.runtime, &BTreeSet::new())
+        .map_err(|error| error.to_string())?;
+    link.send_catalog(prepared)
+        .map_err(|error| error.to_string())?;
+    let catalog = link.receive_catalog().map_err(|error| error.to_string())?;
+    link.apply_catalog(&mut node.runtime, catalog)
+        .map_err(|error| error.to_string())?;
+    link.send_heartbeat(1, false)
+        .map_err(|error| error.to_string())?;
+    let heartbeat = link
+        .receive_heartbeat()
+        .map_err(|error| error.to_string())?;
+    if !heartbeat.acknowledgement || heartbeat.sequence != 1 {
+        return Err("peer heartbeat acknowledgement is invalid".to_owned());
+    }
+    let count = node
+        .runtime
+        .snapshot()
+        .peers
+        .iter()
+        .find(|peer| peer.id == peer_id)
+        .map(|peer| peer.capabilities.len())
+        .ok_or_else(|| "authenticated peer catalog is absent".to_owned())?;
+    link.close_and_reconcile(&mut node.runtime)
+        .map_err(|error| error.to_string())?;
+    Ok(count)
 }
 
 #[cfg(not(windows))]
@@ -202,6 +292,37 @@ impl DesktopControlPlaneState {
         Ok(ResolvedControlDial {
             candidate,
             display_name,
+            store,
+        })
+    }
+
+    fn resolve_manual_control_dial(
+        &self,
+        peer_id: NodeId,
+        endpoint: SocketAddr,
+    ) -> Result<ResolvedControlDial, String> {
+        let peer = self
+            .paired_peers
+            .peers()
+            .find(|peer| peer.node_id == peer_id)
+            .ok_or_else(|| "manual endpoint belongs to an unpaired Node".to_owned())?;
+        if !matches!(peer.state, PairingState::Active) {
+            return Err("manual endpoint belongs to a revoked Node".to_owned());
+        }
+        let store = self
+            .pairing_store
+            .clone()
+            .ok_or_else(|| "pairing credential store is unavailable".to_owned())?;
+        Ok(ResolvedControlDial {
+            candidate: PairedControlCandidate {
+                node_id: peer_id,
+                endpoint,
+                server_name: peer.server_name.clone(),
+                credential_handle: peer.credential_handle.clone(),
+                peer_certificate_sha256: peer.peer_certificate_sha256,
+                instance_nonce: 0,
+            },
+            display_name: peer.display_name.clone(),
             store,
         })
     }
@@ -599,6 +720,7 @@ struct UiControlPlaneStatus {
     discovered_candidate_count: usize,
     paired_peer_count: usize,
     authenticated_connection_count: usize,
+    listen_port: Option<u16>,
 }
 
 #[derive(Debug, Serialize)]
@@ -818,6 +940,14 @@ struct PairingInvitationRequest {
     display_name: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ManualPeerControlRequest {
+    node_id: String,
+    host: String,
+    port: u16,
+}
+
 #[tauri::command]
 fn create_pairing_invitation(
     request: PairingInvitationRequest,
@@ -868,6 +998,42 @@ fn connect_discovered_peer(
     if peer_id.as_uuid().is_nil() {
         return Err("peer Node ID must not be nil".to_owned());
     }
+    let plan = {
+        let mut control = state
+            .control_plane
+            .lock()
+            .map_err(|_| "control-plane state lock poisoned".to_owned())?;
+        let now_ms = u64::try_from(control.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        control.resolve_control_dial(peer_id, now_ms)?
+    };
+    connect_control_plan(peer_id, plan, &state)
+}
+
+#[tauri::command]
+fn connect_paired_peer_at(
+    request: ManualPeerControlRequest,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let peer_id = NodeId::from_str(&request.node_id)
+        .map_err(|_| "peer Node ID must be a canonical UUID".to_owned())?;
+    let host = IpAddr::from_str(&request.host)
+        .map_err(|_| "manual control host must be a numeric IP address".to_owned())?;
+    if request.port == 0 || host.is_unspecified() || host.is_multicast() {
+        return Err("manual control endpoint is invalid".to_owned());
+    }
+    let plan = state
+        .control_plane
+        .lock()
+        .map_err(|_| "control-plane state lock poisoned".to_owned())?
+        .resolve_manual_control_dial(peer_id, SocketAddr::new(host, request.port))?;
+    connect_control_plan(peer_id, plan, &state)
+}
+
+fn connect_control_plan(
+    peer_id: NodeId,
+    plan: ResolvedControlDial,
+    state: &AppState,
+) -> Result<(), String> {
     let mut links = state
         .control_links
         .lock()
@@ -881,14 +1047,6 @@ fn connect_discovered_peer(
             .expect("observed control-link controller must remain present");
         let _ = stale.stop_and_join();
     }
-    let plan = {
-        let mut control = state
-            .control_plane
-            .lock()
-            .map_err(|_| "control-plane state lock poisoned".to_owned())?;
-        let now_ms = u64::try_from(control.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
-        control.resolve_control_dial(peer_id, now_ms)?
-    };
     let local_node_id = state
         .node
         .lock()
@@ -1864,6 +2022,7 @@ pub fn run() {
             get_discovery_candidates,
             create_pairing_invitation,
             connect_discovered_peer,
+            connect_paired_peer_at,
             disconnect_peer,
             stop_discovery,
             set_route,
@@ -1919,8 +2078,18 @@ fn to_ui_snapshot(
         .clone()
         .flat_map(|node| {
             let local = node.id == local_node_id;
-            let simulated = local || Some(node.id) == bootstrap_peer_id;
             node.capabilities.values().map(move |capability| {
+                let adapter_type = node
+                    .adapter_instances
+                    .get(&capability.adapter_instance_id)
+                    .map(|adapter| adapter.adapter_type.as_str())
+                    .unwrap_or("unknown");
+                let simulated = Some(node.id) == bootstrap_peer_id
+                    || (local
+                        && matches!(
+                            adapter_type,
+                            "capyio.windows.audio" | "capyio.windows.projection"
+                        ));
                 let selectable_for_sharing = local
                     && capability.availability != Availability::Offline
                     && capability
@@ -1940,6 +2109,8 @@ fn to_ui_snapshot(
                     ),
                     inventory_source: if simulated {
                         "runtime_catalog"
+                    } else if local {
+                        "host_adapter_catalog"
                     } else {
                         "authenticated_peer_catalog"
                     },
@@ -2042,6 +2213,7 @@ fn to_ui_snapshot(
             discovered_candidate_count: control_plane.discovery_ingress.candidates().len(),
             paired_peer_count: control_plane.paired_peers.peers().len(),
             authenticated_connection_count: control_plane.authenticated_connection_count,
+            listen_port: None,
         },
         nodes,
         capabilities,
@@ -2605,6 +2777,22 @@ mod tests {
         assert_eq!(
             plan.candidate.credential_handle.as_str(),
             format!("windows-dpapi:{}", "a".repeat(64))
+        );
+        let manual = control
+            .resolve_manual_control_dial(
+                peer,
+                "100.110.59.35:42095".parse().expect("manual endpoint"),
+            )
+            .expect("active paired manual dial plan");
+        assert_eq!(manual.candidate.endpoint.to_string(), "100.110.59.35:42095");
+        assert_eq!(manual.candidate.instance_nonce, 0);
+        assert!(
+            control
+                .resolve_manual_control_dial(
+                    NodeId::new(),
+                    "192.168.1.9:42420".parse().expect("unpaired endpoint")
+                )
+                .is_err()
         );
     }
 

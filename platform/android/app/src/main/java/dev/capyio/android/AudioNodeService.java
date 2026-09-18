@@ -940,6 +940,15 @@ public final class AudioNodeService extends Service {
             return controlListener != null && controlListener.discoveryAnnouncing();
         }
 
+        public int controlListenPort() {
+            if (controlListener == null) return 0;
+            try {
+                return controlListener.port();
+            } catch (RuntimeException unavailable) {
+                return 0;
+            }
+        }
+
         public boolean reloadControlPairing() {
             return AudioNodeService.this.reloadControlPairing();
         }

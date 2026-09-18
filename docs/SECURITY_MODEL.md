@@ -1196,6 +1196,12 @@ does contain an Android private key before import, so the alpha UI requires
 private transfer and deletion after use. It is not a PAKE, expiry, rotation or
 recovery protocol and must not be presented as production enrollment.
 
+ADR 1470 permits a numeric endpoint fallback only after pairing. The supplied
+IP address and port never select a credential or peer identity: the exact Node
+record, DPAPI bundle, server name and pinned leaf fingerprint still come from
+the active paired directory, and the TLS transcript remains bound to both Node
+IDs and a fresh Session. Unpaired or revoked targets cannot use this path.
+
 ```text
 requesting_node
 providing_node

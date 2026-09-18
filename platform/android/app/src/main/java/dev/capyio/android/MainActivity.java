@@ -597,7 +597,8 @@ public final class MainActivity extends Activity {
                     current.pairingStoreState(),
                     current.pairedPeerCount(),
                     current.discoveryAnnouncing(),
-                    current.authenticatedCatalogConnected());
+                    current.authenticatedCatalogConnected(),
+                    current.controlListenPort());
         }
 
         @JavascriptInterface

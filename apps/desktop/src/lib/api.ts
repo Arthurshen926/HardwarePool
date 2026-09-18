@@ -40,6 +40,7 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
   async getDiscoveryCandidates() { return []; }
   async getDiscoveryInterfaces() { return []; }
   connectDiscoveredPeer(): Promise<void> { return this.readOnly(); }
+  connectPairedPeerAt(): Promise<void> { return this.readOnly(); }
   disconnectPeer(): Promise<void> { return this.readOnly(); }
   createPairingInvitation(): Promise<string> { return Promise.reject(new Error("请在 Windows 端生成配对邀请。")); }
   async importPairingInvitation(): Promise<void> {
@@ -98,6 +99,7 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
       || typeof snapshot.controlPlane.discoveredCandidateCount !== "number"
       || typeof snapshot.controlPlane.pairedPeerCount !== "number"
       || typeof snapshot.controlPlane.authenticatedConnectionCount !== "number"
+      || (snapshot.controlPlane.listenPort !== null && (!Number.isInteger(snapshot.controlPlane.listenPort) || snapshot.controlPlane.listenPort < 1 || snapshot.controlPlane.listenPort > 65535))
       || !Array.isArray(snapshot.nodes)
       || !Array.isArray(snapshot.capabilities)
       || !Array.isArray(snapshot.routes)
@@ -294,6 +296,9 @@ class TauriCapyIOApi implements CapyIOApi {
   async getDiscoveryCandidates() { return parseDiscoveryCandidates(await invoke("get_discovery_candidates")); }
   async getDiscoveryInterfaces() { return parseDiscoveryInterfaces(await invoke("get_discovery_interfaces")); }
   connectDiscoveredPeer(nodeId: string): Promise<void> { return invoke("connect_discovered_peer", { request: { nodeId } }); }
+  connectPairedPeerAt(nodeId: string, host: string, port: number): Promise<void> {
+    return invoke("connect_paired_peer_at", { request: { nodeId, host, port } });
+  }
   createPairingInvitation(nodeId: string, displayName: string): Promise<string> {
     return invoke<string>("create_pairing_invitation", { request: { nodeId, displayName } });
   }

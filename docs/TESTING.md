@@ -109,6 +109,19 @@ shared file-picker UI. Installing and launching an APK is not evidence that an
 invitation was imported or that mTLS reconnect succeeded; those remain explicit
 physical acceptance observations. See `CAPY_PAIRING_INVITATION_1469_REPORT.md`.
 
+Alpha packaging evidence and its signature/recovery limits are recorded in
+`CAPY_ALPHA_PACKAGING_REPORT.md`. Merely producing an NSIS executable or a
+debug-signed APK is not evidence of Authenticode, production Android signing,
+installer upgrade/uninstall correctness or update rollback.
+
+The current TB323FU lifecycle evidence and its explicit cross-device exclusions
+are recorded in `CAPY_ANDROID_TB323FU_REGRESSION.md`.
+
+ADR 1470 requires manual-endpoint parsing tests plus the same authenticated
+catalog/heartbeat path used after discovery. Endpoint reachability alone is not
+an authentication pass; a physical pass must observe the peer catalog and a
+matching Session-bound heartbeat acknowledgement.
+
 ADR 1468 adds pure shared-UI selection cases for paired-only automatic connect,
 connected/manual-suppression exclusion and retry cooldown. The production UI
 typecheck/build verifies the startup composition; physical multicast and

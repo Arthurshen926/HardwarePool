@@ -124,6 +124,11 @@ const pairingTargetNodeId = ref("");
 const pairingTargetName = ref("Android 设备");
 const pairingBusy = ref(false);
 const pairingMessage = ref("");
+const manualControlNodeId = ref("");
+const manualControlHost = ref(initialPreferredPeerHost);
+const manualControlPort = ref(0);
+const manualControlBusy = ref(false);
+const manualControlMessage = ref("");
 const manuallyDisconnectedPeerIds = new Set<string>();
 const automaticAttemptAt = new Map<string, number>();
 const gamepadAndroidHost = ref(initialPreferredPeerHost);
@@ -193,6 +198,22 @@ async function importPairingInvitation(): Promise<void> {
     await api.importPairingInvitation();
     pairingMessage.value = "请选择 Windows 生成的 .cpi 邀请文件。";
   } catch (error) { pairingMessage.value = normalizeError(error); }
+}
+
+async function connectManualControlEndpoint(): Promise<void> {
+  if (manualControlBusy.value) return;
+  manualControlBusy.value = true;
+  manualControlMessage.value = "";
+  try {
+    await api.connectPairedPeerAt(
+      manualControlNodeId.value.trim(),
+      manualControlHost.value.trim(),
+      manualControlPort.value,
+    );
+    manualControlMessage.value = "认证控制连接已建立，正在同步资源目录。";
+    await refreshSnapshot();
+  } catch (error) { manualControlMessage.value = normalizeError(error); }
+  finally { manualControlBusy.value = false; }
 }
 
 async function startDiscoveryListener(): Promise<void> {
@@ -760,6 +781,7 @@ function refreshSnapshot(): void {
         <div><dt>局域网发现</dt><dd>{{ discoveryStatus }} · {{ controlPlane?.discoveredCandidateCount ?? 0 }} 个候选</dd></div>
         <div><dt>配对目录</dt><dd>{{ pairingStatus }} · {{ controlPlane?.pairedPeerCount ?? 0 }} 个节点</dd></div>
         <div><dt>认证控制连接</dt><dd>{{ transportStatus }} · {{ controlPlane?.authenticatedConnectionCount ?? 0 }} 个连接</dd></div>
+        <div><dt>本机控制端口</dt><dd>{{ controlPlane?.listenPort ?? (androidNode ? '尚未监听' : '由对端发现') }}</dd></div>
         <div><dt>能力目录交换</dt><dd>{{ catalogExchangeStatus }}</dd></div>
       </dl>
       <section class="pairing-panel" aria-labelledby="pairing-title">
@@ -798,6 +820,17 @@ function refreshSnapshot(): void {
         <p role="status" aria-live="polite">{{ autoConnectionMessage }}</p>
         <p>这里选择的是本机地址，不是手机的无线调试端口。自动发现仅覆盖支持组播的网络；VPN、访客 Wi-Fi 或网络隔离可能阻止发现。</p>
       </form>
+      <details v-if="snapshot?.backendMode === 'tauri_demo'" class="pairing-panel">
+        <summary>自动发现不可用时手动连接已配对节点</summary>
+        <form class="connection-profile-form" @submit.prevent="connectManualControlEndpoint">
+          <label>已配对 Node ID<input v-model="manualControlNodeId" required maxlength="36" autocomplete="off" placeholder="Android 设置页显示的 UUID"></label>
+          <label>控制地址<input v-model="manualControlHost" required autocomplete="off" inputmode="decimal" placeholder="例如 192.168.1.20"></label>
+          <label>控制端口<input v-model.number="manualControlPort" required type="number" min="1" max="65535"></label>
+          <button class="primary-button" type="submit" :disabled="manualControlBusy">{{ manualControlBusy ? '认证中…' : '连接已配对节点' }}</button>
+        </form>
+        <p role="status" aria-live="polite">{{ manualControlMessage }}</p>
+        <p>此入口不会绕过配对：仍会校验目标 Node、mTLS 证书和固定叶证书指纹。适合 VPN、访客网络或组播被禁用的环境。</p>
+      </details>
       <p>已配对设备只需一条认证控制连接即可发现和更新共享资源目录。当前首次配对采用目标绑定的离线邀请文件；尚未提供二维码、口令确认与自动轮换。音视频与输入等现有数据通道仍保留各自的 Route 配置，连接资源目录不会自动开始共享硬件。</p>
       <button class="ghost-button" type="button" @click="navigate('controller')">手柄连接设置</button>
       <button class="ghost-button" type="button" @click="navigate('display')">显示连接设置</button>
