@@ -1,13 +1,18 @@
 use std::{collections::BTreeSet, net::TcpListener, thread, time::Duration};
 
-use capyio_android_jni::AndroidCatalogRuntimeV1;
+use capyio_android_jni::{
+    AndroidCatalogRuntimeV1, AndroidControlListenerError, AndroidControlListenerV1,
+};
+use capyio_control_credentials::ControlCredentialBundle;
 use capyio_control_link::CatalogControlLink;
 use capyio_control_tls::{
     AuthenticatedControlClientChannel, AuthenticatedControlServer, ControlTlsClientIdentity,
     ControlTlsEndpoint, ControlTlsNodeBinding, ControlTlsServerIdentity,
 };
 use capyio_core::{CapabilityId, NodeDescriptor, PortDirection, SessionId, SessionState};
-use capyio_pairing::CertificateFingerprint;
+use capyio_pairing::{
+    CertificateFingerprint, CredentialHandle, PairedPeerDirectory, PairedPeerRecord,
+};
 use capyio_runtime::NodeRuntime;
 use capyio_testkit::windows_node;
 use rcgen::{
@@ -18,21 +23,83 @@ use rcgen::{
 const ANDROID_FIXTURE: &str = include_str!("../../fixtures/android-core-catalog-v1.json");
 
 #[test]
+fn listener_requires_exactly_one_active_paired_peer() {
+    let local = capyio_core::NodeId::new();
+    let empty = PairedPeerDirectory::new(local).unwrap();
+    assert!(matches!(
+        AndroidControlListenerV1::from_listener(
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            &local.to_string(),
+            &empty.encode_json().unwrap(),
+            &[],
+            Duration::from_secs(1),
+        ),
+        Err(AndroidControlListenerError::NoActivePeer)
+    ));
+
+    let mut multiple = PairedPeerDirectory::new(local).unwrap();
+    for (index, byte) in [1_u8, 2].into_iter().enumerate() {
+        multiple
+            .add(
+                PairedPeerRecord::new(
+                    capyio_core::NodeId::new(),
+                    format!("Peer {index}"),
+                    format!("peer-{index}.capyio.test"),
+                    CredentialHandle::new(format!(
+                        "android-keystore:{}",
+                        format!("{byte:x}").repeat(64)
+                    ))
+                    .unwrap(),
+                    CertificateFingerprint::new([byte; 32]).unwrap(),
+                    1,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    assert!(matches!(
+        AndroidControlListenerV1::from_listener(
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            &local.to_string(),
+            &multiple.encode_json().unwrap(),
+            &[],
+            Duration::from_secs(1),
+        ),
+        Err(AndroidControlListenerError::MultipleActivePeers)
+    ));
+}
+
+#[test]
 fn accepted_authenticated_peer_exchanges_catalogs_and_remains_owned() {
     let mut android = AndroidCatalogRuntimeV1::new(ANDROID_FIXTURE).unwrap();
     let android_node = android.snapshot().local_node;
     let windows_node = windows_node();
     let expected = ControlTlsNodeBinding::new(android_node.id, windows_node.id).unwrap();
-    let (server_identity, client_identity) = identities();
+    let (server_identity, client_identity, server_bundle) = identities();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = listener.local_addr().unwrap();
-    let server = AuthenticatedControlServer::from_listener_fresh_session(
+    let mut directory = PairedPeerDirectory::new(android_node.id).unwrap();
+    directory
+        .add(
+            PairedPeerRecord::new(
+                windows_node.id,
+                windows_node.display_name.clone(),
+                "localhost",
+                CredentialHandle::new(format!("android-keystore:{}", "a".repeat(64))).unwrap(),
+                server_identity.expected_peer_certificate,
+                1,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let listener = AndroidControlListenerV1::from_listener(
         listener,
-        server_identity,
-        expected,
+        &android_node.id.to_string(),
+        &directory.encode_json().unwrap(),
+        &server_bundle.encode().unwrap(),
         Duration::from_secs(2),
     )
     .unwrap();
+    let endpoint = listener.local_addr().unwrap();
 
     let client_node = windows_node.clone();
     let android_display_name = android_node.display_name.clone();
@@ -59,10 +126,9 @@ fn accepted_authenticated_peer_exchanges_catalogs_and_remains_owned() {
         (link, runtime)
     });
 
-    let channel = server.accept().unwrap();
     let selected = source_capabilities(&android_node);
-    let android_link = android
-        .admit_accepted_catalog_exchange(channel, windows_node.display_name.clone(), &selected)
+    let android_link = listener
+        .accept_and_exchange(&mut android, &selected)
         .unwrap();
     let (windows_link, windows_runtime) = worker.join().unwrap();
 
@@ -89,7 +155,7 @@ fn invalid_first_catalog_closes_the_admitted_android_session() {
     let android_node = android.snapshot().local_node;
     let windows_node = windows_node();
     let expected = ControlTlsNodeBinding::new(android_node.id, windows_node.id).unwrap();
-    let (server_identity, client_identity) = identities();
+    let (server_identity, client_identity, _) = identities();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = listener.local_addr().unwrap();
     let server = AuthenticatedControlServer::from_listener_fresh_session(
@@ -140,7 +206,11 @@ fn source_capabilities(node: &NodeDescriptor) -> BTreeSet<CapabilityId> {
         .collect()
 }
 
-fn identities() -> (ControlTlsServerIdentity, ControlTlsClientIdentity) {
+fn identities() -> (
+    ControlTlsServerIdentity,
+    ControlTlsClientIdentity,
+    ControlCredentialBundle,
+) {
     let ca_key = KeyPair::generate().unwrap();
     let mut ca_params = CertificateParams::new(vec!["CapyIO Test CA".to_owned()]).unwrap();
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -164,6 +234,12 @@ fn identities() -> (ControlTlsServerIdentity, ControlTlsClientIdentity) {
     let ca_der = ca.der().to_vec();
     let server_der = server.der().to_vec();
     let client_der = client.der().to_vec();
+    let server_bundle = ControlCredentialBundle::new(
+        vec![server_der.clone()],
+        server_key.serialize_der(),
+        ca_der.clone(),
+    )
+    .unwrap();
     (
         ControlTlsServerIdentity {
             expected_peer_certificate: CertificateFingerprint::from_certificate_der(&client_der)
@@ -179,5 +255,6 @@ fn identities() -> (ControlTlsServerIdentity, ControlTlsClientIdentity) {
             private_key_der: client_key.serialize_der(),
             server_ca_der: ca_der,
         },
+        server_bundle,
     )
 }

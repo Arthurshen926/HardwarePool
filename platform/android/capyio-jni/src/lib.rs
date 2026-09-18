@@ -5,15 +5,26 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use std::{collections::BTreeSet, error::Error, fmt, str::FromStr};
+use std::{
+    collections::BTreeSet,
+    error::Error,
+    fmt,
+    net::{SocketAddr, TcpListener},
+    str::FromStr,
+    time::Duration,
+};
 
 use capyio_android_host::{
     AndroidCatalogProjectionError, AndroidMotionAction, AndroidMotionSample, AndroidPointerSample,
     AndroidToolType, AndroidTouchSurface, AndroidTouchpadCaptureError,
     AndroidTouchpadCaptureSession, decode_android_catalog_json,
 };
+use capyio_control_credentials::{ControlCredentialBundle, ControlCredentialError};
 use capyio_control_link::{CatalogControlLink, CatalogLinkError};
-use capyio_control_tls::AuthenticatedControlServerChannel;
+use capyio_control_tls::{
+    AuthenticatedControlServer, AuthenticatedControlServerChannel, ControlTlsError,
+    ControlTlsNodeBinding, ControlTlsServerIdentity,
+};
 use capyio_core::{CapabilityId, NodeId, PortId, PortRef, RouteId, SessionId, StreamId};
 use capyio_input::{
     InputStreamDescriptor, TouchpadButtonType, TouchpadDescriptor, TouchpadPhysicalSize,
@@ -91,6 +102,114 @@ pub fn android_pairing_directory_active_credential_handles(
                 .collect()
         })
         .map_err(AndroidPairingDirectoryError::Directory)
+}
+
+#[derive(Debug)]
+pub enum AndroidControlListenerError {
+    InvalidLocalNodeId,
+    Pairing(PairingError),
+    NoActivePeer,
+    MultipleActivePeers,
+    Credential(ControlCredentialError),
+    Transport(ControlTlsError),
+    Runtime(AndroidCatalogRuntimeError),
+}
+
+impl fmt::Display for AndroidControlListenerError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidLocalNodeId => formatter.write_str("local Node ID is invalid"),
+            Self::Pairing(error) => error.fmt(formatter),
+            Self::NoActivePeer => formatter.write_str("no active paired peer is configured"),
+            Self::MultipleActivePeers => formatter
+                .write_str("multiple active paired peers require a listener-selection policy"),
+            Self::Credential(error) => error.fmt(formatter),
+            Self::Transport(error) => error.fmt(formatter),
+            Self::Runtime(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl Error for AndroidControlListenerError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Pairing(error) => Some(error),
+            Self::Credential(error) => Some(error),
+            Self::Transport(error) => Some(error),
+            Self::Runtime(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// Socket-owning Android control acceptor for the currently supported
+/// single-active-peer policy. It never advertises itself; discovery starts only
+/// after the platform Service has retained this object and its bound port.
+pub struct AndroidControlListenerV1 {
+    server: AuthenticatedControlServer,
+    paired_display_name: String,
+}
+
+impl AndroidControlListenerV1 {
+    pub fn from_listener(
+        listener: TcpListener,
+        local_node_id: &str,
+        directory_json: &[u8],
+        encoded_credential: &[u8],
+        io_timeout: Duration,
+    ) -> Result<Self, AndroidControlListenerError> {
+        let local_node_id = NodeId::from_str(local_node_id)
+            .map_err(|_| AndroidControlListenerError::InvalidLocalNodeId)?;
+        let directory = PairedPeerDirectory::decode_json(local_node_id, directory_json)
+            .map_err(AndroidControlListenerError::Pairing)?;
+        let mut active = directory.active_peers();
+        let peer = active
+            .next()
+            .ok_or(AndroidControlListenerError::NoActivePeer)?;
+        if active.next().is_some() {
+            return Err(AndroidControlListenerError::MultipleActivePeers);
+        }
+        let expected_nodes = ControlTlsNodeBinding::new(local_node_id, peer.node_id)
+            .map_err(AndroidControlListenerError::Transport)?;
+        let bundle = ControlCredentialBundle::decode(encoded_credential)
+            .map_err(AndroidControlListenerError::Credential)?;
+        let identity = ControlTlsServerIdentity::from_bundle(peer.peer_certificate_sha256, bundle);
+        let server = AuthenticatedControlServer::from_listener_fresh_session(
+            listener,
+            identity,
+            expected_nodes,
+            io_timeout,
+        )
+        .map_err(AndroidControlListenerError::Transport)?;
+        Ok(Self {
+            server,
+            paired_display_name: peer.display_name.clone(),
+        })
+    }
+
+    pub fn local_addr(&self) -> Result<SocketAddr, AndroidControlListenerError> {
+        self.server
+            .local_addr()
+            .map_err(AndroidControlListenerError::Transport)
+    }
+
+    pub fn accept_and_exchange(
+        &self,
+        runtime: &mut AndroidCatalogRuntimeV1,
+        selected_capabilities: &BTreeSet<CapabilityId>,
+    ) -> Result<CatalogControlLink, AndroidControlListenerError> {
+        let channel = self
+            .server
+            .accept()
+            .map_err(AndroidControlListenerError::Transport)?;
+        runtime
+            .admit_accepted_catalog_exchange(
+                channel,
+                self.paired_display_name.clone(),
+                selected_capabilities,
+            )
+            .map_err(AndroidControlListenerError::Runtime)
+    }
 }
 
 #[derive(Debug)]

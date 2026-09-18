@@ -200,6 +200,12 @@ catalog first, then sends the publication-filtered Android catalog; failure
 closes and reconciles the admitted Session. Socket/listener ownership remains a
 separate JNI Service lifecycle concern.
 
+ADR 1461 supplies the corresponding Rust socket owner for exactly one active
+paired peer. It derives Node binding, exact peer pin and TLS identity only from
+the canonical directory plus typed credential, exposes the actual bound port,
+and delegates accepted catalog exchange to ADR 1460. The listener does not
+advertise itself; Service/JNI lifecycle must retain it before discovery starts.
+
 On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
 dedicated virtual-speaker Broker, privileged cross-session render mapping and
 child lifecycle. ADR 0034 gives ordinary CapyIO Desktop a bounded local

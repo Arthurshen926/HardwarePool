@@ -66,6 +66,11 @@ ADR 1460 adds real loopback mTLS tests for Android's acceptor-ordered initial
 catalog exchange and for rollback after an authenticated wrong-Session catalog.
 See `CAPY_ANDROID_ACCEPTED_CATALOG_1460_REPORT.md`.
 
+ADR 1461 extends the same loopback gate through the real Android control
+listener constructor, canonical pairing selection and typed credential decode.
+It also proves zero/multiple active records fail closed. See
+`CAPY_ANDROID_CONTROL_LISTENER_1461_REPORT.md`.
+
 ADR 1453 tests exact typed-bundle round trips and rejection of malformed,
 truncated, extended, empty, excessive-chain and oversized input. Windows tests
 exercise a real DPAPI typed round trip and reject protected arbitrary plaintext;

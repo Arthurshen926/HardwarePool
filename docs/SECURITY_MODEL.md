@@ -1147,6 +1147,12 @@ the transport and reconciles the provisional Session. This boundary receives
 an authenticated channel and therefore does not itself prove secure listener
 configuration or credential selection.
 
+ADR 1461 makes Android listener trust selection unambiguous: exactly one active
+paired record supplies the expected client Node, exact leaf fingerprint and the
+handle whose typed credential was recovered. Zero or multiple active records
+fail before a server starts. This single-peer restriction is a current security
+boundary, not a claim that the wider directory format is single-peer.
+
 ```text
 requesting_node
 providing_node
