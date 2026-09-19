@@ -974,7 +974,7 @@ function refreshSnapshot(): void {
         <summary>Windows 配对身份诊断</summary>
         <p>当前进程身份 SID：<code>{{ controlPlane?.processUserSid ?? '读取失败' }}</code></p>
         <p>当前进程配对目录：<code>{{ controlPlane?.pairingStorePath ?? '不可用' }}</code></p>
-        <p>配对证书使用 Windows 当前登录身份的 DPAPI 保护。若管理员窗口使用另一账号或目录，它不会自动继承原账号的配对；请使用原账号运行，或在当前账号重新签发并导入配对邀请。切勿手工复制私钥文件。</p>
+        <p>这里显示的是诊断信息，不表示已发现账号不匹配。若管理员窗口的 SID 或目录不同，原账号的 DPAPI 凭据不能直接迁移；若两项相同但仍报证书错误，应核对已选设备与双方的配对邀请。不会自动信任证书；切勿手工复制私钥文件。</p>
       </details>
       <section class="pairing-panel" aria-labelledby="pairing-title">
         <h3 id="pairing-title">首次配对</h3>

@@ -61,6 +61,16 @@ A normal launch of that exact debug EXE displayed the new refresh control and
 the `Lenovo Y700` pairing; its test window was then closed. The elevated
 post-replacement window and TLS connection still require a separate check.
 
+The user subsequently opened the rebuilt EXE elevated and read its diagnostics:
+the process SID is the `arthu` account (`...-1001`) and the selected store is
+`C:/Users/arthu/AppData/Local/CapyIO/Control/Pairing`. Thus an alternate
+Windows account or store path is **not established for the new elevated
+process**. The earlier window's different paired name remains historical
+evidence, not proof of why that prior process differed. At this point the
+Android foreground Service still listens on its CapyIO control port, and the
+Windows host can reach that TCP port; authentication from the rebuilt elevated
+window must still be attempted before claiming connection recovery.
+
 The default Windows store path is now obtained from the effective process
 user's `FOLDERID_LocalAppData` known folder instead of trusting an inherited
 `LOCALAPPDATA` environment variable. Explicit test-store construction is
