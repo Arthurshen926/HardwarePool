@@ -24,7 +24,7 @@ peer-to-peer or public-release claim.
 - Windows now has an opt-in, 20-second single-peer inbound control diagnostic
   (`--verify-paired-control-listener`) that pins the selected peer, exchanges
   catalogs and heartbeats, then closes. It remains separate from the desktop
-  app and unavailable to the current old-certificate Y700 pair.
+  app; the Y700 pair was subsequently renewed for dual-role control TLS.
 - Windows additionally has an explicitly started persistent inbound listener
   in desktop Settings. A pinned, newly paired Android dialer can enter the
   ordinary live control/catalog worker. Startup is manual and bound to a
@@ -37,7 +37,7 @@ peer-to-peer or public-release claim.
   JNI, the existing Service control worker and a manual shared-UI entry.
   Requests queue on the worker, load the sole active peer credential from the
   Android store, and report asynchronous failure. This is not automatic
-  discovery. The Y700's old pairing lacks dual-role EKU.
+  discovery. The Y700's old pairing lacked dual-role EKU until explicit renewal.
 - The Windows Settings page no longer confuses the first-pairing name field
   with the existing paired-device selector.
 - Windows Settings now has an explicit current-account pairing-credential
@@ -45,8 +45,9 @@ peer-to-peer or public-release claim.
   decrypt its DPAPI bundle; an unreadable bundle produces a concrete account
   recovery message rather than a misleading IP/certificate instruction.
 - Windows Settings also offers explicit same-Node pairing renewal. This is a
-  manual interruption, not automatic key rotation; the old Y700 pair has not
-  been changed during this run.
+  manual interruption, not automatic key rotation. The user renewed the Y700
+  pair and imported the resulting invitation on the tablet for the physical
+  checks below.
 - `scripts/build_windows_desktop_debug.ps1` uses Tauri's embedded-UI build.
   Plain `cargo build -p capyio-desktop` produces a development executable that
   tries `127.0.0.1:1420` and is not a standalone user-test artifact.
@@ -54,7 +55,8 @@ peer-to-peer or public-release claim.
 ## Checks and physical evidence
 
 - Desktop TypeScript typecheck, Vite build and eight focused UI tests passed.
-- `cargo test -p capyio-desktop`: 83 passed, 10 physical tests ignored.
+- Latest `cargo test -p capyio-desktop --lib`: 87 passed, 10 physical tests
+  ignored. Documentation validation and standalone Windows debug build passed.
 - `cargo test -p capyio-android-jni control_bind_tests`: fallback test passed.
 - Android `:app:assembleDebug` and `:app:verifyIntegratedDebugApk` passed.
   The installed debug APK SHA-256 was
@@ -107,6 +109,26 @@ peer-to-peer or public-release claim.
   broadcasting, not listening. No credential fields entered the bridge.
   `:app:capabilityCompositionTest` passed 294 assertions, the unified APK
   build/structure check and shared UI typecheck passed.
+- The authorized user checked that the Windows process could decrypt its
+  selected DPAPI credential, then explicitly renewed the Y700 pairing. The
+  resulting `.cpi` was imported into the already installed Y700 build; its
+  Android paired-record timestamp and pinned peer certificate fingerprint
+  matched the new invitation. Windows-to-Android authentication succeeded,
+  with the Windows UI reporting synchronized remote resources and the tablet
+  reporting one authenticated connection with active catalog exchange.
+- The Windows Settings page initially had no disconnect action when the peer
+  was manually connected but not discovered. A direct selected-peer disconnect
+  action was added and the standalone debug EXE rebuilt. The user then
+  disconnected the outgoing link while keeping Windows listening on
+  `100.66.231.100:43193`. Android-initiated dialing succeeded: Windows TCP
+  showed an accepted connection from the tablet, the tablet reported one
+  authenticated connection, active catalog exchange, and no control error;
+  the state persisted across multiple heartbeat intervals. The user confirmed
+  that Windows Remote Resources showed the Y700 and its shared resources.
+  This verifies both control/catalog dial directions, not any touchpad or
+  media data Route. The temporary `.cpi` copy placed in Android Downloads
+  for import was removed; the Windows Downloads original remains for the
+  user to delete.
 
 ## Not yet proved or implemented
 
@@ -116,7 +138,8 @@ peer-to-peer or public-release claim.
   confirmation flow. New invitations issue dual-role control leaves, but
   existing asymmetric pairs require explicit re-enrollment.
 - Windows and Android can now each initiate a control/catalog connection for
-  newly issued dual-role pairs, but Windows reverse listening and Android
+  newly issued dual-role pairs, now physically verified with the renewed Y700
+  pair. Windows reverse listening and Android
   reverse dialing still require manual endpoint input. Automatic rendezvous,
   simultaneous-dial arbitration, bilateral
   resource proposals and symmetrical UI authorization remain future slices.
