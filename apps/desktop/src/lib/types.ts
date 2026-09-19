@@ -438,6 +438,7 @@ export interface CapyIOApi {
   getControlConnectionFailure(): Promise<string | null>;
   startPairedListener(nodeId: string, bindHost: string, port: number): Promise<number>;
   stopPairedListener(): Promise<void>;
+  getPairedListenerStatus(): Promise<{nodeId: string; bindHost: string; port: number} | null>;
   disconnectPeer(nodeId: string): Promise<void>;
   createPairingInvitation(nodeId: string, displayName: string, renewExisting?: boolean): Promise<string>;
   importPairingInvitation(): Promise<void>;

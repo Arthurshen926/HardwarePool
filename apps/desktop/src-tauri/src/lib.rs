@@ -1891,6 +1891,29 @@ struct PairedListenerRequest {
     port: u16,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UiPairedListenerStatus {
+    node_id: String,
+    bind_host: String,
+    port: u16,
+}
+
+#[tauri::command]
+fn get_paired_listener_status(
+    state: State<'_, AppState>,
+) -> Result<Option<UiPairedListenerStatus>, String> {
+    let listener = state
+        .paired_listener
+        .lock()
+        .map_err(|_| "paired listener owner lock poisoned".to_owned())?;
+    Ok(listener.as_ref().map(|current| UiPairedListenerStatus {
+        node_id: current.peer_id.to_string(),
+        bind_host: current.local_addr.ip().to_string(),
+        port: current.local_addr.port(),
+    }))
+}
+
 #[tauri::command]
 fn start_paired_listener(
     request: PairedListenerRequest,
@@ -3278,6 +3301,7 @@ pub fn run() {
             connect_paired_peer_at,
             start_paired_listener,
             stop_paired_listener,
+            get_paired_listener_status,
             get_paired_peers,
             check_paired_credential,
             disconnect_peer,

@@ -214,6 +214,7 @@ export class BrowserMockCapyIOApi implements CapyIOApi {
   async getControlConnectionFailure(): Promise<string | null> { return null; }
   startPairedListener(): Promise<number> { return Promise.reject(new Error("模拟界面不监听认证连接。")); }
   stopPairedListener(): Promise<void> { return Promise.reject(new Error("模拟界面没有认证监听。")); }
+  async getPairedListenerStatus(): Promise<null> { return null; }
   disconnectPeer(): Promise<void> { return Promise.reject(new Error("模拟界面没有真实认证连接。")); }
   startDiscovery(): Promise<UiSnapshot> { return Promise.reject(new Error("模拟界面不打开网络监听。")); }
   stopDiscovery(): Promise<UiSnapshot> { return Promise.reject(new Error("模拟界面没有真实发现监听。")); }

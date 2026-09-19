@@ -28,6 +28,11 @@ race for the one-per-peer slot without deterministic tie-breaking. No
 automatic listener startup, certificate rotation, firewall mutation or
 driver action is introduced.
 
+The Settings page reads the actual listener owner on refresh, rather than
+using a WebView-only boolean; navigation or WebView reload cannot falsely
+present an active listener as stopped. The readback contains only the chosen
+peer Node ID and local endpoint, never credential material.
+
 ## Verification and remaining work
 
 Desktop Cargo tests and shared UI typecheck cover this slice. A synthetic

@@ -28,7 +28,9 @@ peer-to-peer or public-release claim.
 - Windows additionally has an explicitly started persistent inbound listener
   in desktop Settings. A pinned, newly paired Android dialer can enter the
   ordinary live control/catalog worker. Startup is manual and bound to a
-  selected local address and peer, not automatic rendezvous.
+  selected local address and peer, not automatic rendezvous. Settings now
+  re-reads the native listener owner after WebView refresh instead of relying
+  on a page-local button state.
 - Android's Rust host paired outbound control/catalog path is now wired to
   JNI, the existing Service control worker and a manual shared-UI entry.
   Requests queue on the worker, load the sole active peer credential from the
