@@ -54,6 +54,13 @@ current user store, while the still-running elevated debug window continued
 to show `Android 设备`. This reinforces a process-identity/store difference;
 the release launch did not perform a TLS connection or VHF projection test.
 
+After the user closed the elevated window, the same embedded-UI build was
+placed at `target/debug/capyio-desktop.exe` (SHA-256
+`E27C5EBE91BB050C1DD6EFF3D22A9B2CFC564130CB34B62A74E93C520FD79066`).
+A normal launch of that exact debug EXE displayed the new refresh control and
+the `Lenovo Y700` pairing; its test window was then closed. The elevated
+post-replacement window and TLS connection still require a separate check.
+
 The default Windows store path is now obtained from the effective process
 user's `FOLDERID_LocalAppData` known folder instead of trusting an inherited
 `LOCALAPPDATA` environment variable. Explicit test-store construction is
