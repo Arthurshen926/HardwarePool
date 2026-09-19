@@ -49,6 +49,8 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_DISPLAY_PROVISIONING = 8104;
     private static final int REQUEST_PAIRING_INVITATION = 8105;
     private static final long REFRESH_INTERVAL_MILLIS = 250;
+    private static final String TOUCHPAD_HAPTIC_PREFS = "touchpad_haptics";
+    private static final String TOUCHPAD_HAPTIC_STRENGTH = "strength";
     private static final String SHARED_UI_URL = AndroidAssetWebViewClient.ORIGIN
             + "/capyio-ui/index.html?view=quick";
 
@@ -571,8 +573,30 @@ public final class MainActivity extends Activity {
         if (vibrator == null || !vibrator.hasVibrator()) {
             return false;
         }
+        int strength = getTouchpadHapticStrength();
+        if (strength == 0) {
+            return true;
+        }
         boolean drag = "drag".equals(effect);
-        vibrator.vibrate(VibrationEffect.createOneShot(drag ? 20L : 12L, drag ? 180 : 128));
+        int amplitude = vibrator.hasAmplitudeControl()
+                ? Math.max(1, Math.min(255, Math.round(strength * (drag ? 3.6f : 2.54f))))
+                : VibrationEffect.DEFAULT_AMPLITUDE;
+        vibrator.vibrate(VibrationEffect.createOneShot(drag ? 20L : 12L, amplitude));
+        return true;
+    }
+
+    private int getTouchpadHapticStrength() {
+        int stored = getSharedPreferences(TOUCHPAD_HAPTIC_PREFS, MODE_PRIVATE)
+                .getInt(TOUCHPAD_HAPTIC_STRENGTH, 50);
+        return Math.max(0, Math.min(100, stored));
+    }
+
+    private boolean setTouchpadHapticStrength(int strength) {
+        if (strength < 0 || strength > 100) {
+            return false;
+        }
+        getSharedPreferences(TOUCHPAD_HAPTIC_PREFS, MODE_PRIVATE).edit()
+                .putInt(TOUCHPAD_HAPTIC_STRENGTH, strength).apply();
         return true;
     }
 
@@ -586,6 +610,16 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public boolean performTouchpadHaptic(String effect) {
             return MainActivity.this.performTouchpadHaptic(effect);
+        }
+
+        @JavascriptInterface
+        public int getTouchpadHapticStrength() {
+            return MainActivity.this.getTouchpadHapticStrength();
+        }
+
+        @JavascriptInterface
+        public boolean setTouchpadHapticStrength(int strength) {
+            return MainActivity.this.setTouchpadHapticStrength(strength);
         }
 
         @JavascriptInterface

@@ -2,6 +2,36 @@
 
 ## 2026-09-19 debug-launch and gesture transport follow-up
 
+### Tablet gesture and haptic follow-up
+
+The Lenovo Y700 user reported that most gestures work but the tablet's own
+three-finger system action sometimes wins, four-finger Windows recognition is
+inconsistent, and local feedback amplitude is fixed. The immersive Activity
+already hides system bars and requests WebView gesture exclusion. Android/OEM
+mandatory gestures are not a permission an ordinary application can revoke;
+the UI now states that limitation rather than promising full interception.
+
+The shared touch surface now holds a newly acquired third contact for at most
+90 ms. If a fourth arrives in that interval, one complete four-contact frame
+is published immediately; a true three-finger gesture continues after the
+deadline. One- and two-contact updates remain immediate. Pending state is
+cancelled on release, visibility loss and component teardown. This is a
+recognizer-timing mitigation, not a measured four-finger success-rate claim.
+
+Android Settings now exposes a 0–100% touchpad feedback slider. The value is
+validated by the narrow WebView bridge and stored in app-private preferences;
+0 disables feedback, and supported amplitude control scales the existing tap
+and drag pulses. Devices lacking amplitude control may not vary perceived
+strength. The unified debug APK (SHA-256
+`C3FA6AD14645731DAF7CD6254E41BB687ED4F2037F20EFB0F1DD271BF2D7391C`)
+was installed on the authorized TB323FU Android 16 tablet without changing
+permissions or system gesture settings. Shared UI build, Android Java compile
+and `assembleDebug` passed. On device, the setting changed from 50 to 70,
+accepted 0 and rejected 101. A separate 70% value survived a force-stop and
+relaunch; the original 50% was then restored. Actual three-/four-finger OS
+recognition and perceived vibration
+amplitude still require user-observed physical repetition.
+
 The reported `127.0.0.1` refusal was reproduced as a build-mode mismatch:
 the Tauri debug configuration points at the Vite development server, while a
 plain Cargo-built EXE does not embed the frontend. Rebuilding the shared UI and

@@ -102,6 +102,17 @@ const gamepad = ref<UiGamepadState | null>(null);
 const gamepadBusy = ref(false);
 const touchpad = ref<UiTouchpadState | null>(null);
 const touchpadBusy = ref(false);
+const touchpadHapticStrength = ref(50);
+const touchpadHapticMessage = ref("");
+function saveTouchpadHapticStrength(): void {
+  const strength = touchpadHapticStrength.value;
+  if (!Number.isInteger(strength) || strength < 0 || strength > 100
+    || !window.CapyIOAndroid?.setTouchpadHapticStrength?.(strength)) {
+    touchpadHapticMessage.value = "未能保存触控板震动强度，请重试。";
+    return;
+  }
+  touchpadHapticMessage.value = strength === 0 ? "触控板震动已关闭。" : "触控板震动强度已保存。";
+}
 watch(() => touchpad.value?.status, (status, previous) => {
   if (androidNode.value && status === "active" && previous !== "active") void navigate("touchpad");
 });
@@ -739,6 +750,11 @@ function normalizeError(error: unknown): string {
 }
 
 onMounted(() => {
+  const savedHapticStrength = window.CapyIOAndroid?.getTouchpadHapticStrength?.();
+  if (typeof savedHapticStrength === "number" && Number.isInteger(savedHapticStrength)
+    && savedHapticStrength >= 0 && savedHapticStrength <= 100) {
+    touchpadHapticStrength.value = savedHapticStrength;
+  }
   void load().then(refreshPairedPeers).then(initializeAutomaticControlConnection);
   catalogPoll = setInterval(() => {
     void refreshResourceRequests();
@@ -989,6 +1005,15 @@ function refreshSnapshot(): void {
       <p>已配对设备只需一条认证控制连接即可发现和更新共享资源目录。当前首次配对采用目标绑定的离线邀请文件；尚未提供二维码、口令确认与自动轮换。音视频与输入等现有数据通道仍保留各自的 Route 配置，连接资源目录不会自动开始共享硬件。</p>
       <button class="ghost-button" type="button" @click="navigate('controller')">手柄连接设置</button>
       <button class="ghost-button" type="button" @click="navigate('display')">显示连接设置</button>
+    </section>
+
+    <section v-if="view === 'settings' && androidNode" class="info-panel" aria-labelledby="touchpad-haptic-title">
+      <h2 id="touchpad-haptic-title">触控板反馈</h2>
+      <label for="touchpad-haptic-strength">震动强度：{{ touchpadHapticStrength === 0 ? '关闭' : `${touchpadHapticStrength}%` }}</label>
+      <input id="touchpad-haptic-strength" v-model.number="touchpadHapticStrength" type="range" min="0" max="100" step="10" aria-describedby="touchpad-haptic-help" @change="saveTouchpadHapticStrength">
+      <p id="touchpad-haptic-help">用于点击和双击拖动反馈，保存在本机。设备不支持振幅控制时，系统可能忽略强度差异。</p>
+      <p role="status" aria-live="polite">{{ touchpadHapticMessage }}</p>
+      <p>全屏触控板会尽量避开导航手势，但 Android 或设备厂商保留的三指系统手势无法由普通应用完全屏蔽。</p>
     </section>
 
     <section v-if="view === 'workspace' && snapshot?.warnings.length" class="warning-stack" aria-label="Warnings">

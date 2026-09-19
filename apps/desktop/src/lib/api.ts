@@ -35,6 +35,8 @@ declare global {
       updateTouchpad(encodedContacts: string): boolean;
       setTouchpadImmersive?(active: boolean): boolean;
       performTouchpadHaptic?(effect: "tap" | "drag"): boolean;
+      getTouchpadHapticStrength?(): number;
+      setTouchpadHapticStrength?(strength: number): boolean;
       refreshCameraSources(): boolean;
       selectCameraSource(sourceKey: string): boolean;
       selectCameraQuality(quality: string): boolean;
