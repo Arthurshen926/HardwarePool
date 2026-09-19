@@ -223,6 +223,11 @@ retains the successful link, and teardown reconciles the Session before Runtime
 destruction. The shared UI reflects authenticated/catalog-connected state, but
 the port is not yet published through discovery.
 
+ADR 1477 changes only the bind preference: Android first tries control TCP
+port 43193 and falls back to an ephemeral port if occupied. The actual port
+continues to be reported and announced. No peer trust or resource authority
+comes from the chosen port.
+
 ADR 1463 publishes that retained port through the existing one-hop IPv4
 multicast record every five seconds. Android uses a send-only ephemeral socket
 and the operating system's active route; Windows still treats the source address

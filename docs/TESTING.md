@@ -59,6 +59,16 @@ replacement and a real current-user DPAPI credential round trip. Desktop tests
 recover paired metadata and reject corrupt state without partial admission.
 Run `cargo test -p capyio-windows-pairing-store -p capyio-desktop` on Windows.
 
+Run `node --test scripts/trusted_endpoints_ui.test.mjs` for ADR 1476. It
+proves bounded, non-secret endpoint hints, revoked/unpaired filtering,
+manual-disconnect suppression and retry cooldown. It does not prove a live
+network reconnect, interactive pairing or Android-originated dialing.
+
+Run `cargo test -p capyio-android-jni control_bind_tests` for ADR 1477. It
+proves an occupied preferred control port falls back without replacing the
+occupying listener. A physical Android Service restart and post-restart
+authenticated reconnect are still required before claiming live persistence.
+
 ADR 1450 adds a dependency-free Android instrumentation APK. On a separately
 authorized device it verifies real Keystore AES-GCM creation, replacement,
 recovery, tamper rejection, closed handles, bounds and cleanup. CI assembles the

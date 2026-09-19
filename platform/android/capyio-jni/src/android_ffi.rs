@@ -1,7 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
-    net::{Ipv4Addr, TcpListener},
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     str::FromStr,
@@ -24,7 +23,8 @@ use crate::{
     AndroidCatalogRuntimeV1, AndroidControlListenerV1, AndroidMotionDtoV1,
     AndroidTouchpadBridgeConfigV1, AndroidTouchpadPacketSessionV1, AndroidTouchpadRecordSessionV1,
     AndroidTouchpadRouteConfigV1, android_pairing_directory_active_credential_handles,
-    android_pairing_directory_peer_count, canonicalize_android_pairing_directory,
+    android_pairing_directory_peer_count, bind_android_control_listener,
+    canonicalize_android_pairing_directory,
 };
 use capyio_control_link::{CatalogControlLink, ReceivedControlMessage};
 use capyio_discovery::DiscoveryAnnouncement;
@@ -363,8 +363,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                 let mut credential = env
                     .convert_byte_array(&encoded_credential)
                     .map_err(|error| error.to_string())?;
-                let socket = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))
-                    .map_err(|error| error.to_string())?;
+                let socket = bind_android_control_listener().map_err(|error| error.to_string())?;
                 socket
                     .set_nonblocking(true)
                     .map_err(|error| error.to_string())?;

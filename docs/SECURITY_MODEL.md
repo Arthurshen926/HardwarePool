@@ -1236,6 +1236,17 @@ record, DPAPI bundle, server name and pinned leaf fingerprint still come from
 the active paired directory, and the TLS transcript remains bound to both Node
 IDs and a fresh Session. Unpaired or revoked targets cannot use this path.
 
+ADR 1476 allows the UI to cache only a Node ID and numeric endpoint after a
+successful authenticated control connection. Discovery and cached endpoints
+are routing hints, not trust records. Every reuse resolves current active
+pairing metadata and re-runs the same pinned mTLS/Session checks; revocation
+invalidates cached selection. No resource grant or data Route is inferred.
+
+ADR 1477 makes Android's existing all-interface control listener prefer a
+stable numeric port, falling back only on address-in-use. Port predictability
+does not weaken the required pinned mTLS check, but the unpaired listener's
+resource-pressure surface remains an alpha risk requiring a production review.
+
 ```text
 requesting_node
 providing_node

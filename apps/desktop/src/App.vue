@@ -13,6 +13,8 @@ import TouchpadSurface from "./components/TouchpadSurface.vue";
 import { createCapyIOApi } from "./lib/api";
 import { selectAutomaticPairedCandidate } from "./lib/discovery-candidates";
 import { selectDiscoveryInterface } from "./lib/discovery-interfaces";
+import { encodeTrustedEndpointHints, parseTrustedEndpointHints, rememberAuthenticatedEndpoint,
+  retainActivelyPairedEndpoints, selectAutomaticTrustedEndpoint, type TrustedEndpointHint } from "./lib/trusted-endpoints";
 import { controlConnectionError } from "./lib/peer-connection";
 import { clearConnectionProfile, readConnectionProfile, saveConnectionProfile } from "./lib/connection-profile";
 import { actionPresentation, backResourceNavigation, createResourceNavigation, initialResourceView, isHomeView, localResourceBindings, moveResourceNavigation, peerResourceGroups, resourceActions, type ResourceView } from "./lib/resource-navigation";
@@ -25,14 +27,18 @@ try { initialPreferredPeerHost = readConnectionProfile(window.localStorage)?.pre
 catch { initialConnectionProfileMessage = "已保存的首选对端地址无效，请重新填写。"; }
 const AUTO_CONNECT_STORAGE_KEY = "capyio.auto-connect-paired.v1";
 const DISCOVERY_INTERFACE_STORAGE_KEY = "capyio.discovery-interface.v1";
+const TRUSTED_ENDPOINT_STORAGE_KEY = "capyio.authenticated-endpoints.v1";
 let initialAutoConnectPaired = true;
 let initialDiscoveryInterfaceIpv4 = "";
+let initialTrustedEndpointHints: TrustedEndpointHint[] = [];
 try { initialAutoConnectPaired = window.localStorage.getItem(AUTO_CONNECT_STORAGE_KEY) !== "false"; }
 catch { /* Automatic trusted-peer connection remains enabled for this session. */ }
 try {
   const storedInterface = window.localStorage.getItem(DISCOVERY_INTERFACE_STORAGE_KEY) ?? "";
   if (/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(storedInterface)) initialDiscoveryInterfaceIpv4 = storedInterface;
 } catch { /* Native inventory validation remains authoritative. */ }
+try { initialTrustedEndpointHints = parseTrustedEndpointHints(window.localStorage.getItem(TRUSTED_ENDPOINT_STORAGE_KEY)); }
+catch { /* Corrupt routing hints are ignored; native pairing remains authoritative. */ }
 const diagnostics = ref<import("./lib/types").UiDiagnostics | null>(null);
 const diagnosticsError = ref("");
 async function refreshDiagnostics() {
@@ -138,7 +144,7 @@ const peerConnectionBusy = ref<string | null>(null);
 const autoConnectPaired = ref(initialAutoConnectPaired);
 const autoConnectionMessage = ref("");
 const pairingTargetNodeId = ref("");
-const pairingTargetName = ref("Android 设备");
+const pairingTargetName = ref("");
 const pairingBusy = ref(false);
 const pairingMessage = ref("");
 const manualControlNodeId = ref("");
@@ -148,6 +154,7 @@ const manualControlBusy = ref(false);
 const manualControlMessage = ref("");
 const pairedPeers = ref<import("./lib/types").UiPairedPeer[]>([]);
 const pairedPeersError = ref("");
+const trustedEndpointHints = ref(initialTrustedEndpointHints);
 const activePairedPeers = computed(() => pairedPeers.value.filter(peer => !peer.revoked));
 const manuallyDisconnectedPeerIds = new Set<string>();
 const automaticAttemptAt = new Map<string, number>();
@@ -185,6 +192,7 @@ const catalogRefreshing = ref(false);
 const catalogUpdatedAt = ref<Date | null>(null);
 let livePoll: ReturnType<typeof setInterval> | null = null;
 let catalogPoll: ReturnType<typeof setInterval> | null = null;
+let autoReconnectPoll: ReturnType<typeof setInterval> | null = null;
 
 const localNode = computed(() => snapshot.value?.nodes.find((node) => node.local));
 const recentEvents = computed(() => [...(snapshot.value?.events ?? [])].reverse());
@@ -257,6 +265,7 @@ async function connectManualControlEndpoint(): Promise<void> {
       manualControlHost.value.trim(),
       manualControlPort.value,
     );
+    saveAuthenticatedEndpointHint({ nodeId: manualControlNodeId.value.trim(), host: manualControlHost.value.trim(), port: manualControlPort.value });
     manuallyDisconnectedPeerIds.delete(manualControlNodeId.value.trim());
     snapshot.value = await api.getSnapshot();
     manualControlMessage.value = "已认证连接并同步资源目录。可打开远程资源查看；这不代表触控板数据通道已启动。";
@@ -264,12 +273,30 @@ async function connectManualControlEndpoint(): Promise<void> {
   finally { manualControlBusy.value = false; }
 }
 
+function persistTrustedEndpointHints(): void {
+  try { window.localStorage.setItem(TRUSTED_ENDPOINT_STORAGE_KEY, encodeTrustedEndpointHints(trustedEndpointHints.value)); }
+  catch { /* The authenticated Session remains usable even if hints cannot be persisted. */ }
+}
+
+function saveAuthenticatedEndpointHint(endpoint: TrustedEndpointHint): void {
+  try {
+    trustedEndpointHints.value = rememberAuthenticatedEndpoint(trustedEndpointHints.value, endpoint);
+    persistTrustedEndpointHints();
+  } catch { /* A rejected routing hint never turns an authenticated connection into a failure. */ }
+}
+
 async function refreshPairedPeers(): Promise<void> {
   try {
     pairedPeers.value = await api.getPairedPeers();
     pairedPeersError.value = "";
+    const retained = retainActivelyPairedEndpoints(trustedEndpointHints.value, pairedPeers.value);
+    if (retained.length !== trustedEndpointHints.value.length) {
+      trustedEndpointHints.value = retained;
+      persistTrustedEndpointHints();
+    }
     if (!activePairedPeers.value.some(peer => peer.nodeId === manualControlNodeId.value)) {
       manualControlNodeId.value = activePairedPeers.value.length === 1 ? activePairedPeers.value[0]!.nodeId : "";
+      useDiscoveredEndpoint();
     }
   } catch (error) {
     pairedPeers.value = [];
@@ -280,9 +307,13 @@ async function refreshPairedPeers(): Promise<void> {
 
 function useDiscoveredEndpoint(): void {
   const candidate = discoveryCandidates.value.find(item => item.nodeId === manualControlNodeId.value && item.pairingState === "paired");
-  if (candidate) {
-    manualControlHost.value = candidate.host;
-    manualControlPort.value = candidate.controlPort;
+  const cached = trustedEndpointHints.value.find(item => item.nodeId === manualControlNodeId.value);
+  if (candidate || cached) {
+    manualControlHost.value = (candidate ?? cached)!.host;
+    manualControlPort.value = candidate?.controlPort ?? cached!.port;
+  } else {
+    manualControlHost.value = "";
+    manualControlPort.value = 0;
   }
 }
 
@@ -330,6 +361,13 @@ function saveDiscoveryInterfacePreference(): void {
     if (discoveryInterfaceIpv4.value) window.localStorage.setItem(DISCOVERY_INTERFACE_STORAGE_KEY, discoveryInterfaceIpv4.value);
     else window.localStorage.removeItem(DISCOVERY_INTERFACE_STORAGE_KEY);
   } catch { /* The selected native inventory item still applies for this session. */ }
+}
+
+function chooseDiscoveryInterface(): void {
+  saveDiscoveryInterfacePreference();
+  if (autoConnectPaired.value && discoveryInterfaceIpv4.value && controlPlane.value?.discoveryState !== "listening") {
+    void startDiscoveryListener();
+  }
 }
 
 watch([view, () => snapshot.value?.backendMode], () => {
@@ -382,12 +420,25 @@ async function maybeAutoConnectPairedCandidate(): Promise<void> {
     automaticAttemptAt,
     now,
   );
-  if (!candidate) return;
-  automaticAttemptAt.set(candidate.nodeId, now);
-  peerConnectionBusy.value = candidate.nodeId;
-  autoConnectionMessage.value = "发现已配对设备，正在认证并同步资源目录…";
+  const cached = selectAutomaticTrustedEndpoint(trustedEndpointHints.value, activePairedPeers.value,
+    connectedPeerIds.value, manuallyDisconnectedPeerIds, automaticAttemptAt, now);
+  const targetNodeId = candidate?.nodeId ?? cached?.nodeId;
+  if (!targetNodeId) return;
+  automaticAttemptAt.set(targetNodeId, now);
+  peerConnectionBusy.value = targetNodeId;
+  autoConnectionMessage.value = "正在认证已配对设备并同步资源目录…";
   try {
-    await api.connectDiscoveredPeer(candidate.nodeId);
+    if (candidate) {
+      try {
+        await api.connectDiscoveredPeer(candidate.nodeId);
+        saveAuthenticatedEndpointHint({ nodeId: candidate.nodeId, host: candidate.host, port: candidate.controlPort });
+      } catch (discoveryError) {
+        if (!cached || cached.nodeId !== candidate.nodeId || (cached.host === candidate.host && cached.port === candidate.controlPort)) throw discoveryError;
+        await api.connectPairedPeerAt(cached.nodeId, cached.host, cached.port);
+      }
+    } else if (cached) {
+      await api.connectPairedPeerAt(cached.nodeId, cached.host, cached.port);
+    }
     snapshot.value = await api.getSnapshot();
     catalogUpdatedAt.value = new Date();
     autoConnectionMessage.value = "已自动连接已配对设备并同步资源目录。";
@@ -763,6 +814,10 @@ onMounted(() => {
     void refreshResourceRequests();
     if (!loading.value && !discoveryBusy.value && (view.value === 'settings' || view.value === 'remote')) void refreshCatalog();
   }, 2000);
+  autoReconnectPoll = setInterval(() => {
+    if (!loading.value && autoConnectPaired.value && snapshot.value?.backendMode === 'tauri_demo'
+      && view.value !== 'settings' && view.value !== 'remote') void refreshCatalog();
+  }, 10_000);
   livePoll = setInterval(() => {
     // The full-screen input surface needs only its own lifecycle poll. Reading
     // unrelated hardware state every 500 ms competes with the WebView input
@@ -783,6 +838,7 @@ onMounted(() => {
 onUnmounted(() => {
   if (livePoll) clearInterval(livePoll);
   if (catalogPoll) clearInterval(catalogPoll);
+  if (autoReconnectPoll) clearInterval(autoReconnectPoll);
   window.removeEventListener("capyio-native-state", refreshSnapshot);
 });
 
@@ -936,12 +992,12 @@ function refreshSnapshot(): void {
       <h2>网络与连接</h2>
       <section v-if="snapshot?.backendMode === 'tauri_demo'" class="pairing-panel" aria-labelledby="connect-peer-title">
         <h3 id="connect-peer-title">连接已配对设备</h3>
-        <p>优先自动发现；若发现不到，选择已配对设备，填写它在 CapyIO 设置页显示的地址和“本机控制端口”。不是 Android 无线调试端口。</p>
+        <p>优先自动发现；若网络不支持发现，会重试上次成功认证的地址。首次连接或端口变化时才需要填写对方 CapyIO 的地址和“本机控制端口”，不是 Android 无线调试端口。</p>
         <p v-if="pairedPeersError" role="alert">{{ pairedPeersError }}</p>
         <button class="ghost-button" type="button" @click="refreshPairedPeers">刷新已配对设备</button>
         <p v-if="!activePairedPeers.length">尚无可连接的配对设备。请先在下方生成邀请，并在 Android 中导入；保存地址不能代替配对。</p>
         <form v-else class="connection-profile-form" @submit.prevent="connectManualControlEndpoint">
-          <label>已配对设备<select v-model="manualControlNodeId" required :disabled="manualControlBusy" @change="useDiscoveredEndpoint"><option disabled value="">请选择设备</option><option v-for="peer in activePairedPeers" :key="peer.nodeId" :value="peer.nodeId">{{ peer.displayName }} · {{ peer.nodeId }}</option></select></label>
+          <label>要连接的已配对设备<select v-model="manualControlNodeId" required :disabled="manualControlBusy" @change="useDiscoveredEndpoint"><option disabled value="">请选择设备</option><option v-for="peer in activePairedPeers" :key="peer.nodeId" :value="peer.nodeId">{{ peer.displayName }} · {{ peer.nodeId }}</option></select></label>
           <label>设备 IP 地址<input v-model="manualControlHost" required maxlength="45" autocomplete="off" :disabled="manualControlBusy" placeholder="例如 192.168.1.20"></label>
           <label>CapyIO 本机控制端口<input v-model.number="manualControlPort" required type="number" min="1" max="65535" :disabled="manualControlBusy" aria-describedby="control-port-help"></label>
           <p id="control-port-help">到平板 CapyIO → 设置 → 设备连接状态查看。应用重启后端口可能变化。</p>
@@ -977,7 +1033,7 @@ function refreshSnapshot(): void {
         <p>这里显示的是诊断信息，不表示已发现账号不匹配。若管理员窗口的 SID 或目录不同，原账号的 DPAPI 凭据不能直接迁移；若两项相同但仍报证书错误，应核对已选设备与双方的配对邀请。不会自动信任证书；切勿手工复制私钥文件。</p>
       </details>
       <section class="pairing-panel" aria-labelledby="pairing-title">
-        <h3 id="pairing-title">首次配对</h3>
+        <h3 id="pairing-title">添加新设备（首次配对）</h3>
         <template v-if="androidNode">
           <p>本机 Node ID：<code>{{ localNode?.id ?? '服务尚未就绪' }}</code></p>
           <p>在 Windows 设置中输入这个 ID 生成一次性邀请，再回到这里导入。邀请包含设备私钥材料，导入成功后应删除原文件。</p>
@@ -987,7 +1043,7 @@ function refreshSnapshot(): void {
           <label>目标 Android Node ID
             <input v-model="pairingTargetNodeId" required maxlength="36" autocomplete="off" placeholder="在 Android 设置页复制 UUID">
           </label>
-          <label>设备名称
+          <label>新设备备注名（不是上方已配对设备）
             <input v-model="pairingTargetName" required maxlength="128" autocomplete="off" placeholder="例如 Y700 平板">
           </label>
           <button class="primary-button" type="submit" :disabled="pairingBusy">{{ pairingBusy ? '正在签发…' : '生成配对邀请' }}</button>
@@ -997,7 +1053,7 @@ function refreshSnapshot(): void {
       <form v-if="snapshot?.backendMode === 'tauri_demo'" class="connection-profile-form" @submit.prevent="startDiscoveryListener">
         <label class="checkbox-row"><input v-model="autoConnectPaired" type="checkbox" @change="updateAutoConnectPreference"> 自动发现并连接已配对设备</label>
         <label>发现附近设备使用的本机网络
-          <select v-model="discoveryInterfaceIpv4" required :disabled="controlPlane?.discoveryState === 'listening' || discoveryBusy || interfaceBusy" @change="saveDiscoveryInterfacePreference">
+          <select v-model="discoveryInterfaceIpv4" required :disabled="controlPlane?.discoveryState === 'listening' || discoveryBusy || interfaceBusy" @change="chooseDiscoveryInterface">
             <option disabled value="">请选择本机网络</option>
             <option v-for="item in discoveryInterfaces" :key="`${item.interfaceIndex}:${item.ipv4}`" :value="item.ipv4">{{ item.ipv4 }} · 网卡 {{ item.interfaceIndex }}</option>
           </select>

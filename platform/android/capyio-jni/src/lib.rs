@@ -9,7 +9,7 @@ use std::{
     collections::BTreeSet,
     error::Error,
     fmt,
-    net::{SocketAddr, TcpListener},
+    net::{Ipv4Addr, SocketAddr, TcpListener},
     str::FromStr,
     time::Duration,
 };
@@ -49,6 +49,39 @@ pub const ANDROID_ACTION_CANCEL: i32 = 3;
 pub const ANDROID_ACTION_POINTER_DOWN: i32 = 5;
 pub const ANDROID_ACTION_POINTER_UP: i32 = 6;
 pub const ANDROID_TOOL_TYPE_FINGER: i32 = 1;
+/// Stable routing preference, not an authentication or authorization signal.
+pub const ANDROID_CONTROL_PREFERRED_PORT: u16 = 43193;
+
+fn bind_control_listener_at(
+    address: Ipv4Addr,
+    preferred_port: u16,
+) -> std::io::Result<TcpListener> {
+    match TcpListener::bind((address, preferred_port)) {
+        Ok(listener) => Ok(listener),
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            TcpListener::bind((address, 0))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub fn bind_android_control_listener() -> std::io::Result<TcpListener> {
+    bind_control_listener_at(Ipv4Addr::UNSPECIFIED, ANDROID_CONTROL_PREFERRED_PORT)
+}
+
+#[cfg(test)]
+mod control_bind_tests {
+    use super::*;
+
+    #[test]
+    fn occupied_preferred_port_falls_back_without_stealing_existing_listener() {
+        let first = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let preferred = first.local_addr().unwrap().port();
+        let fallback = bind_control_listener_at(Ipv4Addr::LOCALHOST, preferred).unwrap();
+        assert_ne!(fallback.local_addr().unwrap().port(), preferred);
+        assert_eq!(first.local_addr().unwrap().port(), preferred);
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AndroidPairingDirectoryError {

@@ -34,5 +34,6 @@ preferences separate from actual connection actions.
 
 - One manual IP/port entry works on networks where multicast is unavailable.
 - The fallback does not bypass pairing, certificate pinning or Session binding.
-- Port persistence and endpoint migration remain UI/user concerns in this alpha;
-  a future rendezvous mechanism may remove the need to type the ephemeral port.
+- Port persistence was initially a UI/user concern. ADR 1476 adds a bounded
+  post-authentication endpoint hint for repeat connections, but endpoint
+  migration without discovery or new manual input remains open.
