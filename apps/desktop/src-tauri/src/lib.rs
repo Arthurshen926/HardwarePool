@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    net::{IpAddr, SocketAddr},
+    io::ErrorKind,
+    net::{IpAddr, SocketAddr, TcpListener},
     str::FromStr,
     sync::{
         Arc, Mutex,
@@ -14,8 +15,9 @@ use std::{
 use capyio_control_host::project_publication_catalog;
 use capyio_control_link::{CatalogControlLink, ReceivedControlMessage};
 use capyio_control_tls::{
-    AuthenticatedControlClientChannel, ControlTlsClientIdentity, ControlTlsEndpoint,
-    ControlTlsNodeBinding,
+    AuthenticatedControlClientChannel, AuthenticatedControlServer,
+    AuthenticatedControlServerChannel, ControlTlsClientIdentity, ControlTlsEndpoint,
+    ControlTlsError, ControlTlsNodeBinding, ControlTlsServerIdentity,
 };
 use capyio_core::{
     AdapterDeploymentMode, AuthorizationState, Availability, CapabilityClass, CapabilityId,
@@ -414,7 +416,8 @@ pub fn run_camera_broker_host(_requesting_user_sid: &str) -> Result<(), String> 
 struct AppState {
     node: Arc<Mutex<DesktopNodeState>>,
     control_plane: Arc<Mutex<DesktopControlPlaneState>>,
-    control_links: Mutex<BTreeMap<capyio_core::NodeId, ControlLinkController>>,
+    control_links: Arc<Mutex<BTreeMap<capyio_core::NodeId, ControlLinkController>>>,
+    paired_listener: Mutex<Option<PairedListenerController>>,
     discovery_controller: Mutex<Option<DiscoveryController>>,
     local_shared_capabilities: Arc<Mutex<BTreeSet<CapabilityId>>>,
     physical_imu: PhysicalImuRoute,
@@ -629,6 +632,11 @@ impl Drop for AtomicSingleFlight<'_> {
 
 impl Drop for AppState {
     fn drop(&mut self) {
+        if let Ok(listener) = self.paired_listener.get_mut()
+            && let Some(listener) = listener.take()
+        {
+            listener.stop_and_join();
+        }
         if let Ok(controller) = self.discovery_controller.get_mut()
             && let Some(controller) = controller.take()
         {
@@ -649,8 +657,8 @@ impl Drop for AppState {
         if let Some(worker) = self.gamepad_worker.worker.take() {
             let _ = worker.join();
         }
-        if let Ok(links) = self.control_links.get_mut() {
-            for (_, controller) in std::mem::take(links) {
+        if let Ok(mut links) = self.control_links.lock() {
+            for (_, controller) in std::mem::take(&mut *links) {
                 let _ = controller.stop_and_join();
             }
         }
@@ -681,6 +689,27 @@ struct LiveImuController {
 struct DiscoveryController {
     stop: Arc<AtomicBool>,
     worker: JoinHandle<()>,
+}
+
+struct PairedListenerController {
+    stop: Arc<AtomicBool>,
+    worker: JoinHandle<()>,
+    peer_id: NodeId,
+    local_addr: SocketAddr,
+}
+
+struct PairedListenerContext {
+    node: Arc<Mutex<DesktopNodeState>>,
+    control_plane: Arc<Mutex<DesktopControlPlaneState>>,
+    links: Arc<Mutex<BTreeMap<NodeId, ControlLinkController>>>,
+    selected: Arc<Mutex<BTreeSet<CapabilityId>>>,
+}
+
+impl PairedListenerController {
+    fn stop_and_join(self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = self.worker.join();
+    }
 }
 
 enum ControlLinkCommand {
@@ -1216,6 +1245,15 @@ impl ControlLinkController {
                                 if heartbeat.acknowledgement && heartbeat.sequence == sequence =>
                             {
                                 break;
+                            }
+                            Ok(ReceivedControlMessage::Heartbeat(heartbeat))
+                                if !heartbeat.acknowledgement =>
+                            {
+                                if let Err(error) = link.send_heartbeat(heartbeat.sequence, true) {
+                                    outcome =
+                                        Err(format!("control heartbeat reply failed: {error}"));
+                                    break;
+                                }
                             }
                             Ok(ReceivedControlMessage::Catalog(catalog)) => {
                                 let applied = node
@@ -1802,6 +1840,217 @@ struct ManualPeerControlRequest {
     node_id: String,
     host: String,
     port: u16,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PairedListenerRequest {
+    node_id: String,
+    bind_host: String,
+    port: u16,
+}
+
+#[tauri::command]
+fn start_paired_listener(
+    request: PairedListenerRequest,
+    app: tauri::AppHandle,
+) -> Result<u16, String> {
+    let peer_id = NodeId::from_str(&request.node_id)
+        .map_err(|_| "peer Node ID must be a canonical UUID".to_owned())?;
+    let host = IpAddr::from_str(&request.bind_host)
+        .map_err(|_| "listen host must be a numeric local IP".to_owned())?;
+    if request.port == 0 || host.is_unspecified() || host.is_multicast() {
+        return Err("listen endpoint is invalid".to_owned());
+    }
+    let state = app.state::<AppState>();
+    let mut controller = state
+        .paired_listener
+        .lock()
+        .map_err(|_| "paired listener owner lock poisoned".to_owned())?;
+    if let Some(current) = controller.as_ref() {
+        if current.peer_id == peer_id && current.local_addr == SocketAddr::new(host, request.port) {
+            return Ok(current.local_addr.port());
+        }
+        return Err("stop the existing paired listener before changing its endpoint".to_owned());
+    }
+    let local_id = state
+        .node
+        .lock()
+        .map_err(|_| "Node state lock poisoned".to_owned())?
+        .runtime
+        .snapshot()
+        .local_node
+        .id;
+    let (store, fingerprint, handle) = {
+        let mut control = state
+            .control_plane
+            .lock()
+            .map_err(|_| "control-plane state lock poisoned".to_owned())?;
+        control.refresh_pairing_directory()?;
+        let peer = control
+            .paired_peers
+            .peers()
+            .find(|peer| peer.node_id == peer_id && matches!(peer.state, PairingState::Active))
+            .ok_or("peer is not actively paired")?;
+        (
+            control
+                .pairing_store
+                .clone()
+                .ok_or("pairing store is unavailable")?,
+            peer.peer_certificate_sha256,
+            peer.credential_handle.clone(),
+        )
+    };
+    let credential = store
+        .load_control_credential(&handle)
+        .map_err(|error| format!("paired control credential unavailable: {error}"))?;
+    let identity = ControlTlsServerIdentity::from_bundle(fingerprint, credential);
+    let expected =
+        ControlTlsNodeBinding::new(local_id, peer_id).map_err(|error| error.to_string())?;
+    let socket = TcpListener::bind(SocketAddr::new(host, request.port))
+        .map_err(|error| format!("paired control bind failed: {error}"))?;
+    socket
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    let server = AuthenticatedControlServer::from_listener_fresh_session(
+        socket,
+        identity,
+        expected,
+        Duration::from_secs(5),
+    )
+    .map_err(|error| error.to_string())?;
+    let local_addr = server.local_addr().map_err(|error| error.to_string())?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = Arc::clone(&stop);
+    let context = PairedListenerContext {
+        node: Arc::clone(&state.node),
+        control_plane: Arc::clone(&state.control_plane),
+        links: Arc::clone(&state.control_links),
+        selected: Arc::clone(&state.local_shared_capabilities),
+    };
+    let worker = thread::Builder::new()
+        .name("capyio-paired-listener".to_owned())
+        .spawn(move || {
+            while !worker_stop.load(Ordering::Acquire) {
+                match server.accept() {
+                    Ok(channel) => {
+                        let _ = attach_accepted_control_channel(channel, peer_id, &context);
+                    }
+                    Err(ControlTlsError::Io(error)) if error.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(25));
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(25)),
+                }
+            }
+        })
+        .map_err(|error| format!("paired listener worker start failed: {error}"))?;
+    *controller = Some(PairedListenerController {
+        stop,
+        worker,
+        peer_id,
+        local_addr,
+    });
+    Ok(local_addr.port())
+}
+
+#[tauri::command]
+fn stop_paired_listener(state: State<'_, AppState>) -> Result<(), String> {
+    let current = state
+        .paired_listener
+        .lock()
+        .map_err(|_| "paired listener owner lock poisoned".to_owned())?
+        .take();
+    if let Some(current) = current {
+        current.stop_and_join();
+    }
+    Ok(())
+}
+
+fn attach_accepted_control_channel(
+    channel: AuthenticatedControlServerChannel,
+    peer_id: NodeId,
+    context: &PairedListenerContext,
+) -> Result<(), String> {
+    let endpoint = channel.peer_addr().map_err(|error| error.to_string())?;
+    let mut links = context
+        .links
+        .lock()
+        .map_err(|_| "control-link owner lock poisoned".to_owned())?;
+    if let Some(existing) = links.get(&peer_id) {
+        if existing.is_active() {
+            return Err("peer already connected".to_owned());
+        }
+        let old = links
+            .remove(&peer_id)
+            .ok_or("stale control link disappeared")?;
+        let _ = old.stop_and_join();
+    }
+    let plan = context
+        .control_plane
+        .lock()
+        .map_err(|_| "control-plane state lock poisoned".to_owned())?
+        .resolve_manual_control_dial(peer_id, endpoint)?;
+    let mut link = {
+        let mut node = context
+            .node
+            .lock()
+            .map_err(|_| "Node state lock poisoned".to_owned())?;
+        CatalogControlLink::admit_accepted_peer(
+            &mut node.runtime,
+            channel,
+            plan.display_name.clone(),
+        )
+        .map_err(|error| error.to_string())?
+    };
+    let exchanged = (|| -> Result<(), String> {
+        let catalog = link.receive_catalog().map_err(|error| error.to_string())?;
+        let selected = context
+            .selected
+            .lock()
+            .map_err(|_| "local Capability selection lock poisoned".to_owned())?
+            .clone();
+        let prepared = {
+            let mut node = context
+                .node
+                .lock()
+                .map_err(|_| "Node state lock poisoned".to_owned())?;
+            touchpad_data::install_catalog(&mut node.runtime)?;
+            link.apply_catalog(&mut node.runtime, catalog)
+                .map_err(|error| error.to_string())?;
+            link.prepare_catalog(&node.runtime, &selected)
+                .map_err(|error| error.to_string())?
+        };
+        link.send_catalog(prepared)
+            .map_err(|error| error.to_string())
+    })();
+    if let Err(error) = exchanged {
+        if let Ok(mut node) = context.node.lock() {
+            let _ = link.close_and_reconcile(&mut node.runtime);
+        } else {
+            link.close();
+        }
+        return Err(error);
+    }
+    let controller = ControlLinkController::spawn(
+        link,
+        Arc::clone(&context.node),
+        Arc::clone(&context.control_plane),
+        Arc::clone(&context.selected),
+        plan,
+    )?;
+    links.insert(peer_id, controller);
+    let count = links
+        .values()
+        .filter(|controller| controller.is_active())
+        .count();
+    drop(links);
+    let mut control = context
+        .control_plane
+        .lock()
+        .map_err(|_| "control-plane state lock poisoned".to_owned())?;
+    control.authenticated_connection_count = count;
+    control.catalog_exchange_active = count > 0;
+    Ok(())
 }
 
 #[tauri::command]
@@ -2932,7 +3181,8 @@ pub fn run() {
         .manage(AppState {
             node,
             control_plane,
-            control_links: Mutex::new(BTreeMap::new()),
+            control_links: Arc::new(Mutex::new(BTreeMap::new())),
+            paired_listener: Mutex::new(None),
             discovery_controller: Mutex::new(None),
             local_shared_capabilities: Arc::new(Mutex::new(BTreeSet::new())),
             physical_imu,
@@ -2964,6 +3214,8 @@ pub fn run() {
             create_pairing_invitation,
             connect_discovered_peer,
             connect_paired_peer_at,
+            start_paired_listener,
+            stop_paired_listener,
             get_paired_peers,
             disconnect_peer,
             stop_discovery,

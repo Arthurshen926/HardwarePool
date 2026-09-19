@@ -359,6 +359,10 @@ impl AuthenticatedControlClientChannel {
 }
 
 impl AuthenticatedControlServerChannel {
+    pub fn peer_addr(&self) -> Result<SocketAddr, ControlTlsError> {
+        self.stream.io.sock.peer_addr().map_err(ControlTlsError::Io)
+    }
+
     #[must_use]
     pub const fn binding(&self) -> ControlTlsBinding {
         self.binding

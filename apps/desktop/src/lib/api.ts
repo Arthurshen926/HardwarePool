@@ -87,6 +87,8 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
   async getControlConnectionFailure(): Promise<string | null> {
     return window.CapyIOAndroid?.getControlConnectionFailure?.() ?? null;
   }
+  startPairedListener(): Promise<number> { return this.readOnly(); }
+  stopPairedListener(): Promise<void> { return this.readOnly(); }
   disconnectPeer(): Promise<void> { return this.readOnly(); }
   createPairingInvitation(): Promise<string> { return Promise.reject(new Error("请在 Windows 端生成配对邀请。")); }
   async importPairingInvitation(): Promise<void> {
@@ -341,6 +343,10 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
 
 class TauriCapyIOApi implements CapyIOApi {
   async getControlConnectionFailure(): Promise<string | null> { return null; }
+  startPairedListener(nodeId: string, bindHost: string, port: number): Promise<number> {
+    return invoke<number>("start_paired_listener", { request: { nodeId, bindHost, port } });
+  }
+  stopPairedListener(): Promise<void> { return invoke("stop_paired_listener"); }
   async getBackgroundWaitingEnabled(): Promise<boolean> { return false; }
   async setBackgroundWaitingEnabled(): Promise<void> { throw new Error("Windows 后台节点等待尚未开放。"); }
   async getResourceRequests() { return []; }

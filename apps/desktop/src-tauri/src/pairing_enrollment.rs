@@ -374,4 +374,101 @@ mod tests {
         link.close_and_reconcile(&mut android_runtime)
             .expect("cleanup");
     }
+
+    #[test]
+    fn paired_inbound_link_keeps_bidirectional_heartbeats_after_catalog() {
+        use capyio_control_link::ReceivedControlMessage;
+
+        let windows = capyio_testkit::windows_node();
+        let android = capyio_testkit::android_node();
+        let windows_id = windows.id;
+        let android_id = android.id;
+        let issued = issue_identities(windows.id, android.id).expect("issued pair");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("loopback");
+        let address = listener.local_addr().expect("address");
+        let server = AuthenticatedControlServer::from_listener_fresh_session(
+            listener,
+            ControlTlsServerIdentity::from_bundle(
+                issued.android_leaf_fingerprint,
+                issued.windows_bundle,
+            ),
+            ControlTlsNodeBinding::new(windows_id, android_id).expect("Node binding"),
+            Duration::from_secs(3),
+        )
+        .expect("server");
+        let windows_worker = thread::spawn(move || {
+            let mut runtime = capyio_runtime::NodeRuntime::new(windows).expect("runtime");
+            let channel = server.accept().expect("accepted channel");
+            assert!(
+                channel
+                    .peer_addr()
+                    .expect("peer endpoint")
+                    .ip()
+                    .is_loopback()
+            );
+            let mut link = CatalogControlLink::admit_accepted_peer(
+                &mut runtime,
+                channel,
+                "Android".to_owned(),
+            )
+            .expect("admitted");
+            let incoming = link.receive_catalog().expect("Android catalog");
+            link.apply_catalog(&mut runtime, incoming)
+                .expect("apply catalog");
+            let outgoing = link
+                .prepare_catalog(&runtime, &BTreeSet::new())
+                .expect("catalog");
+            link.send_catalog(outgoing).expect("send catalog");
+            for sequence in 1..=3 {
+                link.send_heartbeat(sequence, false)
+                    .expect("Windows heartbeat");
+                let request = link.receive_heartbeat().expect("Android request");
+                assert!(!request.acknowledgement && request.sequence == sequence);
+                link.send_heartbeat(sequence, true)
+                    .expect("Android acknowledgement");
+                let response = link.receive_heartbeat().expect("Windows response");
+                assert!(response.acknowledgement && response.sequence == sequence);
+            }
+            link.close_and_reconcile(&mut runtime).expect("cleanup");
+        });
+        let channel = AuthenticatedControlClientChannel::connect_fresh_session(
+            ControlTlsEndpoint {
+                address,
+                io_timeout: Duration::from_secs(3),
+            },
+            &issued.windows_name,
+            ControlTlsClientIdentity::from_bundle(
+                issued.windows_leaf_fingerprint,
+                issued.android_bundle,
+            ),
+            ControlTlsNodeBinding::new(windows_id, android_id).expect("Node binding"),
+        )
+        .expect("Android dials");
+        let mut runtime = capyio_runtime::NodeRuntime::new(android).expect("runtime");
+        let mut link =
+            CatalogControlLink::admit_dialed_peer(&mut runtime, channel, "Windows".to_owned())
+                .expect("admitted");
+        let outgoing = link
+            .prepare_catalog(&runtime, &BTreeSet::new())
+            .expect("catalog");
+        link.send_catalog(outgoing).expect("send catalog");
+        let incoming = link.receive_catalog().expect("Windows catalog");
+        link.apply_catalog(&mut runtime, incoming)
+            .expect("apply catalog");
+        for sequence in 1..=3 {
+            link.send_heartbeat(sequence, false)
+                .expect("Android heartbeat");
+            let request = link.receive_control_message().expect("Windows request");
+            let ReceivedControlMessage::Heartbeat(request) = request else {
+                panic!("expected Windows heartbeat");
+            };
+            assert!(!request.acknowledgement && request.sequence == sequence);
+            link.send_heartbeat(sequence, true)
+                .expect("Windows acknowledgement");
+            let response = link.receive_heartbeat().expect("Android response");
+            assert!(response.acknowledgement && response.sequence == sequence);
+        }
+        link.close_and_reconcile(&mut runtime).expect("cleanup");
+        windows_worker.join().expect("Windows worker");
+    }
 }

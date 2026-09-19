@@ -155,6 +155,11 @@ const manualControlHost = ref(initialPreferredPeerHost);
 const manualControlPort = ref(0);
 const manualControlBusy = ref(false);
 const manualControlMessage = ref("");
+const pairedListenerHost = ref(initialDiscoveryInterfaceIpv4);
+const pairedListenerPort = ref(43193);
+const pairedListenerBusy = ref(false);
+const pairedListenerActive = ref(false);
+const pairedListenerMessage = ref("");
 const androidDialPending = ref(false);
 const pairedPeers = ref<import("./lib/types").UiPairedPeer[]>([]);
 const pairedPeersError = ref("");
@@ -284,6 +289,29 @@ async function connectManualControlEndpoint(): Promise<void> {
   finally { manualControlBusy.value = false; }
 }
 
+async function startPairedListener(): Promise<void> {
+  if (pairedListenerBusy.value || !manualControlNodeId.value) return;
+  pairedListenerBusy.value = true;
+  pairedListenerMessage.value = "正在为指定已配对设备开启认证监听…";
+  try {
+    const port = await api.startPairedListener(manualControlNodeId.value, pairedListenerHost.value.trim(), pairedListenerPort.value);
+    pairedListenerActive.value = true;
+    pairedListenerMessage.value = `正在 ${pairedListenerHost.value}:${port} 等待 ${manualControlNodeId.value}；平板可用此地址主动连接。证书与节点身份仍会校验。`;
+  } catch (error) { pairedListenerMessage.value = normalizeError(error); }
+  finally { pairedListenerBusy.value = false; }
+}
+
+async function stopPairedListener(): Promise<void> {
+  if (pairedListenerBusy.value) return;
+  pairedListenerBusy.value = true;
+  try {
+    await api.stopPairedListener();
+    pairedListenerActive.value = false;
+    pairedListenerMessage.value = "已停止入站认证监听；现有连接不会被强制断开。";
+  } catch (error) { pairedListenerMessage.value = normalizeError(error); }
+  finally { pairedListenerBusy.value = false; }
+}
+
 function persistTrustedEndpointHints(): void {
   try { window.localStorage.setItem(TRUSTED_ENDPOINT_STORAGE_KEY, encodeTrustedEndpointHints(trustedEndpointHints.value)); }
   catch { /* The authenticated Session remains usable even if hints cannot be persisted. */ }
@@ -381,6 +409,7 @@ async function refreshDiscoveryInterfaces(): Promise<void> {
   try {
     discoveryInterfaces.value = await api.getDiscoveryInterfaces();
     discoveryInterfaceIpv4.value = selectDiscoveryInterface(discoveryInterfaces.value, discoveryInterfaceIpv4.value);
+    if (!pairedListenerHost.value && discoveryInterfaceIpv4.value) pairedListenerHost.value = discoveryInterfaceIpv4.value;
     saveDiscoveryInterfacePreference();
     interfaceMessage.value = discoveryInterfaces.value.length === 0 ? "未找到可用 IPv4 网卡，请连接网络后刷新。"
       : discoveryInterfaceIpv4.value ? "已选本机地址；启动发现不会自动配对或开启硬件。"
@@ -1068,6 +1097,17 @@ function refreshSnapshot(): void {
         </form>
         <p role="status" aria-live="polite" style="white-space: pre-line">{{ manualControlMessage }}</p>
         <p>连接仍校验配对证书和设备身份；不会因填写 IP 自动授权控制 Windows。</p>
+      </section>
+      <section v-if="snapshot?.backendMode === 'tauri_demo'" class="pairing-panel" aria-labelledby="paired-listener-title">
+        <h3 id="paired-listener-title">允许已配对设备主动连接</h3>
+        <p>选择本机网段地址和已配对设备后启动监听。平板填写此地址与端口即可发起连接；首次配对仍需导入邀请，旧版单向证书需重新配对。</p>
+        <form class="connection-profile-form" @submit.prevent="startPairedListener">
+          <label>本机监听 IP 地址<select v-if="discoveryInterfaces.length" v-model="pairedListenerHost" required :disabled="pairedListenerBusy || pairedListenerActive"><option disabled value="">请选择网段</option><option v-for="item in discoveryInterfaces" :key="`listen:${item.interfaceIndex}:${item.ipv4}`" :value="item.ipv4">{{ item.ipv4 }} · 网卡 {{ item.interfaceIndex }}</option></select><input v-else v-model="pairedListenerHost" required maxlength="45" autocomplete="off" :disabled="pairedListenerBusy || pairedListenerActive" placeholder="本机局域网 IP"></label>
+          <label>本机控制端口<input v-model.number="pairedListenerPort" required type="number" min="1" max="65535" :disabled="pairedListenerBusy || pairedListenerActive"></label>
+          <p>目标已配对节点：{{ activePairedPeers.find(peer => peer.nodeId === manualControlNodeId)?.displayName ?? '请在上方选择设备' }}</p>
+          <div><button class="primary-button" type="submit" :disabled="pairedListenerBusy || pairedListenerActive || !manualControlNodeId">{{ pairedListenerActive ? '正在监听' : '启动入站监听' }}</button><button class="ghost-button" type="button" :disabled="pairedListenerBusy || !pairedListenerActive" @click="stopPairedListener">停止监听</button></div>
+        </form>
+        <p role="status" aria-live="polite">{{ pairedListenerMessage }}</p>
       </section>
       <section v-if="androidNode" class="pairing-panel" aria-labelledby="android-connect-peer-title">
         <h3 id="android-connect-peer-title">从本机连接已配对节点</h3>

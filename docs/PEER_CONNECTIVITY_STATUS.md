@@ -14,22 +14,25 @@ peer-to-peer or public-release claim.
 - Android Settings now offers explicit background node waiting independent of
   hardware sharing. It owns the existing visible connected-device Service;
   disabling it does not stop separately active hardware or published Sources.
-- Android Remote Resources now lists sanitized paired Windows peer metadata
-  and distinguishes it from the live authenticated control status. It remains
-  a read-only peer view, not outbound dialing or a remote Windows catalog.
+- Android Remote Resources lists sanitized paired Windows peer metadata and
+  distinguishes it from live authenticated control status. Reverse dialing
+  is an explicit Settings action, not implicit trust from the peer list.
 - New pairing invitations issue role-neutral control leaves (both client and
-  server TLS EKUs). Existing pairs are unchanged; product reverse dialing still
-  needs a persistent Windows listener, Android dialer and explicit old-pair rotation.
+  server TLS EKUs). Existing pairs are unchanged and need explicit rotation
+  before reverse dialing.
 - Windows now has an opt-in, 20-second single-peer inbound control diagnostic
   (`--verify-paired-control-listener`) that pins the selected peer, exchanges
-  catalogs and heartbeats, then closes. It is not integrated into the
-  persistent desktop app or available to the current old-certificate Y700 pair.
+  catalogs and heartbeats, then closes. It remains separate from the desktop
+  app and unavailable to the current old-certificate Y700 pair.
+- Windows additionally has an explicitly started persistent inbound listener
+  in desktop Settings. A pinned, newly paired Android dialer can enter the
+  ordinary live control/catalog worker. Startup is manual and bound to a
+  selected local address and peer, not automatic rendezvous.
 - Android's Rust host paired outbound control/catalog path is now wired to
   JNI, the existing Service control worker and a manual shared-UI entry.
   Requests queue on the worker, load the sole active peer credential from the
   Android store, and report asynchronous failure. This is not automatic
-  discovery or a persistent reverse session: Windows still only has a
-  one-shot inbound diagnostic and the Y700's old pairing lacks dual-role EKU.
+  discovery. The Y700's old pairing lacks dual-role EKU.
 - The Windows Settings page no longer confuses the first-pairing name field
   with the existing paired-device selector.
 - `scripts/build_windows_desktop_debug.ps1` uses Tauri's embedded-UI build.
@@ -48,6 +51,9 @@ peer-to-peer or public-release claim.
   typecheck, `cargo test -p capyio-android-jni`, ARM64 `:app:buildRustJni`,
   and `:app:assembleDebug :app:verifyIntegratedDebugApk`. The resulting APK
   has not been installed or physically reverse-dialed in this slice.
+- The Windows persistent inbound slice passed desktop Cargo check/tests,
+  shared UI typecheck and a synthetic reverse-control loopback with three
+  bidirectional heartbeat rounds. It has not passed a physical Y700 dial.
 - On the authorized Lenovo TB323FU, the updated APK installed successfully.
   Its control listener bound `0.0.0.0:43193` after launch and again after an
   app force-stop/relaunch. Windows TCP reachability to that port was true.
@@ -87,10 +93,10 @@ peer-to-peer or public-release claim.
 - First-time pairing is still an offline `.cpi` invitation, not a PIN/QR
   confirmation flow. New invitations issue dual-role control leaves, but
   existing asymmetric pairs require explicit re-enrollment.
-- Windows is still primarily discovery receiver/control dialer; Android is
-  still primarily control listener/discovery announcer, with a manual reverse
-  dial diagnostic. Either node cannot yet initiate a persistent connection
-  in the same way. Simultaneous-dial arbitration, bilateral
+- Windows and Android can now each initiate a control/catalog connection for
+  newly issued dual-role pairs, but Windows reverse listening and Android
+  reverse dialing still require manual endpoint input. Automatic rendezvous,
+  simultaneous-dial arbitration, bilateral
   resource proposals and symmetrical UI authorization remain future slices.
 - If an address changes and multicast discovery is unavailable, the user
   still needs to provide a new endpoint. A preferred port is not a rendezvous

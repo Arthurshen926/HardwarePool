@@ -18,10 +18,10 @@ ADR 1478 adds an explicit Android background-waiting choice independent of
 Source publication. The existing Service owns the visible connected-device
 notification while waiting for paired control connections, even when no
 hardware is shared. It does not start a Route or change peer authorization;
-Windows/Android control initiation remains asymmetric.
+At that slice, Windows/Android control initiation remained asymmetric.
 
 ADR 1479 exposes only sanitized Android paired-peer metadata through the
-shared UI API, so both platforms can show known peers. Android's view does
+shared UI API, so both platforms can show known peers. That view alone did
 not make its Node an outbound control dialer or project Windows' catalog.
 
 ADR 1480 removes the certificate-role obstacle for newly issued pairs: each
@@ -35,8 +35,14 @@ listener. Accepted sockets have finite blocking I/O after a nonblocking
 accept loop; rejected handshakes cannot admit a Session.
 
 ADR 1482 adds the inverse Android Rust-host control dial boundary for one
-active paired peer. It returns a live authenticated catalog link to a future
-Service owner; it is not yet wired through JNI or the shared UI.
+active paired peer. It returns a live authenticated catalog link; ADR 1483
+subsequently wired this boundary through JNI and the shared UI.
+
+ADRs 1483–1484 wire the Android outbound path through the Service and shared
+UI and add an explicitly started Windows inbound listener. Either side can
+initiate an authenticated control/catalog Session for a newly issued pair;
+Windows reuses its ordinary live control worker for either direction. This
+does not provide automatic rendezvous or resolve simultaneous dials.
 
 ## 1. Architecture objective
 

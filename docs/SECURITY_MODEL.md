@@ -1,5 +1,12 @@
 # CapyIO Security Model
 
+ADR 1484's Windows inbound listener is scoped to an explicitly selected active
+paired Node and local IP/port. It loads the current user's DPAPI credential,
+pins the exact peer leaf, checks the fresh Session binding and does not treat
+the TCP source address as trust. Rejected handshakes do not admit a peer or
+grant a Route. The Android WebView sees only endpoint hints and bounded status,
+never private keys or credential bundles.
+
 ADR 1473 binds a separate touchpad TLS 1.3 connection to the exact paired leaf,
 Session, Route, Source/Sink, Stream, epoch and finite grant expiry. Endpoint
 offers may change only the port on the authenticated control peer's address.

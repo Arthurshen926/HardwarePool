@@ -1,5 +1,10 @@
 # CapyIO Testing Strategy
 
+ADR 1484's reverse-control loopback test uses fresh dual-role certificates,
+Windows accepted/Android dialed catalog exchange and three simultaneous
+heartbeat rounds in both directions. It does not prove Windows listener UI
+startup on a physical host, Android APK reverse dialing, or a touchpad Route.
+
 ADR 1478 extends `:app:capabilityCompositionTest` with background-waiting
 ownership independent of publication and hardware. On the authorized Y700,
 the updated debug APK kept the same PID and TCP 43193 reachable after Home;
