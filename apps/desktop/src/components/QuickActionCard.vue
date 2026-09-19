@@ -35,7 +35,8 @@ const actionIcon = computed(() => {
 
 function operationLabel(operation: QuickActionOperation): string {
   if (operation === "retry") return "重试";
-  if (operation === "stop") return "停止";
+  if (operation === "stop") return props.action.id === "capyio.quick-action.android-touchpad"
+    && props.action.status === "failed" ? "清除错误" : "停止";
   return "启动";
 }
 

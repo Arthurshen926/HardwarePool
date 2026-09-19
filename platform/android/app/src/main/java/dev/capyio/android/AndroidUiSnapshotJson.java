@@ -232,7 +232,7 @@ public final class AndroidUiSnapshotJson {
                 "Start or stop the service-owned bounded gamepad state Adapter.", gamepad);
         json.append(',');
         appendQuickAction(json, "capyio.quick-action.android-touchpad", "Touchpad surface",
-                "Start or stop the service-owned complete multi-touch state Adapter.", touchpad);
+                "Publish the touchpad, then accept a Windows resource request to start its secure Route.", touchpad);
         json.append(',');
         appendQuickAction(json, "capyio.quick-action.android-haptics", "Phone vibration",
                 "Start the service-owned feedback Sink with a short confirmation pulse.", haptics);
@@ -532,21 +532,28 @@ public final class AndroidUiSnapshotJson {
         appendStringField(json, "status", actionStatus(lifecycle.state()));
         json.append(",\"simulated\":false,\"routeId\":null,\"routeState\":null")
                 .append(",\"routeEpoch\":null,\"availableOperations\":[");
-        String operation = availableOperation(lifecycle.state());
+        boolean touchpad = "capyio.quick-action.android-touchpad".equals(id);
+        String operation = touchpad
+                ? switch (lifecycle.state()) {
+                    case STARTING, ACTIVE, FAILED -> "stop";
+                    case STOPPED, STOPPING -> null;
+                }
+                : availableOperation(lifecycle.state());
         if (operation != null) {
             appendQuoted(json, operation);
         }
         json.append(']');
         appendStringField(json, "evidenceLevel", "not_started");
-        appendStringField(
-                json,
-                "connectionHint",
-                "Local Android Capability lifecycle only; sharing and Routes remain separate.");
+        appendStringField(json, "connectionHint", touchpad
+                ? "勾选本机触控板共享后，从 Windows 的远程资源申请使用；此处不启动旧 ADB 反向接收器。"
+                : "Local Android Capability lifecycle only; sharing and Routes remain separate.");
         if (lifecycle.problemCode() == null) {
             json.append(",\"problemCode\":null,\"problem\":null}");
         } else {
             appendStringField(json, "problemCode", lifecycle.problemCode());
-            appendStringField(json, "problem", "Android Adapter reported a bounded failure.");
+            appendStringField(json, "problem", touchpad
+                    ? "上一次触控链路失败。可清除错误，再从 Windows 重新申请；本机屏幕仍可共享。"
+                    : "Android Adapter reported a bounded failure.");
             json.append('}');
         }
     }

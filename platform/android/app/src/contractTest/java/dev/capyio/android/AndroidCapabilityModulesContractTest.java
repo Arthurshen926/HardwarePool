@@ -34,6 +34,7 @@ public final class AndroidCapabilityModulesContractTest {
         reflectsGenerationBoundImuLifecycleState();
         reflectsGenerationBoundGamepadLifecycleState();
         reflectsGenerationBoundTouchpadLifecycleState();
+        keepsTouchpadSourcePublishableAfterDataFailure();
         rejectsStaleSourceFramesBeforeAdapterDelivery();
         releasesUiInputsOnForegroundLoss();
         retainsServiceForConnectedDeviceLifecycle();
@@ -97,6 +98,38 @@ public final class AndroidCapabilityModulesContractTest {
                 CapabilityLifecycleState.FAILED,
                 CapabilityLifecycleState.STOPPED,
                 CapabilityLifecycleState.FAILED));
+    }
+
+    private static void keepsTouchpadSourcePublishableAfterDataFailure() {
+        TouchpadNodeController touchpad = new TouchpadNodeController();
+        long generation = touchpad.beginStart().generation();
+        check(touchpad.fail(generation, "CAPY.ANDROID.TOUCHPAD_RECEIVER_UNAVAILABLE"));
+        CapabilityCatalogSnapshot catalog = AndroidCapabilityModules.createRegistry(
+                new AudioNodeController(),
+                new CapabilityLifecycleController(),
+                new GamepadNodeController(),
+                touchpad,
+                () -> true,
+                () -> true,
+                HardwarePresence.PRESENT,
+                HardwarePresence.PRESENT,
+                HardwarePresence.PRESENT,
+                HardwarePresence.PRESENT,
+                HardwarePresence.PRESENT,
+                HardwarePresence.PRESENT).snapshot("test-node");
+        CapabilitySnapshot source = capability(catalog, "android.touchpad");
+        check(source.availability() == CapabilityAvailability.AVAILABLE);
+        check("CAPY.ANDROID.TOUCHPAD_RECEIVER_UNAVAILABLE".equals(source.problemCode()));
+        check(new AndroidSharingSelection().update(catalog, "test-node:android.touchpad", true));
+        String coreCatalog = AndroidCoreCatalogJson.encode(catalog, "test-platform", "test-runtime");
+        check(coreCatalog.contains("\"key\":\"android.touchpad\""));
+        check(coreCatalog.contains("\"availability\":\"available\""));
+        String actions = AndroidUiSnapshotJson.encodeQuickActions(
+                new CapabilityLifecycleController().snapshot(),
+                new CapabilityLifecycleController().snapshot(),
+                touchpad.lifecycle());
+        check(actions.contains("\"availableOperations\":[\"stop\"]"));
+        check(actions.contains("上一次触控链路失败"));
     }
 
     private static void exposesTheCompleteNonDisplayMigrationInventory() {
@@ -565,7 +598,9 @@ public final class AndroidCapabilityModulesContractTest {
         check(stopped.contains("capyio.quick-action.android-imu"));
         check(stopped.contains("capyio.quick-action.android-gamepad"));
         check(stopped.contains("capyio.quick-action.android-touchpad"));
-        check(occurrences(stopped, "\"availableOperations\":[\"start\"]") == 3);
+        check(occurrences(stopped, "\"availableOperations\":[\"start\"]") == 2);
+        check(stopped.contains("\"id\":\"capyio.quick-action.android-touchpad\""));
+        check(stopped.contains("\"availableOperations\":[]"));
         check(!stopped.contains("\"routeId\":\""));
 
         TransitionToken imuStart = imu.beginStart();

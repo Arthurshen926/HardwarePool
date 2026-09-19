@@ -2,6 +2,29 @@
 
 ## 2026-09-19 debug-launch and gesture transport follow-up
 
+### Integrated touchpad offline regression
+
+On the TB323FU, the unified Android UI reported the touchpad offline with
+`Android Adapter reported a bounded failure` and
+`CAPY.ANDROID.TOUCHPAD_RECEIVER_UNAVAILABLE`. This was the legacy local-lab
+quick action starting an ADB-reverse receiver at `127.0.0.1:61000`, not a
+failure of the touchscreen itself. The touchpad quick action no longer offers
+start/retry; the supported path is to publish the local Source, connect an
+authenticated Windows node, request the remote touchpad resource and approve
+the Route on Android. A previous Route failure no longer marks a present
+touchscreen as offline, and the UI exposes a clear-error action.
+
+The corrected debug APK (SHA-256
+`66E3F7CDF6B8CC9E6FEF8529983F0274520D2345E04ECEEEC2A99ABF58876851`)
+was installed on the authorized TB323FU Android 16 tablet. WebView bridge
+inspection showed the touchpad idle, available and selectable; selecting it
+for sharing succeeded, and the legacy start operation was rejected. Desktop
+UI build, Android capability composition/compile, Android APK assembly and
+Rust touchpad capture tests passed. Reinstalling the APK disconnected the
+prior desktop control session; this follow-up does **not** establish a new
+Windows Route or physical gesture success rate. Reconnect the same paired
+desktop UI to the Android app's current control port before that test.
+
 ### Tablet gesture and haptic follow-up
 
 The Lenovo Y700 user reported that most gestures work but the tablet's own
@@ -11,12 +34,15 @@ already hides system bars and requests WebView gesture exclusion. Android/OEM
 mandatory gestures are not a permission an ordinary application can revoke;
 the UI now states that limitation rather than promising full interception.
 
-The shared touch surface now holds a newly acquired third contact for at most
-90 ms. If a fourth arrives in that interval, one complete four-contact frame
-is published immediately; a true three-finger gesture continues after the
-deadline. One- and two-contact updates remain immediate. Pending state is
-cancelled on release, visibility loss and component teardown. This is a
-recognizer-timing mitigation, not a measured four-finger success-rate claim.
+The initial unified-UI attempt held the third down for 90 ms, but comparison
+with `CAPY-PTP-003T` showed that this was **not** the validated standalone
+policy. The follow-up restores the standalone principle: every pointer
+down/up is published immediately, while MOVE is settled for 24 ms at first
+contact and 72 ms after an added contact. The 700-per-mille spatial attenuation
+from the standalone path was already present in the reused Android Rust capture
+session (`AndroidTouchpadMotionPolicy::RECOMMENDED`); the WebView had omitted the
+MOVE settling. This correction still needs a measured physical success-rate
+comparison on the Y700.
 
 Android Settings now exposes a 0–100% touchpad feedback slider. The value is
 validated by the narrow WebView bridge and stored in app-private preferences;

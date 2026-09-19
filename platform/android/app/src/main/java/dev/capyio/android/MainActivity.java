@@ -937,6 +937,16 @@ public final class MainActivity extends Activity {
             } else {
                 return false;
             }
+            if ("capyio.quick-action.android-touchpad".equals(actionId)) {
+                if (!"stop".equals(operation)
+                        || (lifecycle.state() != CapabilityLifecycleState.ACTIVE
+                        && lifecycle.state() != CapabilityLifecycleState.STARTING
+                        && lifecycle.state() != CapabilityLifecycleState.FAILED)) {
+                    return false;
+                }
+                current.stopTouchpad();
+                return true;
+            }
             AndroidCapabilityCommand command = AndroidCapabilityCommand.parse(
                     actionId,
                     operation,
@@ -959,13 +969,7 @@ public final class MainActivity extends Activity {
                         handler.post(() -> requestStartConnectedDevice(command.target()));
                     }
                 }
-                case TOUCHPAD -> {
-                    if (command.operation() == AndroidCapabilityCommand.Operation.STOP) {
-                        current.stopTouchpad();
-                    } else {
-                        handler.post(() -> requestStartConnectedDevice(command.target()));
-                    }
-                }
+                case TOUCHPAD -> { return false; }
                 case HAPTICS -> {
                     if (command.operation() == AndroidCapabilityCommand.Operation.STOP) {
                         current.stopHaptics();

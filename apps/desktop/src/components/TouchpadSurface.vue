@@ -10,9 +10,10 @@ const emit = defineEmits<{ update: [value: TouchpadControlUpdate] }>();
 
 const visibleContacts = ref<UiTouchpadContact[]>([]);
 const pointerSlots = new Map<number, number>();
-const FOUR_FINGER_CHORD_GRACE_MS = 90;
+const INITIAL_MOVE_SETTLE_MS = 24;
+const ADDED_CONTACT_SETTLE_MS = 72;
 let pendingFrame: number | null = null;
-let pendingThirdContact: number | null = null;
+let suppressMovesUntil = 0;
 let primaryPointerId: number | null = null;
 let primaryDownAt = 0;
 let primaryDownX = 0;
@@ -31,12 +32,15 @@ function begin(event: PointerEvent): void {
   pointerSlots.set(event.pointerId, nextSlot());
   primaryMaxContacts = Math.max(primaryMaxContacts, pointerSlots.size);
   if (pointerSlots.size === 1) {
+    suppressMovesUntil = event.timeStamp + INITIAL_MOVE_SETTLE_MS;
     primaryPointerId = event.pointerId;
     primaryDownAt = event.timeStamp;
     primaryDownX = event.clientX;
     primaryDownY = event.clientY;
     dragFeedbackSent = false;
     primaryMaxContacts = 1;
+  } else {
+    suppressMovesUntil = Math.max(suppressMovesUntil, event.timeStamp + ADDED_CONTACT_SETTLE_MS);
   }
   updateContact(event, true);
 }
@@ -55,6 +59,7 @@ function cancelPointer(event: PointerEvent): void {
 function move(event: PointerEvent): void {
   if (!pointerSlots.has(event.pointerId)) return;
   event.preventDefault();
+  if (event.timeStamp < suppressMovesUntil) return;
   maybeSignalDrag(event);
   updateContact(event, false);
 }
@@ -63,7 +68,6 @@ function end(event: PointerEvent): void {
   const slot = pointerSlots.get(event.pointerId);
   if (slot === undefined) return;
   event.preventDefault();
-  if (pendingThirdContact !== null) flushImmediately();
   maybeSignalTap(event);
   pointerSlots.delete(event.pointerId);
   visibleContacts.value = visibleContacts.value.filter((contact) => contact.contactId !== slot);
@@ -111,8 +115,7 @@ function cancelAll(): void {
 }
 
 function clearLocalState(): void {
-  if (pendingThirdContact !== null) clearTimeout(pendingThirdContact);
-  pendingThirdContact = null;
+  suppressMovesUntil = 0;
   if (pendingFrame !== null) cancelAnimationFrame(pendingFrame);
   pendingFrame = null;
   pointerSlots.clear();
@@ -133,18 +136,6 @@ function updateContact(event: PointerEvent, immediate: boolean): void {
   const next = visibleContacts.value.filter((contact) => contact.contactId !== slot);
   next.push({ contactId: slot, x, y, pressure });
   visibleContacts.value = next.sort((left, right) => left.contactId - right.contactId);
-  // Hold the third down briefly so a staggered fourth finger reaches Windows
-  // in the same initial contact frame instead of starting a three-finger gesture.
-  if (pointerSlots.size === 3 && pendingThirdContact === null && immediate) {
-    if (pendingFrame !== null) cancelAnimationFrame(pendingFrame);
-    pendingFrame = null;
-    pendingThirdContact = window.setTimeout(() => {
-      pendingThirdContact = null;
-      flushImmediately();
-    }, FOUR_FINGER_CHORD_GRACE_MS);
-    return;
-  }
-  if (pendingThirdContact !== null && !immediate) return;
   if (immediate) flushImmediately();
   else scheduleFrame();
 }
@@ -171,8 +162,6 @@ function scheduleFrame(): void {
 }
 
 function flushImmediately(): void {
-  if (pendingThirdContact !== null) clearTimeout(pendingThirdContact);
-  pendingThirdContact = null;
   if (pendingFrame !== null) cancelAnimationFrame(pendingFrame);
   pendingFrame = null;
   publish();
@@ -198,7 +187,6 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener("blur", cancelAll);
   document.removeEventListener("visibilitychange", handleVisibility);
-  if (pendingThirdContact !== null) clearTimeout(pendingThirdContact);
   if (pendingFrame !== null) cancelAnimationFrame(pendingFrame);
   if (!props.disabled) emit("update", { contacts: [] });
 });
