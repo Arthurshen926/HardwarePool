@@ -24,6 +24,11 @@ ADR 1479 exposes only sanitized Android paired-peer metadata through the
 shared UI API, so both platforms can show known peers. Android's view does
 not make its Node an outbound control dialer or project Windows' catalog.
 
+ADR 1480 removes the certificate-role obstacle for newly issued pairs: each
+Node's pinned control leaf now permits either TLS client or server use. This
+does not turn the current Android listener/Windows dialer into symmetric
+transport, nor migrate previously issued role-specific credentials.
+
 ## 1. Architecture objective
 
 CapyIO uses a modular-monolith Node Runtime with selectively isolated Adapters.

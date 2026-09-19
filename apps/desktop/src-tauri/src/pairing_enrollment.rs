@@ -57,7 +57,7 @@ pub(crate) fn create_invitation(
                 PairedPeerRecord::new(
                     target_node_id,
                     target_display_name.trim(),
-                    issued.android_server_name.clone(),
+                    issued.android_name.clone(),
                     windows_handle.clone(),
                     issued.android_leaf_fingerprint,
                     paired_at_ms,
@@ -73,7 +73,7 @@ pub(crate) fn create_invitation(
                 PairedPeerRecord::new(
                     local_node_id,
                     local_display_name,
-                    issued.windows_client_name,
+                    issued.windows_name,
                     android_handle,
                     issued.windows_leaf_fingerprint,
                     paired_at_ms,
@@ -114,8 +114,8 @@ struct IssuedIdentities {
     android_bundle: ControlCredentialBundle,
     windows_leaf_fingerprint: CertificateFingerprint,
     android_leaf_fingerprint: CertificateFingerprint,
-    windows_client_name: String,
-    android_server_name: String,
+    windows_name: String,
+    android_name: String,
 }
 
 fn issue_identities(local: NodeId, target: NodeId) -> Result<IssuedIdentities, String> {
@@ -132,10 +132,10 @@ fn issue_identities(local: NodeId, target: NodeId) -> Result<IssuedIdentities, S
     let issuer = Issuer::new(ca_params, ca_key);
     let windows_name = format!("windows-{local}.capyio.local");
     let android_name = format!("android-{target}.capyio.local");
-    let (windows_cert, windows_key) =
-        leaf(&issuer, &windows_name, ExtendedKeyUsagePurpose::ClientAuth)?;
-    let (android_cert, android_key) =
-        leaf(&issuer, &android_name, ExtendedKeyUsagePurpose::ServerAuth)?;
+    // A Node may accept or dial the same paired peer. Bind both TLS roles to
+    // the same pinned leaf instead of assigning a global role to a platform.
+    let (windows_cert, windows_key) = leaf(&issuer, &windows_name)?;
+    let (android_cert, android_key) = leaf(&issuer, &android_name)?;
     let windows_fingerprint = CertificateFingerprint::from_certificate_der(&windows_cert)
         .ok_or_else(|| "issued Windows certificate is invalid".to_owned())?;
     let android_fingerprint = CertificateFingerprint::from_certificate_der(&android_cert)
@@ -155,19 +155,18 @@ fn issue_identities(local: NodeId, target: NodeId) -> Result<IssuedIdentities, S
         .map_err(|e| e.to_string())?,
         windows_leaf_fingerprint: windows_fingerprint,
         android_leaf_fingerprint: android_fingerprint,
-        windows_client_name: windows_name,
-        android_server_name: android_name,
+        windows_name,
+        android_name,
     })
 }
 
-fn leaf(
-    issuer: &Issuer<'static, KeyPair>,
-    name: &str,
-    usage: ExtendedKeyUsagePurpose,
-) -> Result<(Vec<u8>, Vec<u8>), String> {
+fn leaf(issuer: &Issuer<'static, KeyPair>, name: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
     let mut params = CertificateParams::new(vec![name.to_owned()]).map_err(|e| e.to_string())?;
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    params.extended_key_usages = vec![usage];
+    params.extended_key_usages = vec![
+        ExtendedKeyUsagePurpose::ClientAuth,
+        ExtendedKeyUsagePurpose::ServerAuth,
+    ];
     let key = KeyPair::generate().map_err(|e| e.to_string())?;
     let cert = params.signed_by(&key, issuer).map_err(|e| e.to_string())?;
     Ok((cert.der().to_vec(), key.serialize_der()))
@@ -208,4 +207,90 @@ fn write_invitation(target: NodeId, bytes: &[u8]) -> Result<PathBuf, String> {
         }
     }
     Err("pairing invitation filename namespace is exhausted".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        net::{Ipv4Addr, TcpListener},
+        thread,
+        time::Duration,
+    };
+
+    use capyio_control_tls::{
+        AuthenticatedControlClientChannel, AuthenticatedControlServer, ControlTlsClientIdentity,
+        ControlTlsEndpoint, ControlTlsNodeBinding, ControlTlsServerIdentity,
+    };
+
+    use super::*;
+
+    #[test]
+    fn newly_issued_pair_authenticates_in_both_dial_directions() {
+        let windows = NodeId::new();
+        let android = NodeId::new();
+        let issued = issue_identities(windows, android).expect("issued pair");
+        let windows_bundle = issued.windows_bundle.encode().expect("Windows bundle");
+        let android_bundle = issued.android_bundle.encode().expect("Android bundle");
+        for windows_accepts in [false, true] {
+            let (
+                server_node,
+                client_node,
+                server_name,
+                server_bundle,
+                client_bundle,
+                server_fingerprint,
+                client_fingerprint,
+            ) = if windows_accepts {
+                (
+                    windows,
+                    android,
+                    issued.windows_name.as_str(),
+                    &windows_bundle,
+                    &android_bundle,
+                    issued.windows_leaf_fingerprint,
+                    issued.android_leaf_fingerprint,
+                )
+            } else {
+                (
+                    android,
+                    windows,
+                    issued.android_name.as_str(),
+                    &android_bundle,
+                    &windows_bundle,
+                    issued.android_leaf_fingerprint,
+                    issued.windows_leaf_fingerprint,
+                )
+            };
+            let nodes = ControlTlsNodeBinding::new(server_node, client_node).expect("Node binding");
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("loopback");
+            let address = listener.local_addr().expect("address");
+            let server = AuthenticatedControlServer::from_listener_fresh_session(
+                listener,
+                ControlTlsServerIdentity::from_bundle(
+                    client_fingerprint,
+                    ControlCredentialBundle::decode(server_bundle).expect("server identity"),
+                ),
+                nodes,
+                Duration::from_secs(5),
+            )
+            .expect("server");
+            let worker = thread::spawn(move || server.accept().expect("accepted peer").binding());
+            let client = AuthenticatedControlClientChannel::connect_fresh_session(
+                ControlTlsEndpoint {
+                    address,
+                    io_timeout: Duration::from_secs(5),
+                },
+                server_name,
+                ControlTlsClientIdentity::from_bundle(
+                    server_fingerprint,
+                    ControlCredentialBundle::decode(client_bundle).expect("client identity"),
+                ),
+                nodes,
+            )
+            .expect("dialed peer");
+            assert_eq!(client.binding(), worker.join().expect("accept worker"));
+            assert_eq!(client.binding().server_node_id, server_node);
+            assert_eq!(client.binding().client_node_id, client_node);
+        }
+    }
 }

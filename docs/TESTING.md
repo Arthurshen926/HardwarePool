@@ -17,6 +17,12 @@ from the WebView bridge; Remote Resources rendered its display name while
 truthfully reporting no current authenticated connection. This does not prove
 Android outbound dialing or Windows resource consumption.
 
+ADR 1480 adds a desktop enrollment regression that issues fresh Windows and
+Android control bundles and authenticates their pinned TLS 1.3 identities in
+both dial directions on loopback. It asserts fresh ordered Node/Session
+bindings. The test uses no stored user credentials and does not prove the
+production listener/dialer lifecycle or migrate old pairs.
+
 ADR 1475 adds `:app:controlRecoveryContractTest` for Android listener failure
 isolation. Invalid peer handshakes must not terminate the accept loop; cleanup
 failure remains terminal and cannot advertise a live listener. Device evidence

@@ -1280,6 +1280,13 @@ credential handles or pinned certificate fingerprints to the WebView. Seeing
 a paired name is not proof of an authenticated connection or a capability
 grant; the shared UI labels those states separately.
 
+ADR 1480 gives **new** paired control leaves both TLS ClientAuth and
+ServerAuth EKUs so either Node can eventually dial. It retains exact peer-leaf
+pinning, dedicated CA, ordered Node binding and fresh Session IDs on every
+connection; it does not bypass resource consent. Existing single-role leaves
+remain valid for their present direction and cannot be used in reverse without
+an explicit re-pair/rotation transaction.
+
 ADR 0043 requires a visible user action plus granted recording and notification
 permission before the 001C microphone Source starts. The non-exported service
 uses the microphone/media-playback foreground types, a persistent notification
