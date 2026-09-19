@@ -1506,6 +1506,7 @@ function refreshSnapshot(): void {
         </div>
       </header>
       <p class="gamepad-lab__note">先共享本机触控板，再由已连接的 Windows 节点申请使用并在本机确认。加密连接成功后会自动打开此面板。离开面板会释放全部触点，但不会停止后台共享；Windows 是否收到输入仍需实机确认。</p>
+      <p class="gamepad-lab__note">若三、四指同时落下时触点立即消失，请检查平板系统的多指截图、分屏或切换手势。系统取消的触点必须释放，应用不能把它继续发送为按住状态。</p>
       <div class="gamepad-lab__grid">
         <div><h3>Android local touch source</h3><TouchpadSurface :state="touchpad" :disabled="touchpad.status !== 'active'" @update="updateTouchpad" /></div>
         <div>

@@ -144,8 +144,34 @@ peer-to-peer or public-release claim.
   defects now preserve/rebuild the newest complete snapshot and expand multiple
   additions into ordered pointer-down records; hardware-free tests pass. A
   follow-up APK has bounded Activity-level pointer counts to determine whether
-  the observed cancellation starts before or inside WebView. Its four-finger
-  physical retest is pending; no success-rate improvement is claimed yet.
+  the observed cancellation starts before or inside WebView. On the same Y700,
+  that APK's diagnostic gesture reached four contacts at Activity dispatch but
+  only one additional `ACTION_POINTER_DOWN` before cancellation; WebView saw
+  two `pointerdown` events followed immediately by `pointercancel`. The tablet
+  also reports multiple enabled three-/four-finger system-gesture settings.
+  This is consistent with upstream system gesture arbitration, not proof of a
+  particular Lenovo gesture. Android requires an app to release contacts on
+  `ACTION_CANCEL`; continuing to inject them would risk stuck Windows input.
+  The reversible user-controlled system-gesture comparison is recorded below;
+  no complete Windows gesture success-rate improvement was claimed at that
+  diagnostic step.
+
+The user then disabled the Y700's main three-finger swipe gestures in Android
+Settings without ADB mutation. An otherwise identical temporary fullscreen
+diagnostic layer recorded one `ACTION_DOWN`, three
+`ACTION_POINTER_DOWN`, four WebView `pointerdown` events, four matching releases,
+maximum four simultaneous pointers and zero cancellations over about 2.5 s.
+This A/B result strongly supports an OEM system-gesture conflict for the
+immediate-cancel case. Two separate spread-related settings still read enabled,
+so the test does not establish that every three-/four-finger gesture is free of
+OS interference. The diagnostic layer was removed after each run. The user
+then restarted the real authenticated touchpad Route and confirmed that a
+nearly simultaneous multi-finger gesture triggered the expected Windows
+action. During that session the Android Activity reached four pointers with
+zero cancellations; the integrated touchpad state advanced beyond sequence
+1900 and returned to an empty contact set after release. This is one short
+physical acceptance sample on the Y700 with conflicting system gestures
+disabled, not an unrestricted-device or statistical success-rate claim.
 - First-time pairing is still an offline `.cpi` invitation, not a PIN/QR
   confirmation flow. New invitations issue dual-role control leaves, but
   existing asymmetric pairs require explicit re-enrollment.
