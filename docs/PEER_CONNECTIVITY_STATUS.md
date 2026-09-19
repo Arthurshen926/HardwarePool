@@ -30,7 +30,9 @@ peer-to-peer or public-release claim.
   ordinary live control/catalog worker. Startup is manual and bound to a
   selected local address and peer, not automatic rendezvous. Settings now
   re-reads the native listener owner after WebView refresh instead of relying
-  on a page-local button state.
+  on a page-local button state. The selected paired peer also has a direct
+  disconnect action in Settings, so a manually connected peer can release
+  its slot before starting the reverse listener even when discovery is absent.
 - Android's Rust host paired outbound control/catalog path is now wired to
   JNI, the existing Service control worker and a manual shared-UI entry.
   Requests queue on the worker, load the sole active peer credential from the

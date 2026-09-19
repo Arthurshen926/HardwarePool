@@ -631,6 +631,22 @@ async function disconnectCandidate(nodeId: string): Promise<void> {
   finally { peerConnectionBusy.value = null; }
 }
 
+async function disconnectSelectedPairedPeer(): Promise<void> {
+  const nodeId = manualControlNodeId.value;
+  if (!nodeId || manualControlBusy.value || peerConnectionBusy.value || !connectedPeerIds.value.has(nodeId)) return;
+  manualControlBusy.value = true;
+  manuallyDisconnectedPeerIds.add(nodeId);
+  try {
+    await api.disconnectPeer(nodeId);
+    await refreshCatalog();
+    manualControlMessage.value = "已断开认证连接。现在可以启动入站监听，让该设备主动连接本机。";
+  } catch (error) {
+    manualControlMessage.value = normalizeError(error);
+  } finally {
+    manualControlBusy.value = false;
+  }
+}
+
 async function refreshAudioEndpoints(): Promise<void> {
   errorMessage.value = "";
   try { audioEndpoints.value = await api.getAudioEndpoints(); }
@@ -1148,7 +1164,7 @@ function refreshSnapshot(): void {
           <label>设备 IP 地址<input v-model="manualControlHost" required maxlength="45" autocomplete="off" :disabled="manualControlBusy" placeholder="例如 192.168.1.20"></label>
           <label>CapyIO 本机控制端口<input v-model.number="manualControlPort" required type="number" min="1" max="65535" :disabled="manualControlBusy" aria-describedby="control-port-help"></label>
           <p id="control-port-help">到平板 CapyIO → 设置 → 设备连接状态查看。应用重启后端口可能变化。</p>
-          <div><button class="primary-button" type="submit" :disabled="manualControlBusy || peerConnectionBusy !== null || !manualControlNodeId || connectedPeerIds.has(manualControlNodeId)">{{ connectedPeerIds.has(manualControlNodeId) ? '设备已连接' : manualControlBusy ? '认证并同步中…' : '连接设备' }}</button><button class="ghost-button" type="button" :disabled="manualControlBusy" @click="useDiscoveredEndpoint">使用发现的地址</button><button class="ghost-button" type="button" @click="navigate('remote')">查看远程资源</button></div>
+          <div><button class="primary-button" type="submit" :disabled="manualControlBusy || peerConnectionBusy !== null || !manualControlNodeId || connectedPeerIds.has(manualControlNodeId)">{{ connectedPeerIds.has(manualControlNodeId) ? '设备已连接' : manualControlBusy ? '认证并同步中…' : '连接设备' }}</button><button v-if="connectedPeerIds.has(manualControlNodeId)" class="ghost-button" type="button" :disabled="manualControlBusy || peerConnectionBusy !== null" @click="disconnectSelectedPairedPeer">断开当前连接</button><button class="ghost-button" type="button" :disabled="manualControlBusy" @click="useDiscoveredEndpoint">使用发现的地址</button><button class="ghost-button" type="button" @click="navigate('remote')">查看远程资源</button></div>
         </form>
         <p role="status" aria-live="polite" style="white-space: pre-line">{{ manualControlMessage }}</p>
         <p>连接仍校验配对证书和设备身份；不会因填写 IP 自动授权控制 Windows。</p>
