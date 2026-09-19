@@ -16,6 +16,7 @@ declare global {
       getDiagnosticsJson?(): string;
       getSnapshotJson(): string;
       getResourceRequestsJson?(): string;
+      getPairedPeersJson?(): string;
       resolveResourceRequest?(routeId: string, allow: boolean): boolean;
       getQuickActionsJson(): string;
       getGamepadStateJson(): string;
@@ -63,7 +64,11 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
   async resolveResourceRequest(routeId: string, allow: boolean) {
     if (!window.CapyIOAndroid?.resolveResourceRequest?.(routeId, allow)) throw new Error("请求已过期、已处理或连接已断开，请刷新。");
   }
-  async getPairedPeers() { return []; }
+  async getPairedPeers() {
+    const encoded = window.CapyIOAndroid?.getPairedPeersJson?.() ?? "[]";
+    if (encoded.length > 16384) throw new Error("已配对设备列表过大");
+    return parsePairedPeers(JSON.parse(encoded));
+  }
   async getDiscoveryCandidates() { return []; }
   async getDiscoveryInterfaces() { return []; }
   connectDiscoveredPeer(): Promise<void> { return this.readOnly(); }

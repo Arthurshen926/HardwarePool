@@ -1274,6 +1274,12 @@ by default, restored only upon Activity launch after process death, and cleared
 by Stop All. It does not grant peer trust or a hardware Route; incoming control
 still requires the paired pinned mTLS identity and resource authorization.
 
+ADR 1479's Android paired-peer UI projection contains only Node ID, display
+name and revoked state. The Service never sends the canonical directory,
+credential handles or pinned certificate fingerprints to the WebView. Seeing
+a paired name is not proof of an authenticated connection or a capability
+grant; the shared UI labels those states separately.
+
 ADR 0043 requires a visible user action plus granted recording and notification
 permission before the 001C microphone Source starts. The non-exported service
 uses the microphone/media-playback foreground types, a persistent notification

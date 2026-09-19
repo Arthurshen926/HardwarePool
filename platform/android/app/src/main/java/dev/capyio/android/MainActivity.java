@@ -731,6 +731,12 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String getPairedPeersJson() {
+            AudioNodeService.NodeBinder current = binder;
+            return current == null ? "[]" : current.pairedPeerMetadataJson();
+        }
+
+        @JavascriptInterface
         public boolean resolveResourceRequest(String routeId, boolean allow) {
             AudioNodeService.NodeBinder current = binder;
             return current != null && routeId != null && routeId.length() == 36

@@ -14,6 +14,9 @@ peer-to-peer or public-release claim.
 - Android Settings now offers explicit background node waiting independent of
   hardware sharing. It owns the existing visible connected-device Service;
   disabling it does not stop separately active hardware or published Sources.
+- Android Remote Resources now lists sanitized paired Windows peer metadata
+  and distinguishes it from the live authenticated control status. It remains
+  a read-only peer view, not outbound dialing or a remote Windows catalog.
 - The Windows Settings page no longer confuses the first-pairing name field
   with the existing paired-device selector.
 - `scripts/build_windows_desktop_debug.ps1` uses Tauri's embedded-UI build.
@@ -50,6 +53,13 @@ peer-to-peer or public-release claim.
   returned it to non-foreground and the port was unreachable after Home.
   The final APK repeated background TCP and paired mTLS success after adding
   a live-listener check; it was left with the waiting option disabled.
+- A later debug APK (SHA-256
+  `94B545FB1D4BC8E6B2402F6DEE32A80AA9FCAD9AFDCA1300FE0EA1EE0F635CF7`)
+  installed on the same authorized Y700. The Android WebView bridge returned
+  one paired Windows node with exactly `nodeId`, `displayName`, `revoked`;
+  its Remote Resources screen displayed the node and correctly marked the
+  control transport disconnected. It also showed Android discovery as
+  broadcasting, not listening. No credential fields entered the bridge.
   `:app:capabilityCompositionTest` passed 294 assertions, the unified APK
   build/structure check and shared UI typecheck passed.
 

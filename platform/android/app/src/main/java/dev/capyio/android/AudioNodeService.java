@@ -1030,6 +1030,34 @@ public final class AudioNodeService extends Service {
             return pairedPeerCount;
         }
 
+        public String pairedPeerMetadataJson() {
+            synchronized (AudioNodeService.this) {
+                return projectPairedPeerMetadataJson();
+            }
+        }
+
+        private String projectPairedPeerMetadataJson() {
+            if (!"ready".equals(pairingStoreState) || pairedDirectoryJson == null) return "[]";
+            try {
+                org.json.JSONArray peers = new org.json.JSONObject(
+                        new String(pairedDirectoryJson, java.nio.charset.StandardCharsets.UTF_8))
+                        .getJSONArray("peers");
+                org.json.JSONArray projected = new org.json.JSONArray();
+                if (peers.length() > 64) return "[]";
+                for (int index = 0; index < peers.length(); index++) {
+                    org.json.JSONObject peer = peers.getJSONObject(index);
+                    projected.put(new org.json.JSONObject()
+                            .put("nodeId", peer.getString("nodeId"))
+                            .put("displayName", peer.getString("displayName"))
+                            .put("revoked", !"active".equals(
+                                    peer.getJSONObject("pairing").getString("state"))));
+                }
+                return projected.toString();
+            } catch (org.json.JSONException invalid) {
+                return "[]";
+            }
+        }
+
         public boolean authenticatedCatalogConnected() {
             return controlListener != null && controlListener.connected();
         }

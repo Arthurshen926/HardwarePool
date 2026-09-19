@@ -10,6 +10,13 @@ background state. Disabling waiting removed foreground ownership and the port
 became unreachable after Home. This short run does not establish OEM-policy,
 reboot, long-duration or touchpad data behavior.
 
+ADR 1479 reuses the shared peer-list parser tests for bounded three-field
+metadata and exclusion of credential fields. The authorized Y700 debug APK
+returned one Windows peer with exactly `nodeId`, `displayName` and `revoked`
+from the WebView bridge; Remote Resources rendered its display name while
+truthfully reporting no current authenticated connection. This does not prove
+Android outbound dialing or Windows resource consumption.
+
 ADR 1475 adds `:app:controlRecoveryContractTest` for Android listener failure
 isolation. Invalid peer handshakes must not terminate the accept loop; cleanup
 failure remains terminal and cannot advertise a live listener. Device evidence

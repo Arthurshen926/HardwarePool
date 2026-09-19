@@ -20,6 +20,10 @@ notification while waiting for paired control connections, even when no
 hardware is shared. It does not start a Route or change peer authorization;
 Windows/Android control initiation remains asymmetric.
 
+ADR 1479 exposes only sanitized Android paired-peer metadata through the
+shared UI API, so both platforms can show known peers. Android's view does
+not make its Node an outbound control dialer or project Windows' catalog.
+
 ## 1. Architecture objective
 
 CapyIO uses a modular-monolith Node Runtime with selectively isolated Adapters.

@@ -215,7 +215,9 @@ watch(touchpadImmersive, (active) => {
 const realLocalCapabilities = computed(() => localCapabilities.value.filter((capability) => !capability.simulated));
 const realPeerGroups = computed(() => peerResourceGroups(snapshot.value?.nodes ?? [], snapshot.value?.capabilities ?? []));
 const controlPlane = computed(() => snapshot.value?.controlPlane ?? null);
-const discoveryStatus = computed(() => ({ not_started: "未启动监听", listening: "正在监听", simulated: "模拟" })[controlPlane.value?.discoveryState ?? "not_started"]);
+const discoveryStatus = computed(() => controlPlane.value?.discoveryState === "listening" && androidNode.value
+  ? "正在广播本机节点"
+  : ({ not_started: "未启动监听", listening: "正在监听", simulated: "模拟" })[controlPlane.value?.discoveryState ?? "not_started"]);
 const pairingStatus = computed(() => ({ not_configured: "未配置凭据存储", ready: "已就绪", failed: "存储不可用", simulated: "模拟" })[controlPlane.value?.pairingState ?? "not_configured"]);
 const transportStatus = computed(() => ({ not_connected: "没有认证连接", connected: "已有认证连接", simulated: "模拟" })[controlPlane.value?.transportState ?? "not_connected"]);
 const catalogExchangeStatus = computed(() => ({ not_connected: "未交换目录", active: "正在交换目录", simulated: "模拟" })[controlPlane.value?.catalogExchangeState ?? "not_connected"]);
@@ -933,6 +935,20 @@ function refreshSnapshot(): void {
       <p v-if="!androidNode && !realLocalCapabilities.length" class="info-panel">当前未探测到可发布的 Windows 宿主适配器资源。兼容 fixture 位于设置中的开发诊断，不会作为真实硬件显示。</p>
     </template>
     <template v-if="view === 'remote'">
+      <section v-if="androidNode" class="info-panel" aria-labelledby="paired-android-peers-title">
+        <h2 id="paired-android-peers-title">已配对节点</h2>
+        <p>配对记录不是在线状态。当前控制连接：{{ transportStatus }}；Android 暂不支持从此页主动连接 Windows。</p>
+        <p v-if="pairedPeersError" role="alert">{{ pairedPeersError }}</p>
+        <p v-else-if="!activePairedPeers.length">尚无已配对节点。请到设置导入配对邀请。</p>
+        <ul v-else class="discovery-candidate-list">
+          <li v-for="peer in activePairedPeers" :key="peer.nodeId">
+            <strong>{{ peer.displayName }}</strong>
+            <small>节点 {{ peer.nodeId }}</small>
+            <small>{{ activePairedPeers.length === 1 && controlPlane?.transportState === 'connected' ? '当前控制连接已认证；不代表硬件 Route 已启动' : '已配对，当前未确认连接' }}</small>
+          </li>
+        </ul>
+        <button class="ghost-button" type="button" @click="refreshPairedPeers">刷新节点</button>
+      </section>
       <section v-if="snapshot?.backendMode === 'tauri_demo'" class="info-panel" aria-labelledby="discovered-devices-title">
         <h2 id="discovered-devices-title">发现的设备</h2>
         <p>以下是网络广播中的候选，不是已连接节点。配对状态来自本机目录；即使显示已配对，也必须完成认证连接后才能使用硬件。首次配对可在设置中生成并导入邀请。</p>
@@ -961,7 +977,7 @@ function refreshSnapshot(): void {
       </section>
       <section v-if="!realPeerGroups.length" class="info-panel empty-state">
         <h2>尚无真实远程资源目录</h2>
-        <p>{{ controlPlane?.discoveryState === 'listening' ? '局域网发现正在运行。发现候选不代表已认证；配对记录、证书校验和目录交换全部成功后才会显示连接。' : '尚未建立统一设备连接。可在设置中查看发现状态，或使用下方已有功能连接入口。' }}</p>
+        <p>{{ androidNode ? 'Android 当前广播本机节点并等待已配对设备认证连接；尚未提供从平板主动连接 Windows 或浏览 Windows 共享目录的能力。' : controlPlane?.discoveryState === 'listening' ? '局域网发现正在运行。发现候选不代表已认证；配对记录、证书校验和目录交换全部成功后才会显示连接。' : '尚未建立统一设备连接。可在设置中查看发现状态，或使用下方已有功能连接入口。' }}</p>
         <button class="ghost-button" type="button" @click="navigate('settings')">查看连接设置</button>
       </section>
       <CapabilityCatalog v-for="group in realPeerGroups" :key="group.node.id" :catalog-id="`peer-${group.node.id}`" :eyebrow="group.node.online ? '远程设备 · 在线' : '远程设备 · 离线目录'" :title="group.node.displayName" :description="group.node.online ? '资源状态来自已接纳目录；打开资源可申请 Route 与宿主端独占租约。' : '保留最后接纳的目录用于诊断；节点离线时不可发起新使用。'" :capabilities="group.capabilities" :busy-id="busyCapabilityId" @toggle="toggleCapability" @inspect="inspectCapability" />
