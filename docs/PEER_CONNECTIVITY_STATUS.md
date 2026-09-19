@@ -18,8 +18,12 @@ peer-to-peer or public-release claim.
   and distinguishes it from the live authenticated control status. It remains
   a read-only peer view, not outbound dialing or a remote Windows catalog.
 - New pairing invitations issue role-neutral control leaves (both client and
-  server TLS EKUs). Existing pairs are unchanged; reverse dialing still needs
-  Windows listener, Android dialer and explicit old-pair rotation.
+  server TLS EKUs). Existing pairs are unchanged; product reverse dialing still
+  needs a persistent Windows listener, Android dialer and explicit old-pair rotation.
+- Windows now has an opt-in, 20-second single-peer inbound control diagnostic
+  (`--verify-paired-control-listener`) that pins the selected peer, exchanges
+  catalogs and heartbeats, then closes. It is not integrated into the
+  persistent desktop app or available to the current old-certificate Y700 pair.
 - The Windows Settings page no longer confuses the first-pairing name field
   with the existing paired-device selector.
 - `scripts/build_windows_desktop_debug.ps1` uses Tauri's embedded-UI build.

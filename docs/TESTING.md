@@ -23,6 +23,13 @@ both dial directions on loopback. It asserts fresh ordered Node/Session
 bindings. The test uses no stored user credentials and does not prove the
 production listener/dialer lifecycle or migrate old pairs.
 
+ADR 1481 adds a Windows inbound loopback regression using a newly issued pair:
+non-TLS bytes are rejected, then the same listener accepts a pinned Android
+identity, admits the catalog, acknowledges heartbeat and closes. The test
+caught a Windows nonblocking-accepted-socket TLS abort; the TLS boundary now
+sets accepted sockets to blocking mode with finite read/write timeouts.
+This remains a hardware-free CLI-gate test, not an Android-initiated device run.
+
 ADR 1475 adds `:app:controlRecoveryContractTest` for Android listener failure
 isolation. Invalid peer handshakes must not terminate the accept loop; cleanup
 failure remains terminal and cannot advertise a live listener. Device evidence

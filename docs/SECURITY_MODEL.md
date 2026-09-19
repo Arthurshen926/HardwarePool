@@ -1287,6 +1287,13 @@ connection; it does not bypass resource consent. Existing single-role leaves
 remain valid for their present direction and cannot be used in reverse without
 an explicit re-pair/rotation transaction.
 
+ADR 1481's opt-in Windows inbound diagnostic binds only an explicitly named
+local IP/port and one active paired Node. Unknown/revoked peers and invalid
+certificate or Node binding fail before catalog admission. The 20-second
+accept window and per-connection I/O timeout bound this diagnostic; it exposes
+no unpaired enrollment endpoint and starts no hardware Route. It is not
+automatically opened by the desktop app.
+
 ADR 0043 requires a visible user action plus granted recording and notification
 permission before the 001C microphone Source starts. The non-exported service
 uses the microphone/media-playback foreground types, a persistent notification

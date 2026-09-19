@@ -102,6 +102,38 @@ fn main() {
         }
         return;
     }
+    if broker_command.as_deref() == Some("--verify-paired-control-listener") {
+        let node_id = broker_arguments.next();
+        let host = broker_arguments.next();
+        let port = broker_arguments
+            .next()
+            .and_then(|value| value.parse::<u16>().ok());
+        if node_id.is_none()
+            || host.is_none()
+            || port.is_none()
+            || broker_arguments.next().is_some()
+        {
+            eprintln!(
+                "CAPYIO_CONTROL_LISTENER_FAILED: usage: capyio-desktop --verify-paired-control-listener <peer-node-uuid> <local-bind-ip> <port>"
+            );
+            std::process::exit(2);
+        }
+        match capyio_desktop_lib::verify_paired_control_listener_cli(
+            node_id.as_deref().expect("checked Node ID"),
+            host.as_deref().expect("checked host"),
+            port.expect("checked port"),
+            |address| println!("CAPYIO_CONTROL_LISTENER_READY address={address}"),
+        ) {
+            Ok(capabilities) => {
+                println!("CAPYIO_CONTROL_LISTENER_PASSED capabilities={capabilities}")
+            }
+            Err(error) => {
+                eprintln!("CAPYIO_CONTROL_LISTENER_FAILED: {error}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
     if broker_command.as_deref() == Some("--verify-paired-touchpad-data") {
         let node = broker_arguments.next();
         let host = broker_arguments.next();

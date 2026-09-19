@@ -29,6 +29,11 @@ Node's pinned control leaf now permits either TLS client or server use. This
 does not turn the current Android listener/Windows dialer into symmetric
 transport, nor migrate previously issued role-specific credentials.
 
+ADR 1481 adds a bounded, opt-in Windows accepted-control diagnostic using the
+same Node Runtime and paired trust boundary. It is not an always-on app
+listener. Accepted sockets have finite blocking I/O after a nonblocking
+accept loop; rejected handshakes cannot admit a Session.
+
 ## 1. Architecture objective
 
 CapyIO uses a modular-monolith Node Runtime with selectively isolated Adapters.

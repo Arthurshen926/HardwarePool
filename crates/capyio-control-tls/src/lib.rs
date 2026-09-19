@@ -248,6 +248,9 @@ impl AuthenticatedControlServer {
 
     pub fn accept(&self) -> Result<AuthenticatedControlServerChannel, ControlTlsError> {
         let (socket, _) = self.listener.accept()?;
+        // A nonblocking accept loop may yield nonblocking sockets on Windows.
+        // TLS framing uses bounded blocking reads/writes after acceptance.
+        socket.set_nonblocking(false)?;
         socket.set_read_timeout(Some(self.io_timeout))?;
         socket.set_write_timeout(Some(self.io_timeout))?;
         socket.set_nodelay(true)?;

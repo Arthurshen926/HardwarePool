@@ -53,6 +53,7 @@ mod gamepad_lab;
 mod microphone_quick_action;
 pub mod micyou_runtime;
 mod network_interfaces;
+mod paired_control_listener;
 mod pairing_enrollment;
 mod physical_imu_runtime;
 mod quick_actions;
@@ -160,6 +161,17 @@ pub fn verify_paired_control_endpoint_cli(
     link.close_and_reconcile(&mut node.runtime)
         .map_err(|error| error.to_string())?;
     Ok(count)
+}
+
+/// One bounded inbound control diagnostic for a specifically paired peer.
+/// It never starts a hardware Route and does not own the desktop app lifecycle.
+pub fn verify_paired_control_listener_cli(
+    target_node_id: &str,
+    bind_host: &str,
+    port: u16,
+    on_listening: impl FnOnce(SocketAddr),
+) -> Result<usize, String> {
+    paired_control_listener::verify_once(target_node_id, bind_host, port, on_listening)
 }
 
 /// Physical alpha gate for the unified remote-resource action. It performs the

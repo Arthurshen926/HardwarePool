@@ -212,11 +212,14 @@ fn write_invitation(target: NodeId, bytes: &[u8]) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use std::{
+        collections::BTreeSet,
+        io::Write,
         net::{Ipv4Addr, TcpListener},
         thread,
         time::Duration,
     };
 
+    use capyio_control_link::CatalogControlLink;
     use capyio_control_tls::{
         AuthenticatedControlClientChannel, AuthenticatedControlServer, ControlTlsClientIdentity,
         ControlTlsEndpoint, ControlTlsNodeBinding, ControlTlsServerIdentity,
@@ -292,5 +295,83 @@ mod tests {
             assert_eq!(client.binding().server_node_id, server_node);
             assert_eq!(client.binding().client_node_id, client_node);
         }
+    }
+
+    #[test]
+    fn windows_inbound_gate_ignores_untrusted_handshake_then_exchanges_catalog() {
+        let windows = capyio_testkit::windows_node();
+        let android = capyio_testkit::android_node();
+        let windows_id = windows.id;
+        let android_id = android.id;
+        let issued = issue_identities(windows_id, android_id).expect("issued pair");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("loopback");
+        let address = listener.local_addr().expect("address");
+        listener.set_nonblocking(true).expect("bounded accept");
+        let server = AuthenticatedControlServer::from_listener_fresh_session(
+            listener,
+            ControlTlsServerIdentity::from_bundle(
+                issued.android_leaf_fingerprint,
+                ControlCredentialBundle::decode(
+                    &issued.windows_bundle.encode().expect("Windows bundle"),
+                )
+                .expect("Windows identity"),
+            ),
+            ControlTlsNodeBinding::new(windows_id, android_id).expect("Node binding"),
+            Duration::from_secs(2),
+        )
+        .expect("server");
+        let windows_worker = thread::spawn(move || {
+            let mut runtime = capyio_runtime::NodeRuntime::new(windows).expect("Windows runtime");
+            crate::paired_control_listener::accept_and_exchange(
+                &server,
+                &mut runtime,
+                android_id,
+                "Android",
+                Duration::from_secs(3),
+            )
+            .expect("inbound catalog")
+        });
+        // A random TCP caller cannot consume the one-pair accept gate.
+        let mut untrusted = std::net::TcpStream::connect(address).expect("untrusted socket");
+        untrusted.write_all(b"not TLS").expect("junk handshake");
+        drop(untrusted);
+        let channel = AuthenticatedControlClientChannel::connect_fresh_session(
+            ControlTlsEndpoint {
+                address,
+                io_timeout: Duration::from_secs(2),
+            },
+            &issued.windows_name,
+            ControlTlsClientIdentity::from_bundle(
+                issued.windows_leaf_fingerprint,
+                ControlCredentialBundle::decode(
+                    &issued.android_bundle.encode().expect("Android bundle"),
+                )
+                .expect("Android identity"),
+            ),
+            ControlTlsNodeBinding::new(windows_id, android_id).expect("Node binding"),
+        )
+        .expect("Android dials Windows");
+        let mut android_runtime =
+            capyio_runtime::NodeRuntime::new(android).expect("Android runtime");
+        let mut link = CatalogControlLink::admit_dialed_peer(
+            &mut android_runtime,
+            channel,
+            "Windows".to_owned(),
+        )
+        .expect("dialed Session");
+        let outgoing = link
+            .prepare_catalog(&android_runtime, &BTreeSet::new())
+            .expect("Android catalog");
+        link.send_catalog(outgoing).expect("send catalog");
+        let incoming = link.receive_catalog().expect("Windows catalog");
+        link.apply_catalog(&mut android_runtime, incoming)
+            .expect("apply catalog");
+        link.send_heartbeat(1, false).expect("heartbeat request");
+        let ack = link.receive_heartbeat().expect("heartbeat acknowledgement");
+        assert!(ack.acknowledgement);
+        assert_eq!(ack.sequence, 1);
+        assert_eq!(windows_worker.join().expect("listener worker"), 2);
+        link.close_and_reconcile(&mut android_runtime)
+            .expect("cleanup");
     }
 }
