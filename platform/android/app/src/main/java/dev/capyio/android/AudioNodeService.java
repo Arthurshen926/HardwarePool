@@ -621,9 +621,10 @@ public final class AudioNodeService extends Service {
                     touchpadAdapter.stop(generation);
                     notifyStateListener();
                 });
-        if (accepted) {
-            notifyPresentationListener();
-        }
+        // The initiating WebView call reads this input state directly, while
+        // lifecycle changes still dispatch. A full native-state event on every
+        // touch frame queued Snapshot/Catalog reads onto the UI thread and
+        // delayed both rendering and the subsequent input frames.
         return accepted;
     }
 

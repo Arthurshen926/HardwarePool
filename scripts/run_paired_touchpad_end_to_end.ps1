@@ -14,7 +14,10 @@ param(
 
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^(?:[0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]{1,5}$')]
-    [string]$AdbSerial
+    [string]$AdbSerial,
+
+    [ValidateRange(1, 8)]
+    [int]$SwipeCount = 1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -83,7 +86,7 @@ try {
         $activeState = & node $evaluator 'http://127.0.0.1:9223/json/list' `
             "JSON.stringify({touchpad:JSON.parse(window.CapyIOAndroid.getTouchpadStateJson()),main:document.querySelector('main')?.className,surface:document.querySelector('.touchpad-surface--immersive')!==null})" `
             2>$null
-        if ($activeState -match '\\"status\\":\\"active\\"') {
+        if ($activeState -match '\\"status\\":\\"active\\"' -and $activeState -match '\\"surface\\":true') {
             $active = $true
             break
         }
@@ -101,9 +104,23 @@ try {
     if (-not [CapyIOEndToEndCursor]::GetCursorPos([ref]$before)) {
         throw "GetCursorPos(before) failed: $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
     }
-    & $adb -s $AdbSerial shell input swipe 1200 850 2200 850 800 | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "ADB touch injection failed: $LASTEXITCODE"
+    $totalCursorTravel = 0
+    $last = $before
+    for ($swipe = 0; $swipe -lt $SwipeCount; $swipe += 1) {
+        $fromX = if ($swipe % 2 -eq 0) { 1200 } else { 2200 }
+        $toX = if ($swipe % 2 -eq 0) { 2200 } else { 1200 }
+        & $adb -s $AdbSerial shell input swipe $fromX 850 $toX 850 450 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "ADB touch injection failed on swipe $($swipe + 1): $LASTEXITCODE"
+        }
+        $current = New-Object CapyIOEndToEndCursor+Point
+        if (-not [CapyIOEndToEndCursor]::GetCursorPos([ref]$current)) {
+            throw "GetCursorPos(swipe $($swipe + 1)) failed"
+        }
+        $travel = [Math]::Abs($current.X - $last.X) + [Math]::Abs($current.Y - $last.Y)
+        $totalCursorTravel += $travel
+        Write-Output ('swipe_{0}_cursor={1},{2} travel={3}' -f ($swipe + 1), $current.X, $current.Y, $travel)
+        $last = $current
     }
     Start-Sleep -Milliseconds 800
     $after = New-Object CapyIOEndToEndCursor+Point
@@ -115,7 +132,9 @@ try {
     Write-Output "cursor_before=$($before.X),$($before.Y)"
     Write-Output "cursor_after=$($after.X),$($after.Y)"
     Write-Output "cursor_delta=$deltaX,$deltaY"
-    if ($deltaX -eq 0 -and $deltaY -eq 0) {
+    Write-Output "cursor_total_travel=$totalCursorTravel"
+    Write-Output "swipes_injected=$SwipeCount"
+    if ($totalCursorTravel -eq 0 -and $deltaX -eq 0 -and $deltaY -eq 0) {
         throw 'End-to-end touchpad frames did not move the Windows cursor.'
     }
     if (-not $gate.WaitForExit(30000)) {

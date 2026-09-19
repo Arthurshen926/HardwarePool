@@ -744,7 +744,21 @@ onMounted(() => {
     void refreshResourceRequests();
     if (!loading.value && !discoveryBusy.value && (view.value === 'settings' || view.value === 'remote')) void refreshCatalog();
   }, 2000);
-  livePoll = setInterval(() => { void refreshLiveImu(); void refreshGamepad(); void refreshTouchpad(); void refreshAndroidAudio(); void refreshAndroidCamera(); void refreshQuickActions(); }, 500);
+  livePoll = setInterval(() => {
+    // The full-screen input surface needs only its own lifecycle poll. Reading
+    // unrelated hardware state every 500 ms competes with the WebView input
+    // thread on Android; resume ordinary panel refresh as soon as it exits.
+    if (touchpadImmersive.value) {
+      void refreshTouchpad();
+      return;
+    }
+    void refreshLiveImu();
+    void refreshGamepad();
+    void refreshTouchpad();
+    void refreshAndroidAudio();
+    void refreshAndroidCamera();
+    void refreshQuickActions();
+  }, 500);
   window.addEventListener("capyio-native-state", refreshSnapshot);
 });
 onUnmounted(() => {
@@ -1210,7 +1224,7 @@ function refreshSnapshot(): void {
       </div>
     </section>
 
-    <section v-if="view === 'touchpad' && touchpad" class="info-panel gamepad-lab gamepad-lab--primary" aria-labelledby="touchpad-title">
+    <section v-if="view === 'touchpad' && touchpad && !touchpadImmersive" class="info-panel gamepad-lab gamepad-lab--primary" aria-labelledby="touchpad-title">
       <header class="imu-lab__header">
         <div>
           <p class="eyebrow">CapyIO Touchpad · Android local source</p>

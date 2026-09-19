@@ -306,12 +306,39 @@ automation proves one-contact pointer delivery; physical two-to-five-finger
 Windows gestures and perceived haptic feedback still require a manual human
 pass.
 
+## Touchpad high-rate regression follow-up (2026-09-19)
+
+The first human GameViewer trial could move the pointer and scroll with two
+fingers, but both felt laggy; the tablet then returned from the immersive
+surface to the main UI. Android remained alive, so this was a touchpad
+Capability/Route exit, not an OS process crash. A later read showed
+`CAPY.ANDROID.TOUCHPAD_RECEIVER_UNAVAILABLE`, which is the local-lab retry
+failure and does not establish the original secure Route's failure cause.
+
+Source inspection found a concrete high-rate UI amplification: every accepted
+touch frame dispatched a WebView native-state event and caused the shared UI
+to reread the full Node snapshot plus other hardware panels. Per-frame full-
+state dispatch was removed; lifecycle changes still notify the UI. While the
+immersive surface is active, the 500 ms poll reads only touchpad lifecycle.
+The hidden second touchpad component is also unmounted during immersive input.
+
+The replacement unified debug APK SHA-256 is
+`0A3FEA0DCACAE397540BDB303E35209DB09C82F6EA3ECE5887763FF46CE56EFD`.
+On the same Y700, the final eight-swipe alternating-direction Gate entered the
+actual immersive surface and moved the Windows pointer on every swipe (per-
+swipe Manhattan travel 424–542 px, total 3747 px). The authenticated mTLS
+Route remained active for the bounded 15-second Gate, exited cleanly, and the
+outer acceptance returned zero. Android `capyioCheck` passed, including 283
+composition assertions and Lint. This is burst-stability evidence, not a
+claim that multi-minute human use or native two-finger scroll is now smooth;
+those still need repeat manual verification.
+
 ## Explicit exclusions
 
 - no push, pull request, package publication or production signing;
-- no APK installation or Android permission/service change except the explicitly
-  authorized A01E/A01H/A01E2/0.5.4/0.5.5 unified debug APK runs and their already-
-  declared normal audio, camera, notification and VIBRATE behavior;
+- no Android permission/service change, production signing or other-device APK
+  installation; only explicitly authorized unified debug APK updates were
+  installed on the identified lab devices;
 - no Windows driver install/removal/replacement or boot/security-policy change;
   the exact existing CapyIO VHF device was restarted once with explicit approval;
 - no Display merge or Display worktree modification;
