@@ -30,6 +30,13 @@ caught a Windows nonblocking-accepted-socket TLS abort; the TLS boundary now
 sets accepted sockets to blocking mode with finite read/write timeouts.
 This remains a hardware-free CLI-gate test, not an Android-initiated device run.
 
+ADR 1482 adds three Android-host loopback cases: valid pinned Windows TLS
+acceptance and catalog exchange with no Route; unpaired/invalid credential
+rejection before a network attempt; and wrong Windows leaf rejection with no
+Session admission. These tests do not exercise JNI, the physical Android
+network stack or any shared UI control. The `:app:buildRustJni` Android ARM64
+release compilation also passed; it is compile evidence, not a device run.
+
 ADR 1475 adds `:app:controlRecoveryContractTest` for Android listener failure
 isolation. Invalid peer handshakes must not terminate the accept loop; cleanup
 failure remains terminal and cannot advertise a live listener. Device evidence

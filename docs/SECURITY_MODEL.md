@@ -1294,6 +1294,12 @@ accept window and per-connection I/O timeout bound this diagnostic; it exposes
 no unpaired enrollment endpoint and starts no hardware Route. It is not
 automatically opened by the desktop app.
 
+ADR 1482's Android outbound host accepts a numeric endpoint only as a routing
+hint. Rust pairing validation, exact Windows leaf pinning and ordered Node
+binding precede Session/catalog admission. Invalid or missing paired material
+fails closed, and an unsuccessful catalog exchange reconciles the Session.
+The host path does not silently grant a Route or expose credentials to WebView.
+
 ADR 0043 requires a visible user action plus granted recording and notification
 permission before the 001C microphone Source starts. The non-exported service
 uses the microphone/media-playback foreground types, a persistent notification

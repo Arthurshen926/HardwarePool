@@ -34,6 +34,10 @@ same Node Runtime and paired trust boundary. It is not an always-on app
 listener. Accepted sockets have finite blocking I/O after a nonblocking
 accept loop; rejected handshakes cannot admit a Session.
 
+ADR 1482 adds the inverse Android Rust-host control dial boundary for one
+active paired peer. It returns a live authenticated catalog link to a future
+Service owner; it is not yet wired through JNI or the shared UI.
+
 ## 1. Architecture objective
 
 CapyIO uses a modular-monolith Node Runtime with selectively isolated Adapters.

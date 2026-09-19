@@ -24,6 +24,9 @@ peer-to-peer or public-release claim.
   (`--verify-paired-control-listener`) that pins the selected peer, exchanges
   catalogs and heartbeats, then closes. It is not integrated into the
   persistent desktop app or available to the current old-certificate Y700 pair.
+- Android's Rust host now has the paired outbound control/catalog path with
+  exact Windows leaf pinning. It remains unwired to JNI/Service/UI; no claim is
+  made that the installed Y700 app can initiate a connection yet.
 - The Windows Settings page no longer confuses the first-pairing name field
   with the existing paired-device selector.
 - `scripts/build_windows_desktop_debug.ps1` uses Tauri's embedded-UI build.

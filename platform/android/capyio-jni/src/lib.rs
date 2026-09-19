@@ -22,8 +22,9 @@ use capyio_android_host::{
 use capyio_control_credentials::{ControlCredentialBundle, ControlCredentialError};
 use capyio_control_link::{CatalogControlLink, CatalogLinkError};
 use capyio_control_tls::{
-    AuthenticatedControlServer, AuthenticatedControlServerChannel, ControlTlsError,
-    ControlTlsNodeBinding, ControlTlsServerIdentity,
+    AuthenticatedControlClientChannel, AuthenticatedControlServer,
+    AuthenticatedControlServerChannel, ControlTlsClientIdentity, ControlTlsEndpoint,
+    ControlTlsError, ControlTlsNodeBinding, ControlTlsServerIdentity,
 };
 use capyio_core::{CapabilityId, NodeId, PortId, PortRef, RouteId, SessionId, StreamId};
 use capyio_input::{
@@ -148,6 +149,33 @@ pub enum AndroidControlListenerError {
     Transport(ControlTlsError),
     Runtime(AndroidCatalogRuntimeError),
 }
+
+#[derive(Debug)]
+pub enum AndroidControlDialError {
+    Pairing(PairingError),
+    NoActivePeer,
+    MultipleActivePeers,
+    Credential(ControlCredentialError),
+    Transport(ControlTlsError),
+    Runtime(AndroidCatalogRuntimeError),
+}
+
+impl fmt::Display for AndroidControlDialError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pairing(error) => error.fmt(formatter),
+            Self::NoActivePeer => formatter.write_str("no active paired peer is configured"),
+            Self::MultipleActivePeers => {
+                formatter.write_str("multiple active peers require an explicit selection")
+            }
+            Self::Credential(error) => error.fmt(formatter),
+            Self::Transport(error) => error.fmt(formatter),
+            Self::Runtime(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl Error for AndroidControlDialError {}
 
 impl fmt::Display for AndroidControlListenerError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -383,6 +411,64 @@ mod connected_catalog_tests {
 }
 
 impl AndroidCatalogRuntimeV1 {
+    pub fn close_control_link(
+        &mut self,
+        mut link: CatalogControlLink,
+    ) -> Result<(), AndroidCatalogRuntimeError> {
+        link.close_and_reconcile(&mut self.runtime)?;
+        Ok(())
+    }
+
+    /// Android-side inverse of the accepted control path. The endpoint is only
+    /// a routing hint; exact active pairing, pinned mTLS and Node binding
+    /// remain mandatory before any catalog is applied.
+    pub fn dial_paired_catalog_exchange(
+        &mut self,
+        endpoint: ControlTlsEndpoint,
+        directory_json: &[u8],
+        encoded_credential: &[u8],
+        selected_capabilities: &BTreeSet<CapabilityId>,
+    ) -> Result<CatalogControlLink, AndroidControlDialError> {
+        let local_id = self.runtime.snapshot().local_node.id;
+        let directory = PairedPeerDirectory::decode_json(local_id, directory_json)
+            .map_err(AndroidControlDialError::Pairing)?;
+        let mut active = directory.active_peers();
+        let peer = active.next().ok_or(AndroidControlDialError::NoActivePeer)?;
+        if active.next().is_some() {
+            return Err(AndroidControlDialError::MultipleActivePeers);
+        }
+        let bundle = ControlCredentialBundle::decode(encoded_credential)
+            .map_err(AndroidControlDialError::Credential)?;
+        let identity = ControlTlsClientIdentity::from_bundle(peer.peer_certificate_sha256, bundle);
+        let expected_nodes = ControlTlsNodeBinding::new(peer.node_id, local_id)
+            .map_err(AndroidControlDialError::Transport)?;
+        let channel = AuthenticatedControlClientChannel::connect_fresh_session(
+            endpoint,
+            &peer.server_name,
+            identity,
+            expected_nodes,
+        )
+        .map_err(AndroidControlDialError::Transport)?;
+        let mut link = CatalogControlLink::admit_dialed_peer(
+            &mut self.runtime,
+            channel,
+            peer.display_name.clone(),
+        )
+        .map_err(|error| AndroidControlDialError::Runtime(error.into()))?;
+        let exchange = (|| -> Result<(), CatalogLinkError> {
+            let outgoing = link.prepare_catalog(&self.runtime, selected_capabilities)?;
+            link.send_catalog(outgoing)?;
+            let incoming = link.receive_catalog()?;
+            link.apply_catalog(&mut self.runtime, incoming)?;
+            Ok(())
+        })();
+        if let Err(error) = exchange {
+            let _ = link.close_and_reconcile(&mut self.runtime);
+            return Err(AndroidControlDialError::Runtime(error.into()));
+        }
+        Ok(link)
+    }
+
     pub fn touchpad_requires_confirmation(&self, route: &capyio_core::Route) -> bool {
         touchpad_consent::TouchpadConsentGate::requires_confirmation(&self.runtime, route)
     }
