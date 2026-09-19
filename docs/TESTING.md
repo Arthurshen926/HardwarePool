@@ -5,6 +5,11 @@ Windows accepted/Android dialed catalog exchange and three simultaneous
 heartbeat rounds in both directions. It does not prove Windows listener UI
 startup on a physical host, Android APK reverse dialing, or a touchpad Route.
 
+ADR 1485 tests that explicit renewal replaces only the selected peer record,
+preserves unrelated peers, and rejects an unknown peer. Windows account
+credential preflight and Android invitation import still require a physical
+user-session check before claiming old-pair migration success.
+
 ADR 1478 extends `:app:capabilityCompositionTest` with background-waiting
 ownership independent of publication and hardware. On the authorized Y700,
 the updated debug APK kept the same PID and TCP 43193 reachable after Home;

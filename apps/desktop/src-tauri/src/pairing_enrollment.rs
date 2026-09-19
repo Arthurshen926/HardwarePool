@@ -1,6 +1,6 @@
 use std::{
     env,
-    fs::OpenOptions,
+    fs::{self, OpenOptions},
     io::Write,
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
@@ -10,7 +10,7 @@ use capyio_control_credentials::ControlCredentialBundle;
 use capyio_core::NodeId;
 use capyio_pairing::{
     CertificateFingerprint, CredentialHandle, PairedPeerDirectory, PairedPeerRecord,
-    PairingInvitation,
+    PairingInvitation, PairingState,
 };
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
@@ -26,6 +26,7 @@ pub(crate) fn create_invitation(
     local_display_name: &str,
     target_node_id: NodeId,
     target_display_name: &str,
+    renew_existing: bool,
 ) -> Result<PathBuf, String> {
     if target_node_id == local_node_id || target_node_id.as_uuid().is_nil() {
         return Err("target Node ID must identify another non-nil Node".to_owned());
@@ -52,19 +53,35 @@ pub(crate) fn create_invitation(
 
     let result = (|| {
         let mut windows_directory = store.load_directory().map_err(|e| e.to_string())?;
-        windows_directory
-            .add(
-                PairedPeerRecord::new(
-                    target_node_id,
-                    target_display_name.trim(),
-                    issued.android_name.clone(),
-                    windows_handle.clone(),
-                    issued.android_leaf_fingerprint,
-                    paired_at_ms,
-                )
-                .map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| e.to_string())?;
+        let new_record = PairedPeerRecord::new(
+            target_node_id,
+            target_display_name.trim(),
+            issued.android_name.clone(),
+            windows_handle.clone(),
+            issued.android_leaf_fingerprint,
+            paired_at_ms,
+        )
+        .map_err(|e| e.to_string())?;
+        if renew_existing {
+            let existing = windows_directory
+                .peers()
+                .find(|peer| peer.node_id == target_node_id)
+                .ok_or("selected peer does not have an existing pairing to renew")?;
+            if !matches!(existing.state, PairingState::Active) {
+                return Err("revoked peer cannot be reactivated by pairing renewal".to_owned());
+            }
+            // A different Windows account may see the public directory but
+            // cannot decrypt the original DPAPI bundle. Never let it replace
+            // that user's live trust record.
+            store
+                .load_control_credential(&existing.credential_handle)
+                .map_err(|_| "当前账号无法解密旧配对；请用原配对账号更新证书。".to_owned())?;
+            windows_directory = replace_peer_record(local_node_id, &windows_directory, new_record)?;
+        } else {
+            windows_directory
+                .add(new_record)
+                .map_err(|e| e.to_string())?;
+        }
 
         let mut android_directory =
             PairedPeerDirectory::new(target_node_id).map_err(|e| e.to_string())?;
@@ -89,24 +106,53 @@ pub(crate) fn create_invitation(
         .map_err(|e| e.to_string())?;
         let mut invitation_bytes = invitation.encode().map_err(|e| e.to_string())?;
 
-        store
-            .put_credential(&windows_handle, &windows_bundle_bytes)
-            .map_err(|e| e.to_string())?;
+        let written = match write_invitation(target_node_id, &invitation_bytes) {
+            Ok(path) => path,
+            Err(error) => {
+                invitation_bytes.fill(0);
+                return Err(error);
+            }
+        };
+        if let Err(error) = store.put_credential(&windows_handle, &windows_bundle_bytes) {
+            let _ = store.remove_credential(&windows_handle);
+            let _ = fs::remove_file(&written);
+            invitation_bytes.fill(0);
+            return Err(error.to_string());
+        }
         if let Err(error) = store.commit_directory(&windows_directory) {
             let _ = store.remove_credential(&windows_handle);
+            let _ = fs::remove_file(&written);
             invitation_bytes.fill(0);
             return Err(error.to_string());
         }
         control.attach_pairing_store(store.clone())?;
-        let written = write_invitation(target_node_id, &invitation_bytes);
         invitation_bytes.fill(0);
-        // A write failure leaves the local pairing auditable; a duplicate invitation
-        // for the same peer is deliberately rejected.
-        written
+        Ok(written)
     })();
     windows_bundle_bytes.fill(0);
     android_bundle_bytes.fill(0);
     result
+}
+
+fn replace_peer_record(
+    local_node_id: NodeId,
+    existing: &PairedPeerDirectory,
+    record: PairedPeerRecord,
+) -> Result<PairedPeerDirectory, String> {
+    let Some(previous) = existing.peers().find(|peer| peer.node_id == record.node_id) else {
+        return Err("selected peer does not have an existing pairing to renew".to_owned());
+    };
+    if !matches!(previous.state, PairingState::Active) {
+        return Err("revoked peer cannot be reactivated by pairing renewal".to_owned());
+    }
+    let mut replacement = PairedPeerDirectory::new(local_node_id).map_err(|e| e.to_string())?;
+    for peer in existing.peers() {
+        if peer.node_id != record.node_id {
+            replacement.add(peer.clone()).map_err(|e| e.to_string())?;
+        }
+    }
+    replacement.add(record).map_err(|e| e.to_string())?;
+    Ok(replacement)
 }
 
 struct IssuedIdentities {
@@ -196,10 +242,12 @@ fn write_invitation(target: NodeId, bytes: &[u8]) -> Result<PathBuf, String> {
         let path = downloads.join(name);
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
-                file.write_all(bytes)
-                    .map_err(|e| format!("cannot write invitation: {e}"))?;
-                file.sync_all()
-                    .map_err(|e| format!("cannot flush invitation: {e}"))?;
+                let written = file.write_all(bytes).and_then(|_| file.sync_all());
+                drop(file);
+                if let Err(error) = written {
+                    let _ = fs::remove_file(&path);
+                    return Err(format!("cannot write invitation: {error}"));
+                }
                 return Ok(path);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -226,6 +274,62 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn explicit_pair_renewal_replaces_only_the_selected_peer() {
+        let local = NodeId::new();
+        let target = NodeId::new();
+        let other = NodeId::new();
+        let record = |node, name: &str, value: u8| {
+            PairedPeerRecord::new(
+                node,
+                name,
+                "peer.capyio.test",
+                CredentialHandle::new(format!(
+                    "windows-dpapi:{}",
+                    format!("{value:02x}").repeat(32)
+                ))
+                .unwrap(),
+                CertificateFingerprint::new([value; 32]).unwrap(),
+                100,
+            )
+            .unwrap()
+        };
+        let mut original = PairedPeerDirectory::new(local).unwrap();
+        original.add(record(target, "old", 1)).unwrap();
+        original.add(record(other, "other", 2)).unwrap();
+        let updated = replace_peer_record(local, &original, record(target, "new", 3)).unwrap();
+        assert_eq!(updated.peers().count(), 2);
+        assert_eq!(
+            updated
+                .peers()
+                .find(|peer| peer.node_id == target)
+                .unwrap()
+                .display_name,
+            "new"
+        );
+        assert_eq!(
+            updated
+                .peers()
+                .find(|peer| peer.node_id == other)
+                .unwrap()
+                .display_name,
+            "other"
+        );
+        assert_eq!(
+            original
+                .peers()
+                .find(|peer| peer.node_id == target)
+                .unwrap()
+                .display_name,
+            "old"
+        );
+        assert!(
+            replace_peer_record(local, &original, record(NodeId::new(), "unknown", 4)).is_err()
+        );
+        original.revoke(target, 101).unwrap();
+        assert!(replace_peer_record(local, &original, record(target, "resurrect", 5)).is_err());
+    }
 
     #[test]
     fn newly_issued_pair_authenticates_in_both_dial_directions() {

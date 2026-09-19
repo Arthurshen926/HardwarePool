@@ -18,8 +18,9 @@ peer-to-peer or public-release claim.
   distinguishes it from live authenticated control status. Reverse dialing
   is an explicit Settings action, not implicit trust from the peer list.
 - New pairing invitations issue role-neutral control leaves (both client and
-  server TLS EKUs). Existing pairs are unchanged and need explicit rotation
-  before reverse dialing.
+  server TLS EKUs). Existing pairs are unchanged until the user explicitly
+  selects renewal, confirms the interruption, and imports the new invitation
+  on Android; the current Windows process must decrypt the old DPAPI bundle.
 - Windows now has an opt-in, 20-second single-peer inbound control diagnostic
   (`--verify-paired-control-listener`) that pins the selected peer, exchanges
   catalogs and heartbeats, then closes. It remains separate from the desktop
@@ -39,6 +40,9 @@ peer-to-peer or public-release claim.
   check. A visible peer record alone is not proof that the process token can
   decrypt its DPAPI bundle; an unreadable bundle produces a concrete account
   recovery message rather than a misleading IP/certificate instruction.
+- Windows Settings also offers explicit same-Node pairing renewal. This is a
+  manual interruption, not automatic key rotation; the old Y700 pair has not
+  been changed during this run.
 - `scripts/build_windows_desktop_debug.ps1` uses Tauri's embedded-UI build.
   Plain `cargo build -p capyio-desktop` produces a development executable that
   tries `127.0.0.1:1420` and is not a standalone user-test artifact.

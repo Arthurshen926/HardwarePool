@@ -108,6 +108,7 @@ pub fn create_pairing_invitation_cli(
         NodeId::from_str(target_node_id)
             .map_err(|_| "target Node ID must be a canonical UUID".to_owned())?,
         target_display_name,
+        false,
     )
 }
 
@@ -1870,6 +1871,8 @@ struct PeerControlRequest {
 struct PairingInvitationRequest {
     node_id: String,
     display_name: String,
+    #[serde(default)]
+    renew_existing: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2098,6 +2101,26 @@ fn create_pairing_invitation(
 ) -> Result<String, String> {
     let target_node_id = NodeId::from_str(&request.node_id)
         .map_err(|_| "target Node ID must be a canonical UUID".to_owned())?;
+    if request.renew_existing {
+        if state
+            .control_links
+            .lock()
+            .map_err(|_| "control-link lock poisoned")?
+            .get(&target_node_id)
+            .is_some_and(ControlLinkController::is_active)
+        {
+            return Err("更新配对前请先断开该设备的现有控制连接".to_owned());
+        }
+        if state
+            .paired_listener
+            .lock()
+            .map_err(|_| "listener lock poisoned")?
+            .as_ref()
+            .is_some_and(|listener| listener.peer_id == target_node_id)
+        {
+            return Err("更新配对前请先停止该设备的入站监听".to_owned());
+        }
+    }
     let (local_node_id, local_display_name) = {
         let node = state
             .node
@@ -2119,6 +2142,7 @@ fn create_pairing_invitation(
         &local_display_name,
         target_node_id,
         &request.display_name,
+        request.renew_existing,
     )
     .map(|path| path.to_string_lossy().into_owned())
 }

@@ -147,6 +147,8 @@ const pairingTargetNodeId = ref("");
 const pairingTargetName = ref("");
 const pairingBusy = ref(false);
 const pairingMessage = ref("");
+const renewExistingPair = ref(false);
+const renewPairAcknowledged = ref(false);
 const backgroundWaitingEnabled = ref(false);
 const backgroundWaitingBusy = ref(false);
 const backgroundWaitingMessage = ref("");
@@ -249,11 +251,15 @@ function openAndroidNativeDiagnostics(): void {
 
 async function createPairingInvitation(): Promise<void> {
   if (pairingBusy.value) return;
+  if (renewExistingPair.value && !renewPairAcknowledged.value) {
+    pairingMessage.value = "更新现有配对前，请先确认中断说明。";
+    return;
+  }
   pairingBusy.value = true;
   pairingMessage.value = "";
   try {
-    const path = await api.createPairingInvitation(pairingTargetNodeId.value.trim(), pairingTargetName.value.trim());
-    pairingMessage.value = `邀请已保存到 ${path}。把该文件发送到目标 Android 设备并在 CapyIO 设置中导入；导入后删除文件。`;
+    const path = await api.createPairingInvitation(pairingTargetNodeId.value.trim(), pairingTargetName.value.trim(), renewExistingPair.value);
+    pairingMessage.value = `${renewExistingPair.value ? '旧配对已更新；两端控制连接会暂时中断。' : ''}邀请已保存到 ${path}。把该文件发送到目标 Android 设备并在 CapyIO 设置中导入；导入后删除文件。`;
     await refreshPairedPeers();
     await refreshSnapshot();
   } catch (error) { pairingMessage.value = normalizeError(error); }
@@ -359,6 +365,17 @@ async function checkCurrentPairedCredential(): Promise<void> {
     credentialCheckMessage.value = "当前进程可以读取该设备的配对凭据；连接仍需对端证书匹配。";
   } catch (error) { credentialCheckMessage.value = normalizeError(error); }
   finally { credentialCheckBusy.value = false; }
+}
+
+function preparePairRenewal(): void {
+  const peer = activePairedPeers.value.find(item => item.nodeId === manualControlNodeId.value);
+  if (!peer) return;
+  pairingTargetNodeId.value = peer.nodeId;
+  pairingTargetName.value = peer.displayName;
+  renewExistingPair.value = true;
+  renewPairAcknowledged.value = false;
+  pairingMessage.value = "已填入所选设备；确认中断说明后才能生成更新邀请。";
+  document.getElementById("pairing-title")?.scrollIntoView({ behavior: "smooth" });
 }
 
 async function refreshBackgroundWaiting(): Promise<void> {
@@ -1105,6 +1122,7 @@ function refreshSnapshot(): void {
         <p v-if="pairedPeersError" role="alert">{{ pairedPeersError }}</p>
         <button class="ghost-button" type="button" @click="refreshPairedPeers">刷新已配对设备</button>
         <button class="ghost-button" type="button" :disabled="!manualControlNodeId || credentialCheckBusy" @click="checkCurrentPairedCredential">检查当前账号配对凭据</button>
+        <button class="ghost-button" type="button" :disabled="!manualControlNodeId || manualControlBusy" @click="preparePairRenewal">为所选设备更新配对</button>
         <p role="status" aria-live="polite">{{ credentialCheckMessage }}</p>
         <p v-if="!activePairedPeers.length">尚无可连接的配对设备。请先在下方生成邀请，并在 Android 中导入；保存地址不能代替配对。</p>
         <form v-else class="connection-profile-form" @submit.prevent="connectManualControlEndpoint">
@@ -1187,7 +1205,10 @@ function refreshSnapshot(): void {
           <label>新设备备注名（不是上方已配对设备）
             <input v-model="pairingTargetName" required maxlength="128" autocomplete="off" placeholder="例如 Y700 平板">
           </label>
-          <button class="primary-button" type="submit" :disabled="pairingBusy">{{ pairingBusy ? '正在签发…' : '生成配对邀请' }}</button>
+          <label class="checkbox-row"><input v-model="renewExistingPair" type="checkbox" :disabled="pairingBusy"> 更新同一 Node ID 的现有配对</label>
+          <p v-if="renewExistingPair">仅在两端确实是同一设备时使用。Windows 当前账号必须能解密旧凭据；签发后旧连接会中断，必须立即在平板导入新邀请才能恢复。不会自动替换平板证书。</p>
+          <label v-if="renewExistingPair" class="checkbox-row"><input v-model="renewPairAcknowledged" type="checkbox" :disabled="pairingBusy"> 我已确认旧连接会暂时中断，并会在平板导入新邀请</label>
+          <button class="primary-button" type="submit" :disabled="pairingBusy || (renewExistingPair && !renewPairAcknowledged)">{{ pairingBusy ? '正在签发…' : renewExistingPair ? '更新配对并生成邀请' : '生成配对邀请' }}</button>
         </form>
         <p v-if="pairingMessage" role="status" aria-live="polite">{{ pairingMessage }}</p>
       </section>

@@ -44,6 +44,10 @@ initiate an authenticated control/catalog Session for a newly issued pair;
 Windows reuses its ordinary live control worker for either direction. This
 does not provide automatic rendezvous or resolve simultaneous dials.
 
+ADR 1485 permits an explicit, current-account-checked renewal of an old
+single-role pair. It keeps the existing Node ID but replaces its pinned leaf
+only after a deliberate local Settings action and Android invitation import.
+
 ## 1. Architecture objective
 
 CapyIO uses a modular-monolith Node Runtime with selectively isolated Adapters.

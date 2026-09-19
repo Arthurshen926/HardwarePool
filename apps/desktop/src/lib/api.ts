@@ -362,8 +362,8 @@ class TauriCapyIOApi implements CapyIOApi {
   connectPairedPeerAt(nodeId: string, host: string, port: number): Promise<void> {
     return invoke("connect_paired_peer_at", { request: { nodeId, host, port } });
   }
-  createPairingInvitation(nodeId: string, displayName: string): Promise<string> {
-    return invoke<string>("create_pairing_invitation", { request: { nodeId, displayName } });
+  createPairingInvitation(nodeId: string, displayName: string, renewExisting = false): Promise<string> {
+    return invoke<string>("create_pairing_invitation", { request: { nodeId, displayName, renewExisting } });
   }
   importPairingInvitation(): Promise<void> { return Promise.reject(new Error("请在 Android 端导入配对邀请。")); }
   disconnectPeer(nodeId: string): Promise<void> { return invoke("disconnect_peer", { request: { nodeId } }); }

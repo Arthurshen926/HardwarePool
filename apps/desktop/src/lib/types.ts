@@ -439,7 +439,7 @@ export interface CapyIOApi {
   startPairedListener(nodeId: string, bindHost: string, port: number): Promise<number>;
   stopPairedListener(): Promise<void>;
   disconnectPeer(nodeId: string): Promise<void>;
-  createPairingInvitation(nodeId: string, displayName: string): Promise<string>;
+  createPairingInvitation(nodeId: string, displayName: string, renewExisting?: boolean): Promise<string>;
   importPairingInvitation(): Promise<void>;
   getDisplaySenderState(): Promise<UiDisplaySenderState | null>;
   startDisplaySender(): Promise<UiDisplaySenderState | null>;
