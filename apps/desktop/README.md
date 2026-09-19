@@ -41,5 +41,19 @@ The result is `target/release/capyio-desktop.exe`. Tauri bundle generation is
 disabled until signing, installer ownership, upgrade and rollback policy are
 defined.
 
+For a directly runnable debug EXE, build the shared frontend first, then embed
+it in the Tauri host:
+
+```text
+pnpm --filter @capyio/desktop build
+cargo build --offline -p capyio-desktop --bin capyio-desktop --features tauri/custom-protocol
+```
+
+Launch `target/debug/capyio-desktop.exe` only after that build. A plain
+`cargo build -p capyio-desktop` leaves the debug host configured for the Vite
+development URL (`127.0.0.1:1420`); without Vite, the window reports that
+localhost refused the connection. `scripts/build_integrated_test_package.ps1`
+uses the embedded build for its test package.
+
 See `docs/adr/1400-share-vue-tauri-ui-across-platform-hosts.md` and
 `docs/plans/active/ANDROID-A01-unified-node-and-ui.md`.

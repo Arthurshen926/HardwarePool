@@ -14,8 +14,10 @@ try {
     $env:CAPYIO_BUILD_TIME = [DateTime]::UtcNow.ToString('o')
     & pnpm --filter '@capyio/desktop' build
     if ($LASTEXITCODE -ne 0) { throw 'Shared UI build failed.' }
-    & cargo build --offline -p capyio-desktop -p capyio-remote-touchpad-adapter -p capyio-vcamdroid-adapter -p capyio-windows-camera-mf --bin capyio-desktop --bin capyio-ptp-adb-lab --bin capyio-avc-lab-receiver --bin capyio-camera-session-host
-    if ($LASTEXITCODE -ne 0) { throw 'Windows application build failed.' }
+    & cargo build --offline -p capyio-desktop --bin capyio-desktop --features tauri/custom-protocol
+    if ($LASTEXITCODE -ne 0) { throw 'Embedded Windows application build failed.' }
+    & cargo build --offline -p capyio-remote-touchpad-adapter -p capyio-vcamdroid-adapter -p capyio-windows-camera-mf --bin capyio-ptp-adb-lab --bin capyio-avc-lab-receiver --bin capyio-camera-session-host
+    if ($LASTEXITCODE -ne 0) { throw 'Windows helper build failed.' }
     $revision = (& git rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve source revision.' }
     $dirty = [bool](& git diff --name-only HEAD)
@@ -33,7 +35,7 @@ try {
         sourceRevision = $revision
         trackedChanges = $dirty
         builtAtUtc = [DateTime]::UtcNow.ToString('o')
-        configuration = 'debug-local-test'
+        configuration = 'debug-local-test-embedded-ui'
         artifacts = @($artifacts)
         prerequisites = @('Windows WebView2', 'Android SDK adb configured through CAPYIO_ADB or ANDROID_HOME or ANDROID_SDK_ROOT', 'One authorized Android device for camera/touchpad', 'Existing CapyIO audio service and drivers for system audio', 'Interactive UAC approval for the system-camera Broker', 'Administrator token for installed VHF touchpad')
         limitations = @('System camera requires separately deployed CapyIO COM source and Global mapping privileges', 'No drivers or Android APK included', 'Not a production installer')

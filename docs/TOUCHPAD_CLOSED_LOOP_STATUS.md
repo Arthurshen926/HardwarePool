@@ -1,5 +1,33 @@
 # Touchpad closed-loop status — 2026-09-18
 
+## 2026-09-19 debug-launch and gesture transport follow-up
+
+The reported `127.0.0.1` refusal was reproduced as a build-mode mismatch:
+the Tauri debug configuration points at the Vite development server, while a
+plain Cargo-built EXE does not embed the frontend. Rebuilding the shared UI and
+`capyio-desktop` with `tauri/custom-protocol` produced a standalone debug EXE
+(SHA-256 `BC052B4616CBED7121513577439847C3A6D1BC904E1DE7676716A0B2FEAC3CF5`).
+Its real elevated window loaded the Settings page and the persisted Lenovo Y700
+pairing instead of an HTTP refusal. The integrated-test package script now uses
+the same embedded-UI feature for the desktop binary; this script change was
+syntax-checked, not followed by a full package rebuild while the running EXE
+was in use.
+
+An authorized Android-to-Windows paired touchpad data gate then opened a fresh
+consented Route and the immersive Android surface. A WebView touch-injection
+matrix delivered one-finger tap/move, two-finger tap/vertical pan, three-finger
+horizontal swipe and four-finger horizontal swipe. Each produced the expected
+one-to-four active contacts, advancing Source sequence and an empty released
+frame; the pinned mTLS/VHF receiver gate stayed live and ended with
+`CAPYIO_TOUCHPAD_DATA_PASSED`. Local lab output is under
+`target/lab-evidence/CAPY-INTEGRATED-touchpad-gestures-all.txt`. This is
+transport/lifecycle evidence, **not** proof that Windows generated a click,
+right-click, wheel event, desktop switch or haptic effect. A further targeted
+Windows-visible-effect run could not be completed from the automation token:
+starting a new elevated test process failed before launch with `0xc0000142`,
+and the already elevated GUI did not accept automated edit-field input. Those
+user-visible gesture outcomes remain open.
+
 ## Desktop pairing refresh and certificate-error follow-up
 
 The user's settings screenshot confirms the debug desktop executable and the
