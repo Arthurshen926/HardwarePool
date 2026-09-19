@@ -35,6 +35,10 @@ peer-to-peer or public-release claim.
   discovery. The Y700's old pairing lacks dual-role EKU.
 - The Windows Settings page no longer confuses the first-pairing name field
   with the existing paired-device selector.
+- Windows Settings now has an explicit current-account pairing-credential
+  check. A visible peer record alone is not proof that the process token can
+  decrypt its DPAPI bundle; an unreadable bundle produces a concrete account
+  recovery message rather than a misleading IP/certificate instruction.
 - `scripts/build_windows_desktop_debug.ps1` uses Tauri's embedded-UI build.
   Plain `cargo build -p capyio-desktop` produces a development executable that
   tries `127.0.0.1:1420` and is not a standalone user-test artifact.
@@ -54,6 +58,16 @@ peer-to-peer or public-release claim.
 - The Windows persistent inbound slice passed desktop Cargo check/tests,
   shared UI typecheck and a synthetic reverse-control loopback with three
   bidirectional heartbeat rounds. It has not passed a physical Y700 dial.
+- The integrated debug APK (SHA-256
+  `1B5FF5A4757421B3B88B1024A67F0E8E3888F807D932DA66359081BBD8D7C322`)
+  was cover-installed on the previously authorized TB323FU without clearing
+  app data. Its WebView reported one retained paired Windows Node, a ready
+  pairing store, a live control listener on 43193 and the new Android dial
+  bridge. Windows TCP reachability to 43193 succeeded. No reverse dial was
+  attempted against the old single-role credential. The sandbox process SID
+  differs from the user's paired Windows SID; its control CLI cannot decrypt
+  the user's DPAPI bundle, which is an execution-account limit rather than a
+  TLS or network failure.
 - On the authorized Lenovo TB323FU, the updated APK installed successfully.
   Its control listener bound `0.0.0.0:43193` after launch and again after an
   app force-stop/relaunch. Windows TCP reachability to that port was true.

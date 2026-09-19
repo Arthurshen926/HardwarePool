@@ -71,6 +71,7 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
     if (encoded.length > 16384) throw new Error("已配对设备列表过大");
     return parsePairedPeers(JSON.parse(encoded));
   }
+  checkPairedCredential(): Promise<void> { return this.readOnly(); }
   async getDiscoveryCandidates() { return []; }
   async getDiscoveryInterfaces() { return []; }
   connectDiscoveredPeer(): Promise<void> { return this.readOnly(); }
@@ -352,6 +353,9 @@ class TauriCapyIOApi implements CapyIOApi {
   async getResourceRequests() { return []; }
   async resolveResourceRequest(): Promise<void> { throw new Error("本机尚未提供资源授权请求入口"); }
   async getPairedPeers() { return parsePairedPeers(await invoke("get_paired_peers")); }
+  checkPairedCredential(nodeId: string): Promise<void> {
+    return invoke("check_paired_credential", { request: { nodeId } });
+  }
   async getDiscoveryCandidates() { return parseDiscoveryCandidates(await invoke("get_discovery_candidates")); }
   async getDiscoveryInterfaces() { return parseDiscoveryInterfaces(await invoke("get_discovery_interfaces")); }
   connectDiscoveredPeer(nodeId: string): Promise<void> { return invoke("connect_discovered_peer", { request: { nodeId } }); }

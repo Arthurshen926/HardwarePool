@@ -1773,6 +1773,44 @@ fn get_paired_peers(state: State<'_, AppState>) -> Result<Vec<UiPairedPeer>, Str
     Ok(paired_peer_metadata(&control))
 }
 
+#[tauri::command]
+fn check_paired_credential(
+    request: PeerControlRequest,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let peer_id = NodeId::from_str(&request.node_id)
+        .map_err(|_| "peer Node ID must be a canonical UUID".to_owned())?;
+    let (store, handle) = {
+        let mut control = state
+            .control_plane
+            .lock()
+            .map_err(|_| "control-plane state lock poisoned".to_owned())?;
+        control.refresh_pairing_directory()?;
+        let peer = control
+            .paired_peers
+            .peers()
+            .find(|peer| peer.node_id == peer_id && matches!(peer.state, PairingState::Active))
+            .ok_or("selected peer is not actively paired")?;
+        (
+            control
+                .pairing_store
+                .clone()
+                .ok_or("pairing store is unavailable")?,
+            peer.credential_handle.clone(),
+        )
+    };
+    verify_credential_readable(&store, &handle)
+}
+
+fn verify_credential_readable(
+    store: &WindowsPairingStore,
+    handle: &capyio_pairing::CredentialHandle,
+) -> Result<(), String> {
+    store.load_control_credential(handle)
+        .map(|_| ())
+        .map_err(|_| "当前进程账号无法读取该设备的配对凭据；请使用原配对账号运行 CapyIO，或在当前账号重新配对。".to_owned())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UiDiscoveryCandidate {
@@ -3217,6 +3255,7 @@ pub fn run() {
             start_paired_listener,
             stop_paired_listener,
             get_paired_peers,
+            check_paired_credential,
             disconnect_peer,
             stop_discovery,
             set_route,
@@ -3995,6 +4034,11 @@ mod tests {
             )
             .expect("active paired manual dial plan");
         assert_eq!(manual.candidate.endpoint.to_string(), "100.110.59.35:42095");
+        assert!(
+            verify_credential_readable(&store, &manual.candidate.credential_handle)
+                .unwrap_err()
+                .contains("当前进程账号无法读取")
+        );
         assert_eq!(manual.candidate.instance_nonce, 0);
         assert!(
             control

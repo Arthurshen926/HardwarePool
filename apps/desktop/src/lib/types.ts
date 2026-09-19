@@ -430,6 +430,7 @@ export interface CapyIOApi {
   getResourceRequests(): Promise<UiResourceRequest[]>;
   resolveResourceRequest(routeId: string, allow: boolean): Promise<void>;
   getPairedPeers(): Promise<UiPairedPeer[]>;
+  checkPairedCredential(nodeId: string): Promise<void>;
   getDiscoveryCandidates(): Promise<UiDiscoveryCandidate[]>;
   getDiscoveryInterfaces(): Promise<UiDiscoveryInterface[]>;
   connectDiscoveredPeer(nodeId: string): Promise<void>;

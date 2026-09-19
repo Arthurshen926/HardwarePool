@@ -7,6 +7,11 @@ the TCP source address as trust. Rejected handshakes do not admit a peer or
 grant a Route. The Android WebView sees only endpoint hints and bounded status,
 never private keys or credential bundles.
 
+The Windows current-account credential check only attempts DPAPI decryption
+of the selected active peer's bundle and returns a bounded ready/error result;
+it never serializes key material to the WebView. A public pairing record is
+not evidence that the current process token owns the protected credential.
+
 ADR 1473 binds a separate touchpad TLS 1.3 connection to the exact paired leaf,
 Session, Route, Source/Sink, Stream, epoch and finite grant expiry. Endpoint
 offers may change only the port on the authenticated control peer's address.
