@@ -172,6 +172,31 @@ zero cancellations; the integrated touchpad state advanced beyond sequence
 1900 and returned to an empty contact set after release. This is one short
 physical acceptance sample on the Y700 with conflicting system gestures
 disabled, not an unrestricted-device or statistical success-rate claim.
+
+A later repeat with the rebuilt Windows EXE and installed Y700 APK again
+triggered the expected Windows four-finger action. Android's bounded native
+input counters reached four pointers with zero cancellations. The observed
+control socket was Windows ephemeral port to Android 43193, and the touchpad
+data socket was Windows ephemeral port to Android's temporary data port. This
+repeat therefore confirms a Windows-initiated touchpad Route, **not** the
+new listener/dial arbitration on a reverse connection. After continued use,
+the Android touchpad state became `failed` with empty contacts while the
+control connection remained authenticated and the data socket had closed.
+The five-minute single-use consent grant and non-renewing lease in ADR 1472
+and the security model are consistent with that transition, but the exact
+worker error was not surfaced in the UI, so this is not proof that expiry was
+its sole cause. The remote-resource page now provides a prominent stop action
+while a Route is active and explains the current five-minute authorization
+limit. A separate detail-page bug was found: while waiting for tablet approval,
+the Windows view did not poll the accepted Route, so the button could remain
+"Apply and use" even after the tablet touchpad became active. The detail view
+now refreshes its catalog while open. The Android fullscreen surface reserves
+a deliberate stationary five-finger two-second hold to release contacts, stop
+the local touchpad Source and leave fullscreen without a visible button. These
+UI changes passed build and gesture-helper tests, but still need physical
+validation after installing the new APK/replacing the running Windows EXE.
+Continuous-use renewal remains future work.
+
 - First-time pairing is still an offline `.cpi` invitation, not a PIN/QR
   confirmation flow. New invitations issue dual-role control leaves, but
   existing asymmetric pairs require explicit re-enrollment.

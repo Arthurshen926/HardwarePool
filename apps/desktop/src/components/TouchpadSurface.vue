@@ -2,11 +2,12 @@
 import { onMounted, onUnmounted, ref, watch } from "vue";
 
 import type { TouchpadControlUpdate, UiTouchpadContact, UiTouchpadState } from "../lib/types";
+import { fiveFingerExitHoldState, TOUCHPAD_EXIT_HOLD_MS } from "../lib/touchpadExitGesture";
 
 const props = withDefaults(defineProps<{ state: UiTouchpadState; disabled: boolean; immersive?: boolean }>(), {
   immersive: false,
 });
-const emit = defineEmits<{ update: [value: TouchpadControlUpdate] }>();
+const emit = defineEmits<{ update: [value: TouchpadControlUpdate]; exit: [] }>();
 
 const visibleContacts = ref<UiTouchpadContact[]>([]);
 const pointerSlots = new Map<number, number>();
@@ -23,6 +24,34 @@ let priorTapX = 0;
 let priorTapY = 0;
 let dragFeedbackSent = false;
 let primaryMaxContacts = 0;
+let exitHoldOrigin: UiTouchpadContact[] | null = null;
+let exitHoldTimer: ReturnType<typeof setTimeout> | null = null;
+let exitHoldCancelled = false;
+
+function clearExitHold(): void {
+  if (exitHoldTimer !== null) clearTimeout(exitHoldTimer);
+  exitHoldTimer = null;
+  exitHoldOrigin = null;
+}
+
+function updateExitHold(): void {
+  if (!props.immersive || props.disabled) return;
+  const status = fiveFingerExitHoldState(visibleContacts.value, exitHoldOrigin);
+  if (status === "idle") {
+    clearExitHold();
+    exitHoldCancelled = false;
+  } else if (status === "cancel") {
+    clearExitHold();
+    exitHoldCancelled = true;
+  } else if (status === "arm" && !exitHoldCancelled) {
+    exitHoldOrigin = visibleContacts.value.map(contact => ({ ...contact }));
+    exitHoldTimer = setTimeout(() => {
+      if (fiveFingerExitHoldState(visibleContacts.value, exitHoldOrigin) !== "hold") return;
+      cancelAll();
+      emit("exit");
+    }, TOUCHPAD_EXIT_HOLD_MS);
+  }
+}
 
 function begin(event: PointerEvent): void {
   if (props.disabled || pointerSlots.has(event.pointerId) || pointerSlots.size >= 5) return;
@@ -51,14 +80,26 @@ function cancelPointer(event: PointerEvent): void {
   event.preventDefault();
   pointerSlots.delete(event.pointerId);
   visibleContacts.value = visibleContacts.value.filter((contact) => contact.contactId !== slot);
+  updateExitHold();
   if (event.pointerId === primaryPointerId) primaryPointerId = null;
   priorTapAt = 0;
   flushImmediately();
 }
 
 function move(event: PointerEvent): void {
-  if (!pointerSlots.has(event.pointerId)) return;
+  const slot = pointerSlots.get(event.pointerId);
+  if (slot === undefined) return;
   event.preventDefault();
+  if (exitHoldOrigin !== null) {
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const contacts = visibleContacts.value.map(contact => contact.contactId === slot
+      ? { ...contact, x: normalize(event.clientX - rect.left, rect.width), y: normalize(event.clientY - rect.top, rect.height) }
+      : contact);
+    if (fiveFingerExitHoldState(contacts, exitHoldOrigin) === "cancel") {
+      clearExitHold();
+      exitHoldCancelled = true;
+    }
+  }
   if (event.timeStamp < suppressMovesUntil) return;
   maybeSignalDrag(event);
   updateContact(event, false);
@@ -71,6 +112,7 @@ function end(event: PointerEvent): void {
   maybeSignalTap(event);
   pointerSlots.delete(event.pointerId);
   visibleContacts.value = visibleContacts.value.filter((contact) => contact.contactId !== slot);
+  updateExitHold();
   flushImmediately();
 }
 
@@ -106,6 +148,8 @@ function maybeSignalTap(event: PointerEvent): void {
 }
 
 function cancelAll(): void {
+  clearExitHold();
+  exitHoldCancelled = false;
   if (pointerSlots.size === 0 && visibleContacts.value.length === 0) return;
   pointerSlots.clear();
   visibleContacts.value = [];
@@ -115,6 +159,8 @@ function cancelAll(): void {
 }
 
 function clearLocalState(): void {
+  clearExitHold();
+  exitHoldCancelled = false;
   suppressMovesUntil = 0;
   if (pendingFrame !== null) cancelAnimationFrame(pendingFrame);
   pendingFrame = null;
@@ -136,6 +182,7 @@ function updateContact(event: PointerEvent, immediate: boolean): void {
   const next = visibleContacts.value.filter((contact) => contact.contactId !== slot);
   next.push({ contactId: slot, x, y, pressure });
   visibleContacts.value = next.sort((left, right) => left.contactId - right.contactId);
+  updateExitHold();
   if (immediate) flushImmediately();
   else scheduleFrame();
 }
@@ -185,6 +232,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  clearExitHold();
   window.removeEventListener("blur", cancelAll);
   document.removeEventListener("visibilitychange", handleVisibility);
   if (pendingFrame !== null) cancelAnimationFrame(pendingFrame);
@@ -209,7 +257,7 @@ onUnmounted(() => {
   >
     <div class="touchpad-surface__copy">
       <strong>{{ disabled ? "请先启动 Touchpad surface" : "1–5 指触控区域" }}</strong>
-      <span>完整触点帧 · sequence {{ state.sequence }}</span>
+      <span>{{ immersive ? "五指静止长按 2 秒退出并停止使用" : `完整触点帧 · sequence ${state.sequence}` }}</span>
     </div>
     <i
       v-for="contact in visibleContacts"

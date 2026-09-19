@@ -234,6 +234,14 @@ const pairingStatus = computed(() => ({ not_configured: "未配置凭据存储",
 const transportStatus = computed(() => ({ not_connected: "没有认证连接", connected: "已有认证连接", simulated: "模拟" })[controlPlane.value?.transportState ?? "not_connected"]);
 const catalogExchangeStatus = computed(() => ({ not_connected: "未交换目录", active: "正在交换目录", simulated: "模拟" })[controlPlane.value?.catalogExchangeState ?? "not_connected"]);
 const connectedPeerIds = computed(() => new Set((snapshot.value?.nodes ?? []).filter(node => !node.local && node.online).map(node => node.id)));
+const activeRemoteCapabilities = computed(() => {
+  const activeIds = new Set<string>();
+  for (const route of snapshot.value?.routes ?? []) {
+    if (route.active && route.sourceCapabilityId) activeIds.add(route.sourceCapabilityId);
+    if (route.active && route.sinkCapabilityId) activeIds.add(route.sinkCapabilityId);
+  }
+  return (snapshot.value?.capabilities ?? []).filter(capability => !capability.local && activeIds.has(capability.id));
+});
 const localBindings = computed(() => localResourceBindings(localNode.value?.id ?? null, realLocalCapabilities.value, quickActions.value));
 const visibleActions = computed(() => {
   const boundIds = new Set(Object.values(localBindings.value).map(action => action.id));
@@ -786,6 +794,15 @@ async function toggleRemoteCapabilityUse(): Promise<void> {
   finally { remoteUseBusy.value = false; }
 }
 
+async function stopRemoteCapabilityUse(capabilityId: string): Promise<void> {
+  if (remoteUseBusy.value) return;
+  remoteUseBusy.value = true;
+  errorMessage.value = "";
+  try { snapshot.value = await api.setRemoteCapabilityUse(capabilityId, false); }
+  catch (error) { errorMessage.value = normalizeError(error); }
+  finally { remoteUseBusy.value = false; }
+}
+
 async function resetDemo(): Promise<void> {
   loading.value = true;
   errorMessage.value = "";
@@ -833,6 +850,19 @@ async function drainTouchpadUpdates(): Promise<void> {
     if (pendingTouchpadUpdates.length > 0) void drainTouchpadUpdates();
     else touchpadBusy.value = false;
   }
+}
+
+async function exitImmersiveTouchpad(): Promise<void> {
+  if (!touchpadImmersive.value) return;
+  updateTouchpad({ contacts: [] });
+  try {
+    const updated = await api.invokeQuickAction("capyio.quick-action.android-touchpad", "stop");
+    quickActions.value = quickActions.value.map(action => action.id === updated.id ? updated : action);
+    touchpad.value = await api.getTouchpadState();
+  } catch (error) {
+    errorMessage.value = normalizeError(error);
+  }
+  await navigate("local");
 }
 
 async function startGamepadDsu(): Promise<void> {
@@ -940,7 +970,7 @@ onMounted(() => {
   void load().then(refreshPairedPeers).then(refreshPairedListenerStatus).then(refreshBackgroundWaiting).then(initializeAutomaticControlConnection);
   catalogPoll = setInterval(() => {
     void refreshResourceRequests();
-    if (!loading.value && !discoveryBusy.value && (view.value === 'settings' || view.value === 'remote')) void refreshCatalog();
+    if (!loading.value && !discoveryBusy.value && (view.value === 'settings' || view.value === 'remote' || view.value === 'capability')) void refreshCatalog();
   }, 2000);
   autoReconnectPoll = setInterval(() => {
     if (!loading.value && autoConnectPaired.value && snapshot.value?.backendMode === 'tauri_demo'
@@ -992,6 +1022,7 @@ function refreshSnapshot(): void {
       :disabled="false"
       immersive
       @update="updateTouchpad"
+      @exit="exitImmersiveTouchpad"
     />
     <template v-else>
     <header class="topbar">
@@ -1032,9 +1063,20 @@ function refreshSnapshot(): void {
       <p v-if="!androidNode && !realLocalCapabilities.length" class="info-panel">当前未探测到可发布的 Windows 宿主适配器资源。兼容 fixture 位于设置中的开发诊断，不会作为真实硬件显示。</p>
     </template>
     <template v-if="view === 'remote'">
+      <section v-if="activeRemoteCapabilities.length" class="info-panel" aria-labelledby="active-remote-use-title">
+        <h2 id="active-remote-use-title">正在使用的远程资源</h2>
+        <p>结束使用会通知对端停止数据通道并释放输入触点；无需返回资源详情页。触控板“允许本次”的初版授权最长 5 分钟，到期会自动停止。</p>
+        <ul class="discovery-candidate-list">
+          <li v-for="capability in activeRemoteCapabilities" :key="capability.id">
+            <strong>{{ capability.displayName }}</strong>
+            <small>{{ capability.nodeName }}</small>
+            <button class="ghost-button" type="button" :disabled="remoteUseBusy" @click="stopRemoteCapabilityUse(capability.id)">{{ remoteUseBusy ? '正在停止…' : '停止使用' }}</button>
+          </li>
+        </ul>
+      </section>
       <section v-if="androidNode" class="info-panel" aria-labelledby="paired-android-peers-title">
         <h2 id="paired-android-peers-title">已配对节点</h2>
-        <p>配对记录不是在线状态。当前控制连接：{{ transportStatus }}；Android 暂不支持从此页主动连接 Windows。</p>
+        <p>配对记录不是在线状态。当前控制连接：{{ transportStatus }}；从 Android 主动连接 Windows 请到设置页的已配对节点连接入口。</p>
         <p v-if="pairedPeersError" role="alert">{{ pairedPeersError }}</p>
         <p v-else-if="!activePairedPeers.length">尚无已配对节点。请到设置导入配对邀请。</p>
         <ul v-else class="discovery-candidate-list">
@@ -1074,7 +1116,7 @@ function refreshSnapshot(): void {
       </section>
       <section v-if="!realPeerGroups.length" class="info-panel empty-state">
         <h2>尚无真实远程资源目录</h2>
-        <p>{{ androidNode ? 'Android 当前广播本机节点并等待已配对设备认证连接；尚未提供从平板主动连接 Windows 或浏览 Windows 共享目录的能力。' : controlPlane?.discoveryState === 'listening' ? '局域网发现正在运行。发现候选不代表已认证；配对记录、证书校验和目录交换全部成功后才会显示连接。' : '尚未建立统一设备连接。可在设置中查看发现状态，或使用下方已有功能连接入口。' }}</p>
+        <p>{{ androidNode ? '尚未获得远程资源目录。可在设置中从平板连接已配对 Windows 节点，也可等待对端认证连接；连接后仍需对端选择共享资源。' : controlPlane?.discoveryState === 'listening' ? '局域网发现正在运行。发现候选不代表已认证；配对记录、证书校验和目录交换全部成功后才会显示连接。' : '尚未建立统一设备连接。可在设置中查看发现状态，或使用下方已有功能连接入口。' }}</p>
         <button class="ghost-button" type="button" @click="navigate('settings')">查看连接设置</button>
       </section>
       <CapabilityCatalog v-for="group in realPeerGroups" :key="group.node.id" :catalog-id="`peer-${group.node.id}`" :eyebrow="group.node.online ? '远程设备 · 在线' : '远程设备 · 离线目录'" :title="group.node.displayName" :description="group.node.online ? '资源状态来自已接纳目录；打开资源可申请 Route 与宿主端独占租约。' : '保留最后接纳的目录用于诊断；节点离线时不可发起新使用。'" :capabilities="group.capabilities" :busy-id="busyCapabilityId" @toggle="toggleCapability" @inspect="inspectCapability" />
@@ -1116,7 +1158,7 @@ function refreshSnapshot(): void {
       <div v-if="!selectedCatalogCapability.local" class="resource-detail-links" aria-label="远程资源控制">
         <button class="primary-button" type="button" :disabled="remoteUseBusy || !selectedCatalogNode?.online || selectedCatalogCapability.availability === 'offline'" @click="toggleRemoteCapabilityUse">{{ remoteUseBusy ? '正在协商…' : selectedRemoteCapabilityInUse ? '停止使用' : selectedRemoteCapabilityPending ? '取消申请' : '申请并使用' }}</button>
       </div>
-      <p v-if="!selectedCatalogCapability.local" class="resource-detail__notice">“申请并使用”会在当前认证连接上创建双方一致的 Route、取得宿主端独占租约并发送启动命令。初版仍由各功能适配器承载数据；没有兼容 Windows Sink 的资源会明确拒绝，不会伪装成功。</p>
+      <p v-if="!selectedCatalogCapability.local" class="resource-detail__notice">“申请并使用”会在当前认证连接上创建双方一致的 Route、取得宿主端独占租约并发送启动命令。触控板初版“允许本次”最长 5 分钟，过期后会自动停止并恢复为“申请并使用”；如需提前结束，请在授权有效时点“停止使用”。初版仍由各功能适配器承载数据；没有兼容 Windows Sink 的资源会明确拒绝，不会伪装成功。</p>
     </section>
     <section v-else-if="view === 'capability'" class="info-panel empty-state">
       <h2>资源已不可用</h2>
