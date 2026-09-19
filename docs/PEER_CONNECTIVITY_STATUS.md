@@ -31,11 +31,17 @@ peer-to-peer or public-release claim.
 - The rebuilt `target/debug/capyio-desktop.exe` loaded the embedded CapyIO
   interface without a local dev server. The paired-device selector visibly
   showed `Lenovo Y700`; the separate new-device remark field was empty.
+- With CapyIO foreground on the tablet, the existing control-only CLI gate
+  ran under the actual paired Windows account and reported
+  `CAPYIO_CONTROL_VERIFY_PASSED capabilities=2`. This covers pinned mTLS,
+  authenticated catalog exchange and one heartbeat without starting hardware.
+  Running the same gate under the isolated build account cannot decrypt the
+  user's DPAPI credential and is not evidence of a broken peer certificate.
 
 ## Not yet proved or implemented
 
-- This run did not complete an authenticated cross-device control connection
-  or physical touchpad Route. A reachable TCP port is not proof of mTLS.
+- This run did not complete a physical touchpad Route. The control-only gate
+  is not evidence of a working input data channel.
 - First-time pairing is still an offline `.cpi` invitation, not a PIN/QR
   confirmation flow. The current credential issuance remains asymmetric.
 - Windows is still primarily discovery receiver/control dialer; Android is
@@ -45,3 +51,7 @@ peer-to-peer or public-release claim.
 - If an address changes and multicast discovery is unavailable, the user
   still needs to provide a new endpoint. A preferred port is not a rendezvous
   service or overlay-network discovery mechanism.
+- The tablet listener exited when CapyIO was backgrounded without a published
+  Source; bringing the app forward restored it. A whole-node background
+  networking switch is not yet implemented, so automatic reconnect cannot be
+  promised while an idle, unshared Android node is backgrounded.
