@@ -25,6 +25,41 @@ prior desktop control session; this follow-up does **not** establish a new
 Windows Route or physical gesture success rate. Reconnect the same paired
 desktop UI to the Android app's current control port before that test.
 
+### Windows pairing identity mismatch
+
+A later user-launched elevated CapyIO window was verified to run the expected
+`target/debug/capyio-desktop.exe`, yet displayed the paired name `Android 设备`
+and attempted TLS with pinned peer certificate SHA-256 prefix `2f11b03f`.
+The readable pairing directory under the interactive user's
+`LOCALAPPDATA/CapyIO/Control/Pairing` instead names `Lenovo Y700` and pins
+prefix `0993fbf2`. These are distinct pairing records; an address, port or
+discovery refresh cannot reconcile them. The exact reason for the alternate
+store selection remains unverified because the elevated process environment
+and token are not readable from the sandboxed diagnostic terminal. Windows
+DPAPI also binds credential decryption to the protecting user identity.
+
+Settings now refreshes paired metadata on entry and offers an explicit refresh
+button. It exposes the current process SID and selected pairing-store directory
+without exposing credential bytes, allowing the elevated and ordinary windows
+to be compared directly. A truly different Windows identity must use the
+original account or complete a fresh target-bound pairing invitation in that
+identity; private keys must not be copied or automatically trusted. This is a
+diagnostic and recovery-path fix, not yet proof of a successful reconnect from
+the user's elevated window.
+
+The newly built standalone release EXE (SHA-256
+`2965E66D56140E251ED4DC2243FC09A8227E3892CD6A8275B7F3CB70BABBB053`)
+opened in a separate window and showed the `Lenovo Y700` pairing from the
+current user store, while the still-running elevated debug window continued
+to show `Android 设备`. This reinforces a process-identity/store difference;
+the release launch did not perform a TLS connection or VHF projection test.
+
+The default Windows store path is now obtained from the effective process
+user's `FOLDERID_LocalAppData` known folder instead of trusting an inherited
+`LOCALAPPDATA` environment variable. Explicit test-store construction is
+unchanged. This prevents a mismatched process token/environment from silently
+reading another profile's pairing metadata that its DPAPI identity cannot use.
+
 ### Tablet gesture and haptic follow-up
 
 The Lenovo Y700 user reported that most gestures work but the tablet's own

@@ -4,7 +4,6 @@
 //! credential files contain only DPAPI-protected opaque bytes.
 
 use std::{
-    env,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -19,7 +18,6 @@ use capyio_windows_credential_protection::{
 };
 use thiserror::Error;
 
-const LOCAL_APP_DATA: &str = "LOCALAPPDATA";
 const ROOT_COMPONENTS: [&str; 3] = ["CapyIO", "Control", "Pairing"];
 const DIRECTORY_FILE: &str = "peers-v1.json";
 const CREDENTIAL_DIRECTORY: &str = "credentials-v1";
@@ -33,9 +31,13 @@ pub struct WindowsPairingStore {
 }
 
 impl WindowsPairingStore {
+    /// The current process's selected store location, for non-secret UI diagnostics.
+    pub fn directory_path(&self) -> &Path {
+        &self.root
+    }
+
     pub fn default_for_user(local_node_id: NodeId) -> Result<Self, PairingStoreError> {
-        let base = env::var_os(LOCAL_APP_DATA).ok_or(PairingStoreError::LocalAppDataUnavailable)?;
-        Self::from_local_app_data(Path::new(&base), local_node_id)
+        Self::from_local_app_data(&current_user_local_app_data()?, local_node_id)
     }
 
     pub fn from_local_app_data(
@@ -143,6 +145,45 @@ impl WindowsPairingStore {
             .join(CREDENTIAL_DIRECTORY)
             .join(format!("{name}.dpapi")))
     }
+}
+
+#[cfg(windows)]
+fn current_user_local_app_data() -> Result<PathBuf, PairingStoreError> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, ptr};
+    use windows_sys::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath},
+    };
+
+    let mut raw = ptr::null_mut();
+    // SAFETY: null token selects the effective process user's known folder;
+    // the returned COM allocation is freed below even if its content is invalid.
+    let status =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, ptr::null_mut(), &mut raw) };
+    if status < 0 || raw.is_null() {
+        if !raw.is_null() {
+            // SAFETY: even an unsuccessful shell call may return a COM allocation.
+            unsafe { CoTaskMemFree(raw.cast()) };
+        }
+        return Err(PairingStoreError::LocalAppDataUnavailable);
+    }
+    let length = unsafe { (0..32768).find(|&index| *raw.add(index) == 0) };
+    let path = length.map(|count| {
+        // SAFETY: SHGetKnownFolderPath returned a terminated UTF-16 allocation.
+        OsString::from_wide(unsafe { std::slice::from_raw_parts(raw, count) })
+    });
+    // SAFETY: raw is the allocation returned by SHGetKnownFolderPath.
+    unsafe { CoTaskMemFree(raw.cast()) };
+    path.map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or(PairingStoreError::LocalAppDataUnavailable)
+}
+
+#[cfg(not(windows))]
+fn current_user_local_app_data() -> Result<PathBuf, PairingStoreError> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .ok_or(PairingStoreError::LocalAppDataUnavailable)
 }
 
 fn read_bounded_optional(

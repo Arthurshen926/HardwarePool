@@ -373,6 +373,8 @@ export interface UiControlPlaneStatus {
   pairedPeerCount: number;
   authenticatedConnectionCount: number;
   listenPort: number | null;
+  pairingStorePath?: string | null;
+  processUserSid?: string | null;
 }
 
 export interface UiSnapshot {

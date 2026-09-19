@@ -333,7 +333,10 @@ function saveDiscoveryInterfacePreference(): void {
 }
 
 watch([view, () => snapshot.value?.backendMode], () => {
-  if (view.value === "settings" && snapshot.value?.backendMode === "tauri_demo") void refreshDiscoveryInterfaces();
+  if (view.value === "settings" && snapshot.value?.backendMode === "tauri_demo") {
+    void refreshDiscoveryInterfaces();
+    void refreshPairedPeers();
+  }
 });
 
 async function load(): Promise<void> {
@@ -935,6 +938,7 @@ function refreshSnapshot(): void {
         <h3 id="connect-peer-title">连接已配对设备</h3>
         <p>优先自动发现；若发现不到，选择已配对设备，填写它在 CapyIO 设置页显示的地址和“本机控制端口”。不是 Android 无线调试端口。</p>
         <p v-if="pairedPeersError" role="alert">{{ pairedPeersError }}</p>
+        <button class="ghost-button" type="button" @click="refreshPairedPeers">刷新已配对设备</button>
         <p v-if="!activePairedPeers.length">尚无可连接的配对设备。请先在下方生成邀请，并在 Android 中导入；保存地址不能代替配对。</p>
         <form v-else class="connection-profile-form" @submit.prevent="connectManualControlEndpoint">
           <label>已配对设备<select v-model="manualControlNodeId" required :disabled="manualControlBusy" @change="useDiscoveredEndpoint"><option disabled value="">请选择设备</option><option v-for="peer in activePairedPeers" :key="peer.nodeId" :value="peer.nodeId">{{ peer.displayName }} · {{ peer.nodeId }}</option></select></label>
@@ -966,6 +970,12 @@ function refreshSnapshot(): void {
         <div><dt>本机控制端口</dt><dd>{{ controlPlane?.listenPort ?? (androidNode ? '尚未监听' : '由对端发现') }}</dd></div>
         <div><dt>能力目录交换</dt><dd>{{ catalogExchangeStatus }}</dd></div>
       </dl>
+      <details v-if="snapshot?.backendMode === 'tauri_demo'">
+        <summary>Windows 配对身份诊断</summary>
+        <p>当前进程身份 SID：<code>{{ controlPlane?.processUserSid ?? '读取失败' }}</code></p>
+        <p>当前进程配对目录：<code>{{ controlPlane?.pairingStorePath ?? '不可用' }}</code></p>
+        <p>配对证书使用 Windows 当前登录身份的 DPAPI 保护。若管理员窗口使用另一账号或目录，它不会自动继承原账号的配对；请使用原账号运行，或在当前账号重新签发并导入配对邀请。切勿手工复制私钥文件。</p>
+      </details>
       <section class="pairing-panel" aria-labelledby="pairing-title">
         <h3 id="pairing-title">首次配对</h3>
         <template v-if="androidNode">

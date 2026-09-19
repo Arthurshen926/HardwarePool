@@ -28,7 +28,7 @@ export function controlConnectionError(error: unknown): string {
         : /numeric IP|endpoint is invalid/.test(detail)
           ? "请填写设备 IP 和 CapyIO 设置页的本机控制端口，不要填写无线调试端口。"
           : /invalid peer certificate|BadSignature|certificate.*mismatch/i.test(detail)
-            ? "已到达某个 TLS 服务，但它没有出示当前 CapyIO 配对证书。请先确认填写的是平板 CapyIO → 设置 → 设备连接状态中的“本机控制端口”，不是 Android 无线调试/ADB 端口；若端口正确，再核对双方是否使用同一次配对邀请。不会自动信任或覆盖对方证书。"
+            ? "已到达 TLS 服务，但证书与当前 Windows 进程的配对记录不一致。确认使用平板 CapyIO 的本机控制端口（不是 Android 无线调试/ADB 端口）后，请展开下方“Windows 配对身份诊断”，核对进程账号和配对目录；若与原配对账号不同，请使用原账号或在当前账号重新配对。不会自动信任或覆盖证书。"
           : /pairing directory refresh failed/.test(detail)
             ? "无法重新读取本机配对记录，已停止连接，未使用旧凭据重试。"
           : /authenticated control connection failed|catalog receive failed/.test(detail)

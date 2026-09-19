@@ -1523,6 +1523,18 @@ struct UiControlPlaneStatus {
     paired_peer_count: usize,
     authenticated_connection_count: usize,
     listen_port: Option<u16>,
+    pairing_store_path: Option<String>,
+    process_user_sid: Option<String>,
+}
+
+#[cfg(windows)]
+fn current_process_sid_for_ui() -> Option<String> {
+    capyio_windows_service::current_process_user_sid().ok()
+}
+
+#[cfg(not(windows))]
+fn current_process_sid_for_ui() -> Option<String> {
+    None
 }
 
 #[derive(Debug, Serialize)]
@@ -3133,6 +3145,8 @@ fn to_ui_snapshot(
             paired_peer_count: control_plane.paired_peers.peers().len(),
             authenticated_connection_count: control_plane.authenticated_connection_count,
             listen_port: None,
+            pairing_store_path: control_plane.pairing_store.as_ref().map(|store| store.directory_path().display().to_string()),
+            process_user_sid: current_process_sid_for_ui(),
         },
         nodes,
         capabilities,
@@ -3679,6 +3693,10 @@ mod tests {
         assert!(!control.credential_store_failed);
         assert_eq!(control.paired_peers.peers().count(), 1);
         assert_eq!(control.paired_peers.peers().next().unwrap().node_id, peer);
+        assert_eq!(
+            control.pairing_store.as_ref().unwrap().directory_path(),
+            store.directory_path()
+        );
         let metadata = serde_json::to_value(paired_peer_metadata(&control)).unwrap();
         assert_eq!(
             metadata,
