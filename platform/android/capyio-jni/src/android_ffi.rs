@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
+    net::{IpAddr, SocketAddr},
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     str::FromStr,
@@ -8,7 +9,7 @@ use std::{
         Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use jni::{
@@ -27,6 +28,7 @@ use crate::{
     canonicalize_android_pairing_directory,
 };
 use capyio_control_link::{CatalogControlLink, ReceivedControlMessage};
+use capyio_control_tls::ControlTlsEndpoint;
 use capyio_discovery::DiscoveryAnnouncement;
 use capyio_discovery_udp::DiscoveryUdpAnnouncer;
 
@@ -297,6 +299,9 @@ struct NativeControlListener {
     link: Option<CatalogControlLink>,
     runtime_handle: Option<u64>,
     publication_dirty: bool,
+    dialed: bool,
+    next_heartbeat_sequence: u64,
+    pending_heartbeat: Option<u64>,
     announcer: DiscoveryUdpAnnouncer,
     announcement: DiscoveryAnnouncement,
 }
@@ -412,6 +417,9 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                         link: None,
                         runtime_handle: None,
                         publication_dirty: false,
+                        dialed: false,
+                        next_heartbeat_sequence: 1,
+                        pending_heartbeat: None,
                         announcer,
                         announcement,
                     },
@@ -540,6 +548,8 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                     owner.link = Some(link);
                     owner.runtime_handle = Some(runtime_handle);
                     owner.publication_dirty = false;
+                    owner.dialed = false;
+                    owner.pending_heartbeat = None;
                     Ok(true)
                 } else {
                     Ok(false)
@@ -565,6 +575,112 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nativeDial(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    listener_handle: jlong,
+    runtime_handle: jlong,
+    host: JString<'_>,
+    port: jint,
+    directory_json: JByteArray<'_>,
+    encoded_credential: JByteArray<'_>,
+) -> jboolean {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<_> {
+            let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+                let listener_handle = catalog_handle(listener_handle)?;
+                let runtime_handle = catalog_handle(runtime_handle)?;
+                let host = string(env, host)?;
+                let address = IpAddr::from_str(&host)
+                    .map_err(|_| "control target must be a numeric IP".to_owned())?;
+                let port = u16::try_from(port).map_err(|_| "control port is invalid".to_owned())?;
+                if port == 0 || address.is_unspecified() || address.is_multicast() {
+                    return Err("control endpoint is invalid".to_owned());
+                }
+                let directory = pairing_directory_bytes(env, &directory_json)?;
+                if encoded_credential.is_null()
+                    || encoded_credential
+                        .len(env)
+                        .map_err(|error| error.to_string())?
+                        > capyio_control_credentials::MAX_CONTROL_CREDENTIAL_BUNDLE_BYTES
+                {
+                    return Err("control credential exceeds its bound".to_owned());
+                }
+                let mut credential = env
+                    .convert_byte_array(&encoded_credential)
+                    .map_err(|error| error.to_string())?;
+                let exchange = (|| -> Result<(), String> {
+                    let mut listeners = control_listeners()
+                        .lock()
+                        .map_err(|_| "control listener registry poisoned".to_owned())?;
+                    let owner = listeners
+                        .get_mut(&listener_handle)
+                        .ok_or("unknown control listener")?;
+                    if owner.link.is_some() {
+                        return Err("a control peer is already connected".to_owned());
+                    }
+                    let mut runtimes = catalog_runtimes()
+                        .lock()
+                        .map_err(|_| "catalog Runtime registry poisoned".to_owned())?;
+                    let runtime = runtimes
+                        .get_mut(&runtime_handle)
+                        .ok_or("unknown catalog Runtime")?;
+                    let selected = runtime
+                        .runtime
+                        .snapshot()
+                        .local_node
+                        .capabilities
+                        .iter()
+                        .filter(|(_, capability)| {
+                            capability
+                                .ports
+                                .values()
+                                .any(|port| port.direction == capyio_core::PortDirection::Source)
+                        })
+                        .map(|(id, _)| *id)
+                        .collect();
+                    let link = runtime
+                        .dial_paired_catalog_exchange(
+                            ControlTlsEndpoint {
+                                address: SocketAddr::new(address, port),
+                                io_timeout: Duration::from_secs(5),
+                            },
+                            &directory,
+                            &credential,
+                            &selected,
+                        )
+                        .map_err(|error| error.to_string())?;
+                    owner.link = Some(link);
+                    owner.runtime_handle = Some(runtime_handle);
+                    owner.publication_dirty = false;
+                    owner.dialed = true;
+                    owner.next_heartbeat_sequence = 1;
+                    owner.pending_heartbeat = None;
+                    Ok(())
+                })();
+                credential.fill(0);
+                exchange
+            }));
+            Ok(match result {
+                Ok(Ok(())) => true,
+                Ok(Err(error)) => {
+                    throw(env, "java/lang/IllegalStateException", error);
+                    false
+                }
+                Err(_) => {
+                    throw(
+                        env,
+                        "java/lang/IllegalStateException",
+                        "native control dial panicked",
+                    );
+                    false
+                }
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nativeServiceConnection(
     mut unowned_env: EnvUnowned<'_>,
     _class: JClass<'_>,
@@ -572,7 +688,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
     runtime_handle: jlong,
 ) -> jboolean {
     unowned_env
-        .with_env(|_env| -> jni::errors::Result<_> {
+        .with_env(|env| -> jni::errors::Result<_> {
             let result = catch_unwind(AssertUnwindSafe(|| -> Result<bool, String> {
                 let listener_handle = catalog_handle(listener_handle)?;
                 let runtime_handle = catalog_handle(runtime_handle)?;
@@ -593,6 +709,19 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                 {
                     runtime.runtime.expire_port_leases(now_ms);
                     runtime.expire_touchpad_requests(now_ms);
+                }
+                if owner.dialed && owner.pending_heartbeat.is_none() {
+                    let sequence = owner.next_heartbeat_sequence;
+                    owner
+                        .link
+                        .as_mut()
+                        .ok_or("dialed control link is absent")?
+                        .send_heartbeat(sequence, false)
+                        .map_err(|error| error.to_string())?;
+                    owner.pending_heartbeat = Some(sequence);
+                    owner.next_heartbeat_sequence = sequence
+                        .checked_add(1)
+                        .ok_or("control heartbeat sequence exhausted")?;
                 }
                 let service_result = match owner.link.as_mut() {
                     Some(link) => match link.receive_control_message() {
@@ -742,9 +871,16 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                         Ok(ReceivedControlMessage::PortLeaseResponse(_)) => {
                             Err("dialing peer sent an unsolicited Port lease response".to_owned())
                         }
+                        Ok(ReceivedControlMessage::Heartbeat(heartbeat))
+                            if owner.dialed
+                                && heartbeat.acknowledgement
+                                && owner.pending_heartbeat == Some(heartbeat.sequence) =>
+                        {
+                            owner.pending_heartbeat = None;
+                            Ok(())
+                        }
                         Ok(ReceivedControlMessage::Heartbeat(_)) => {
-                            Err("dialing peer sent an unexpected heartbeat acknowledgement"
-                                .to_owned())
+                            Err("peer sent an unexpected heartbeat acknowledgement".to_owned())
                         }
                         Err(error) => Err(error.to_string()),
                     },
@@ -753,6 +889,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                 if service_result.is_ok() {
                     return Ok(true);
                 }
+                let failure = service_result.expect_err("checked error above");
                 secure_touchpad::stop_runtime(runtime_handle, None);
                 if let Some(link) = owner.link.as_mut()
                     && let Some(runtime) = catalog_runtimes()
@@ -764,9 +901,25 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                 }
                 owner.link = None;
                 owner.runtime_handle = None;
-                Ok(false)
+                owner.dialed = false;
+                owner.pending_heartbeat = None;
+                Err(failure)
             }));
-            Ok(matches!(result, Ok(Ok(true))))
+            Ok(match result {
+                Ok(Ok(connected)) => connected,
+                Ok(Err(error)) => {
+                    throw(env, "java/lang/IllegalStateException", error);
+                    false
+                }
+                Err(_) => {
+                    throw(
+                        env,
+                        "java/lang/IllegalStateException",
+                        "native control service panicked",
+                    );
+                    false
+                }
+            })
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
@@ -799,6 +952,8 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                 let link = owner.link.take();
                 owner.runtime_handle = None;
                 owner.publication_dirty = false;
+                owner.dialed = false;
+                owner.pending_heartbeat = None;
                 if let Some(mut link) = link {
                     let mut runtimes = catalog_runtimes()
                         .lock()

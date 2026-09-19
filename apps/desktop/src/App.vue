@@ -155,6 +155,7 @@ const manualControlHost = ref(initialPreferredPeerHost);
 const manualControlPort = ref(0);
 const manualControlBusy = ref(false);
 const manualControlMessage = ref("");
+const androidDialPending = ref(false);
 const pairedPeers = ref<import("./lib/types").UiPairedPeer[]>([]);
 const pairedPeersError = ref("");
 const trustedEndpointHints = ref(initialTrustedEndpointHints);
@@ -270,6 +271,11 @@ async function connectManualControlEndpoint(): Promise<void> {
       manualControlHost.value.trim(),
       manualControlPort.value,
     );
+    if (androidNode.value) {
+      androidDialPending.value = true;
+      manualControlMessage.value = "已提交连接请求，正在后台校验配对证书并同步资源；请等待连接状态更新。";
+      return;
+    }
     saveAuthenticatedEndpointHint({ nodeId: manualControlNodeId.value.trim(), host: manualControlHost.value.trim(), port: manualControlPort.value });
     manuallyDisconnectedPeerIds.delete(manualControlNodeId.value.trim());
     snapshot.value = await api.getSnapshot();
@@ -434,6 +440,18 @@ async function refreshCatalog(): Promise<void> {
     await refreshPairedPeers();
     await refreshDiscoveryCandidates();
     snapshot.value = await api.getSnapshot();
+    if (androidNode.value && androidDialPending.value) {
+      if ((snapshot.value.controlPlane?.authenticatedConnectionCount ?? 0) > 0) {
+        androidDialPending.value = false;
+        manualControlMessage.value = "已认证连接并同步资源目录。";
+      } else {
+        const failure = await api.getControlConnectionFailure();
+        if (failure) {
+          androidDialPending.value = false;
+          manualControlMessage.value = `连接失败：${failure}`;
+        }
+      }
+    }
     catalogUpdatedAt.value = new Date();
     await refreshBackgroundWaiting();
     await maybeAutoConnectPairedCandidate();
@@ -1050,6 +1068,19 @@ function refreshSnapshot(): void {
         </form>
         <p role="status" aria-live="polite" style="white-space: pre-line">{{ manualControlMessage }}</p>
         <p>连接仍校验配对证书和设备身份；不会因填写 IP 自动授权控制 Windows。</p>
+      </section>
+      <section v-if="androidNode" class="pairing-panel" aria-labelledby="android-connect-peer-title">
+        <h3 id="android-connect-peer-title">从本机连接已配对节点</h3>
+        <p>初版手动入口：目标 Windows 节点须已启动 CapyIO 控制监听，且使用支持双向认证的新配对邀请。这里只填写对端 CapyIO 控制端口，不是 ADB 端口。连接请求不会跳过证书校验。</p>
+        <p v-if="pairedPeersError" role="alert">{{ pairedPeersError }}</p>
+        <p v-if="activePairedPeers.length !== 1">当前需恰好一个有效配对节点。请先导入新的配对邀请。</p>
+        <form v-else class="connection-profile-form" @submit.prevent="connectManualControlEndpoint">
+          <p>目标：{{ activePairedPeers[0]?.displayName }} · {{ activePairedPeers[0]?.nodeId }}</p>
+          <label>Windows IP 地址<input v-model="manualControlHost" required maxlength="45" autocomplete="off" :disabled="manualControlBusy || androidDialPending" placeholder="例如 192.168.1.20"></label>
+          <label>Windows CapyIO 控制端口<input v-model.number="manualControlPort" required type="number" min="1" max="65535" :disabled="manualControlBusy || androidDialPending"></label>
+          <div><button class="primary-button" type="submit" :disabled="manualControlBusy || androidDialPending || (controlPlane?.authenticatedConnectionCount ?? 0) > 0">{{ androidDialPending ? '正在认证…' : (controlPlane?.authenticatedConnectionCount ?? 0) > 0 ? '已连接' : '连接设备' }}</button></div>
+        </form>
+        <p role="status" aria-live="polite">{{ manualControlMessage }}</p>
       </section>
       <details>
       <summary>旧功能兼容地址（不是设备连接）</summary>

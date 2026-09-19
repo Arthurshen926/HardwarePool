@@ -15,6 +15,7 @@ final class AndroidControlConnectionCycle {
     AndroidControlConnectionCycle(Connection connection) { this.connection = connection; }
     boolean connected() { return connected; }
     String failure() { return failure; }
+    void clearFailure() { failure = null; }
 
     void step() {
         try {

@@ -13,6 +13,21 @@ final class AndroidNativeControlListener implements AutoCloseable {
     private volatile boolean discoveryAnnouncing;
     private volatile String failure;
     private volatile long handle;
+    private DialRequest pendingDial;
+
+    private static final class DialRequest {
+        final String host;
+        final int port;
+        final byte[] directory;
+        final byte[] credential;
+
+        DialRequest(String host, int port, byte[] directory, byte[] credential) {
+            this.host = host;
+            this.port = port;
+            this.directory = directory.clone();
+            this.credential = credential.clone();
+        }
+    }
 
     AndroidNativeControlListener(
             AndroidNativeCatalogRuntime runtime,
@@ -25,7 +40,16 @@ final class AndroidNativeControlListener implements AutoCloseable {
             throw new IllegalStateException("native control listener returned an invalid handle");
         }
         cycle = new AndroidControlConnectionCycle(new AndroidControlConnectionCycle.Connection() {
-            public boolean accept() { return nativeTryAccept(handle, runtime.nativeHandle()); }
+            public boolean accept() {
+                DialRequest request = takePendingDial();
+                if (request == null) return nativeTryAccept(handle, runtime.nativeHandle());
+                try {
+                    return nativeDial(handle, runtime.nativeHandle(), request.host,
+                            request.port, request.directory, request.credential);
+                } finally {
+                    java.util.Arrays.fill(request.credential, (byte) 0);
+                }
+            }
             public boolean service() { return nativeServiceConnection(handle, runtime.nativeHandle()); }
             public void reset() { nativeDisconnect(handle, runtime.nativeHandle()); }
         });
@@ -54,6 +78,25 @@ final class AndroidNativeControlListener implements AutoCloseable {
         return worker.isAlive() && !closing && discoveryAnnouncing;
     }
 
+    synchronized boolean requestDial(
+            String host, int port, byte[] directory, byte[] credential) {
+        if (closing || !worker.isAlive() || cycle.connected() || pendingDial != null
+                || host == null || host.isEmpty() || host.length() > 45
+                || port < 1 || port > 65535 || directory == null || credential == null) {
+            return false;
+        }
+        pendingDial = new DialRequest(host, port, directory, credential);
+        failure = null;
+        cycle.clearFailure();
+        return true;
+    }
+
+    private synchronized DialRequest takePendingDial() {
+        DialRequest request = pendingDial;
+        pendingDial = null;
+        return request;
+    }
+
     private void acceptLoop() {
         try {
             long nextAnnouncementAt = 0;
@@ -80,6 +123,10 @@ final class AndroidNativeControlListener implements AutoCloseable {
             if (handle == 0) return;
             closing = true;
             worker.interrupt();
+            if (pendingDial != null) {
+                java.util.Arrays.fill(pendingDial.credential, (byte) 0);
+                pendingDial = null;
+            }
             current = handle;
             handle = 0;
         }
@@ -96,6 +143,8 @@ final class AndroidNativeControlListener implements AutoCloseable {
     private static native int nativePort(long handle);
     private static native boolean nativeAnnounce(long handle);
     private static native boolean nativeTryAccept(long listenerHandle, long runtimeHandle);
+    private static native boolean nativeDial(long listenerHandle, long runtimeHandle,
+            String host, int port, byte[] pairedDirectoryJson, byte[] encodedCredential);
     private static native boolean nativeServiceConnection(long listenerHandle, long runtimeHandle);
     private static native void nativeDisconnect(long listenerHandle, long runtimeHandle);
     private static native void nativeClose(long listenerHandle, long runtimeHandle);

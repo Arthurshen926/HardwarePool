@@ -24,9 +24,12 @@ peer-to-peer or public-release claim.
   (`--verify-paired-control-listener`) that pins the selected peer, exchanges
   catalogs and heartbeats, then closes. It is not integrated into the
   persistent desktop app or available to the current old-certificate Y700 pair.
-- Android's Rust host now has the paired outbound control/catalog path with
-  exact Windows leaf pinning. It remains unwired to JNI/Service/UI; no claim is
-  made that the installed Y700 app can initiate a connection yet.
+- Android's Rust host paired outbound control/catalog path is now wired to
+  JNI, the existing Service control worker and a manual shared-UI entry.
+  Requests queue on the worker, load the sole active peer credential from the
+  Android store, and report asynchronous failure. This is not automatic
+  discovery or a persistent reverse session: Windows still only has a
+  one-shot inbound diagnostic and the Y700's old pairing lacks dual-role EKU.
 - The Windows Settings page no longer confuses the first-pairing name field
   with the existing paired-device selector.
 - `scripts/build_windows_desktop_debug.ps1` uses Tauri's embedded-UI build.
@@ -41,6 +44,10 @@ peer-to-peer or public-release claim.
 - Android `:app:assembleDebug` and `:app:verifyIntegratedDebugApk` passed.
   The installed debug APK SHA-256 was
   `5F910EA2F1191610EE4FAA830B0865EFB338A1C0ECB61C5BA9F688F4C34DC52F`.
+- The new Android outbound JNI/Service/UI slice passed desktop shared-UI
+  typecheck, `cargo test -p capyio-android-jni`, ARM64 `:app:buildRustJni`,
+  and `:app:assembleDebug :app:verifyIntegratedDebugApk`. The resulting APK
+  has not been installed or physically reverse-dialed in this slice.
 - On the authorized Lenovo TB323FU, the updated APK installed successfully.
   Its control listener bound `0.0.0.0:43193` after launch and again after an
   app force-stop/relaunch. Windows TCP reachability to that port was true.
@@ -78,10 +85,12 @@ peer-to-peer or public-release claim.
 - This run did not complete a physical touchpad Route. The control-only gate
   is not evidence of a working input data channel.
 - First-time pairing is still an offline `.cpi` invitation, not a PIN/QR
-  confirmation flow. The current credential issuance remains asymmetric.
+  confirmation flow. New invitations issue dual-role control leaves, but
+  existing asymmetric pairs require explicit re-enrollment.
 - Windows is still primarily discovery receiver/control dialer; Android is
-  still control listener/discovery announcer. Either node cannot yet initiate
-  a new connection in the same way. Simultaneous-dial arbitration, bilateral
+  still primarily control listener/discovery announcer, with a manual reverse
+  dial diagnostic. Either node cannot yet initiate a persistent connection
+  in the same way. Simultaneous-dial arbitration, bilateral
   resource proposals and symmetrical UI authorization remain future slices.
 - If an address changes and multicast discovery is unavailable, the user
   still needs to provide a new endpoint. A preferred port is not a rendezvous

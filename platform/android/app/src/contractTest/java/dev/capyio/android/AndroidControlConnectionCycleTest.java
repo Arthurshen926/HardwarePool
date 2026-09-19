@@ -22,6 +22,9 @@ public final class AndroidControlConnectionCycleTest {
         AndroidControlConnectionCycle cycle = new AndroidControlConnectionCycle(fake);
         cycle.step(); cycle.step();
         assert !cycle.connected() && fake.resets == 2;
+        assert "rejected handshake".equals(cycle.failure());
+        cycle.clearFailure();
+        assert cycle.failure() == null;
         cycle.step();
         assert cycle.connected() && cycle.failure() == null;
         fake.serviceThrows = true;

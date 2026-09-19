@@ -17,6 +17,8 @@ declare global {
       getSnapshotJson(): string;
       getResourceRequestsJson?(): string;
       getPairedPeersJson?(): string;
+      connectPairedPeerAt?(host: string, port: number): boolean;
+      getControlConnectionFailure?(): string;
       resolveResourceRequest?(routeId: string, allow: boolean): boolean;
       getQuickActionsJson(): string;
       getGamepadStateJson(): string;
@@ -72,7 +74,19 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
   async getDiscoveryCandidates() { return []; }
   async getDiscoveryInterfaces() { return []; }
   connectDiscoveredPeer(): Promise<void> { return this.readOnly(); }
-  connectPairedPeerAt(): Promise<void> { return this.readOnly(); }
+  async connectPairedPeerAt(nodeId: string, host: string, port: number): Promise<void> {
+    const peers = await this.getPairedPeers();
+    if (peers.filter(peer => !peer.revoked).length !== 1
+      || !peers.some(peer => peer.nodeId === nodeId && !peer.revoked)) {
+      throw new Error("Android 当前只支持向唯一已配对设备发起连接。");
+    }
+    if (!window.CapyIOAndroid?.connectPairedPeerAt?.(host, port)) {
+      throw new Error("无法排队连接：检查节点服务、配对凭据、地址或现有连接。");
+    }
+  }
+  async getControlConnectionFailure(): Promise<string | null> {
+    return window.CapyIOAndroid?.getControlConnectionFailure?.() ?? null;
+  }
   disconnectPeer(): Promise<void> { return this.readOnly(); }
   createPairingInvitation(): Promise<string> { return Promise.reject(new Error("请在 Windows 端生成配对邀请。")); }
   async importPairingInvitation(): Promise<void> {
@@ -326,6 +340,7 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
 }
 
 class TauriCapyIOApi implements CapyIOApi {
+  async getControlConnectionFailure(): Promise<string | null> { return null; }
   async getBackgroundWaitingEnabled(): Promise<boolean> { return false; }
   async setBackgroundWaitingEnabled(): Promise<void> { throw new Error("Windows 后台节点等待尚未开放。"); }
   async getResourceRequests() { return []; }

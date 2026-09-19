@@ -210,6 +210,7 @@ export class BrowserMockCapyIOApi implements CapyIOApi {
   async getDiscoveryCandidates() { return []; }
   connectDiscoveredPeer(): Promise<void> { return Promise.reject(new Error("模拟界面不建立认证连接。")); }
   connectPairedPeerAt(): Promise<void> { return Promise.reject(new Error("模拟界面不建立认证连接。")); }
+  async getControlConnectionFailure(): Promise<string | null> { return null; }
   disconnectPeer(): Promise<void> { return Promise.reject(new Error("模拟界面没有真实认证连接。")); }
   startDiscovery(): Promise<UiSnapshot> { return Promise.reject(new Error("模拟界面不打开网络监听。")); }
   stopDiscovery(): Promise<UiSnapshot> { return Promise.reject(new Error("模拟界面没有真实发现监听。")); }

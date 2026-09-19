@@ -737,6 +737,18 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean connectPairedPeerAt(String host, int port) {
+            AudioNodeService.NodeBinder current = binder;
+            return current != null && current.connectPairedPeerAt(host, port);
+        }
+
+        @JavascriptInterface
+        public String getControlConnectionFailure() {
+            AudioNodeService.NodeBinder current = binder;
+            return current == null ? "节点服务未就绪" : current.controlConnectionFailure();
+        }
+
+        @JavascriptInterface
         public boolean resolveResourceRequest(String routeId, boolean allow) {
             AudioNodeService.NodeBinder current = binder;
             return current != null && routeId != null && routeId.length() == 36

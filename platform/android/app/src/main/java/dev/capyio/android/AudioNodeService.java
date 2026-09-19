@@ -1062,6 +1062,32 @@ public final class AudioNodeService extends Service {
             return controlListener != null && controlListener.connected();
         }
 
+        public String controlConnectionFailure() {
+            if (controlListener == null) return "控制监听未就绪";
+            String failure = controlListener.failure();
+            return failure == null ? "" : failure.substring(0, Math.min(failure.length(), 512));
+        }
+
+        public boolean connectPairedPeerAt(String host, int port) {
+            synchronized (AudioNodeService.this) {
+                if (controlListener == null || pairedDirectoryJson == null
+                        || !"ready".equals(pairingStoreState)) return false;
+                byte[] credential = null;
+                try {
+                    String[] handles = pairingDirectoryStore.activeCredentialHandles(
+                            pairedDirectoryJson);
+                    if (handles.length != 1) return false;
+                    credential = new AndroidCredentialStore(AudioNodeService.this).load(handles[0]);
+                    return controlListener.requestDial(
+                            host, port, pairedDirectoryJson, credential);
+                } catch (AndroidCredentialStore.CredentialStoreException | RuntimeException error) {
+                    return false;
+                } finally {
+                    if (credential != null) java.util.Arrays.fill(credential, (byte) 0);
+                }
+            }
+        }
+
         public boolean discoveryAnnouncing() {
             return controlListener != null && controlListener.discoveryAnnouncing();
         }
