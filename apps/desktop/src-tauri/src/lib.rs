@@ -1937,6 +1937,15 @@ fn start_paired_listener(
         }
         return Err("stop the existing paired listener before changing its endpoint".to_owned());
     }
+    if state
+        .control_links
+        .lock()
+        .map_err(|_| "control-link owner lock poisoned".to_owned())?
+        .get(&peer_id)
+        .is_some_and(ControlLinkController::is_active)
+    {
+        return Err("disconnect the existing peer link before starting its listener".to_owned());
+    }
     let local_id = state
         .node
         .lock()
@@ -2246,6 +2255,19 @@ fn connect_control_plan(
     plan: ResolvedControlDial,
     state: &AppState,
 ) -> Result<(), String> {
+    // This lock also arbitrates listener startup while an outbound handshake
+    // is in flight. A Node may use either direction, but not race both for the
+    // same one-per-peer live control slot.
+    let _listener_arbiter = state
+        .paired_listener
+        .lock()
+        .map_err(|_| "paired listener owner lock poisoned".to_owned())?;
+    if _listener_arbiter
+        .as_ref()
+        .is_some_and(|listener| listener.peer_id == peer_id)
+    {
+        return Err("stop the paired listener before dialing this peer".to_owned());
+    }
     let mut links = state
         .control_links
         .lock()

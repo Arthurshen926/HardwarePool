@@ -10,6 +10,7 @@ import GamepadTelemetry from "./components/GamepadTelemetry.vue";
 import QuickActionCard from "./components/QuickActionCard.vue";
 import StatusPill from "./components/StatusPill.vue";
 import TouchpadSurface from "./components/TouchpadSurface.vue";
+import { enqueueTouchpadUpdate } from "./lib/touchpadQueue";
 import { createCapyIOApi } from "./lib/api";
 import { selectAutomaticPairedCandidate } from "./lib/discovery-candidates";
 import { selectDiscoveryInterface } from "./lib/discovery-interfaces";
@@ -299,7 +300,7 @@ async function connectManualControlEndpoint(): Promise<void> {
 }
 
 async function startPairedListener(): Promise<void> {
-  if (pairedListenerBusy.value || !manualControlNodeId.value) return;
+  if (pairedListenerBusy.value || manualControlBusy.value || peerConnectionBusy.value || !manualControlNodeId.value) return;
   if (connectedPeerIds.value.has(manualControlNodeId.value)) {
     pairedListenerMessage.value = "该设备已有认证连接。请先断开现有连接，再让它从平板端主动连接。";
     return;
@@ -808,27 +809,8 @@ function updateGamepad(update: GamepadControlUpdate): void {
 const pendingTouchpadUpdates: TouchpadControlUpdate[] = [];
 let touchpadUpdateInFlight = false;
 
-function sameTouchpadContacts(left: TouchpadControlUpdate, right: TouchpadControlUpdate): boolean {
-  return left.contacts.length === right.contacts.length
-    && left.contacts.every((contact, index) => contact.contactId === right.contacts[index]?.contactId);
-}
-
 function updateTouchpad(update: TouchpadControlUpdate): void {
-  const stable = {
-    contacts: [...update.contacts]
-      .sort((left, right) => left.contactId - right.contactId)
-      .map(contact => ({ ...contact })),
-  };
-  const tail = pendingTouchpadUpdates.at(-1);
-  if (tail && sameTouchpadContacts(tail, stable)) {
-    // Pointer moves are complete snapshots: retain only the newest coordinates.
-    pendingTouchpadUpdates[pendingTouchpadUpdates.length - 1] = stable;
-  } else if (pendingTouchpadUpdates.length < 8) {
-    pendingTouchpadUpdates.push(stable);
-  } else if (stable.contacts.length === 0) {
-    // A release must overtake stale motion so Windows never keeps a stuck contact.
-    pendingTouchpadUpdates.splice(0, pendingTouchpadUpdates.length, stable);
-  }
+  enqueueTouchpadUpdate(pendingTouchpadUpdates, update);
   touchpadBusy.value = true;
   void drainTouchpadUpdates();
 }
@@ -1176,7 +1158,7 @@ function refreshSnapshot(): void {
           <label>本机监听 IP 地址<select v-if="discoveryInterfaces.length" v-model="pairedListenerHost" required :disabled="pairedListenerBusy || pairedListenerActive"><option disabled value="">请选择网段</option><option v-for="item in discoveryInterfaces" :key="`listen:${item.interfaceIndex}:${item.ipv4}`" :value="item.ipv4">{{ item.ipv4 }} · 网卡 {{ item.interfaceIndex }}</option></select><input v-else v-model="pairedListenerHost" required maxlength="45" autocomplete="off" :disabled="pairedListenerBusy || pairedListenerActive" placeholder="本机局域网 IP"></label>
           <label>本机控制端口<input v-model.number="pairedListenerPort" required type="number" min="1" max="65535" :disabled="pairedListenerBusy || pairedListenerActive"></label>
           <p>目标已配对节点：{{ activePairedPeers.find(peer => peer.nodeId === (pairedListenerActive ? pairedListenerNodeId : manualControlNodeId))?.displayName ?? '请在上方选择设备' }}</p>
-          <div><button class="primary-button" type="submit" :disabled="pairedListenerBusy || pairedListenerActive || !manualControlNodeId || connectedPeerIds.has(manualControlNodeId)">{{ pairedListenerActive ? '正在监听' : '启动入站监听' }}</button><button class="ghost-button" type="button" :disabled="pairedListenerBusy || !pairedListenerActive" @click="stopPairedListener">停止监听</button></div>
+          <div><button class="primary-button" type="submit" :disabled="pairedListenerBusy || pairedListenerActive || manualControlBusy || peerConnectionBusy !== null || !manualControlNodeId || connectedPeerIds.has(manualControlNodeId)">{{ pairedListenerActive ? '正在监听' : '启动入站监听' }}</button><button class="ghost-button" type="button" :disabled="pairedListenerBusy || !pairedListenerActive" @click="stopPairedListener">停止监听</button></div>
         </form>
         <p role="status" aria-live="polite">{{ pairedListenerMessage }}</p>
       </section>

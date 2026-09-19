@@ -23,8 +23,11 @@ listener prevents new connections but does not silently stop an established
 Route. App shutdown stops the listener before its links.
 
 The accepted TCP peer address is only a data-channel endpoint hint after TLS
-pinning; it never issues trust or grants resource use. Simultaneous dials still
-race for the one-per-peer slot without deterministic tie-breaking. No
+pinning; it never issues trust or grants resource use. Local listener startup
+and outbound dialing now arbitrate through the native listener owner: a live
+outgoing link prevents listener startup, and an active listener prevents an
+outgoing dial to that same peer. This avoids a local one-slot race, but is not
+a distributed simultaneous-dial or automatic rendezvous protocol. No
 automatic listener startup, certificate rotation, firewall mutation or
 driver action is introduced.
 
@@ -37,7 +40,8 @@ peer Node ID and local endpoint, never credential material.
 
 Desktop Cargo tests and shared UI typecheck cover this slice. A synthetic
 loopback test uses newly issued dual-role identities, reverse TLS, catalog
-exchange and three rounds of bidirectional heartbeats. Physical Y700 reverse
-dialing remains unproved because its installed pair is still asymmetric.
-Automatic rendezvous, simultaneous-dial arbitration and the physical
-touchpad Route remain open.
+exchange and three rounds of bidirectional heartbeats. After explicit renewal,
+the Y700 physically dialed the Windows listener; authentication, catalog
+exchange and sustained TCP connection succeeded, and Windows Remote Resources
+showed its capabilities. Automatic rendezvous, distributed simultaneous-dial
+arbitration and the physical touchpad Route remain open.
