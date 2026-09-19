@@ -449,6 +449,8 @@ export interface CapyIOApi {
   stopDiscovery(): Promise<UiSnapshot>;
   setRoute(routeId: string, active: boolean): Promise<UiSnapshot>;
   setLocalCapabilityShared(capabilityId: string, selected: boolean): Promise<UiSnapshot>;
+  getBackgroundWaitingEnabled(): Promise<boolean>;
+  setBackgroundWaitingEnabled(enabled: boolean): Promise<void>;
   setRemoteCapabilityUse(capabilityId: string, active: boolean): Promise<UiSnapshot>;
   resetDemo(): Promise<UiSnapshot>;
   getLiveImu(): Promise<UiLiveImu | null>;

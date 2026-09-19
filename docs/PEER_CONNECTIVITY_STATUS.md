@@ -11,6 +11,9 @@ peer-to-peer or public-release claim.
   bounded retries. Revoked and unpaired peers cannot use the cache.
 - Android control listening prefers TCP 43193 and falls back to an ephemeral
   port on address-in-use. The actual bound port remains visible and announced.
+- Android Settings now offers explicit background node waiting independent of
+  hardware sharing. It owns the existing visible connected-device Service;
+  disabling it does not stop separately active hardware or published Sources.
 - The Windows Settings page no longer confuses the first-pairing name field
   with the existing paired-device selector.
 - `scripts/build_windows_desktop_debug.ps1` uses Tauri's embedded-UI build.
@@ -37,6 +40,18 @@ peer-to-peer or public-release claim.
   authenticated catalog exchange and one heartbeat without starting hardware.
   Running the same gate under the isolated build account cannot decrypt the
   user's DPAPI credential and is not evidence of a broken peer certificate.
+- A subsequent APK update (SHA-256
+  `328B2023F4102F1496AA263E13EEADD54980D716CD964868EA53D39DF4F37818`)
+  enabled background waiting on the same authorized TB323FU. After Home,
+  `dumpsys` reported the Node Service foreground with `connectedDevice` type
+  and no Activity binding; the same process and TCP 43193 remained reachable.
+  Running the paired control-only gate under the real Windows user succeeded
+  with `CAPYIO_CONTROL_VERIFY_PASSED capabilities=2`. Disabling the option
+  returned it to non-foreground and the port was unreachable after Home.
+  The final APK repeated background TCP and paired mTLS success after adding
+  a live-listener check; it was left with the waiting option disabled.
+  `:app:capabilityCompositionTest` passed 294 assertions, the unified APK
+  build/structure check and shared UI typecheck passed.
 
 ## Not yet proved or implemented
 
@@ -51,7 +66,7 @@ peer-to-peer or public-release claim.
 - If an address changes and multicast discovery is unavailable, the user
   still needs to provide a new endpoint. A preferred port is not a rendezvous
   service or overlay-network discovery mechanism.
-- The tablet listener exited when CapyIO was backgrounded without a published
-  Source; bringing the app forward restored it. A whole-node background
-  networking switch is not yet implemented, so automatic reconnect cannot be
-  promised while an idle, unshared Android node is backgrounded.
+- Background waiting requires an explicit switch and Android's ongoing
+  notification. It is not a boot-time service, nor a guarantee against
+  process death, vendor battery policies or network changes. The UI still
+  lacks a true whole-node off switch governing every local runtime capability.

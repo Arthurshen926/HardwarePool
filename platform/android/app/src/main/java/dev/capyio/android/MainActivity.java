@@ -203,6 +203,12 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        try {
+            AudioNodeService.restoreBackgroundWaiting(this);
+        } catch (RuntimeException unavailable) {
+            // Android may reject a foreground start; the next explicit toggle
+            // will show failure rather than claiming the Node is online.
+        }
         bound = bindService(
                 new Intent(this, AudioNodeService.class),
                 serviceConnection,
@@ -735,6 +741,17 @@ public final class MainActivity extends Activity {
         public boolean setLocalCapabilityShared(String capabilityId, boolean selected) {
             AudioNodeService.NodeBinder current = binder;
             return current != null && current.setLocalCapabilityShared(capabilityId, selected);
+        }
+
+        @JavascriptInterface
+        public boolean getBackgroundWaitingEnabled() {
+            return AudioNodeService.backgroundWaitingPreference(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean setBackgroundWaitingEnabled(boolean enabled) {
+            AudioNodeService.NodeBinder current = binder;
+            return current != null && current.setBackgroundWaitingEnabled(enabled);
         }
 
         @JavascriptInterface

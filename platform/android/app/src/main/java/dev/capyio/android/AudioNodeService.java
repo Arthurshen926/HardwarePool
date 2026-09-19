@@ -70,7 +70,14 @@ public final class AudioNodeService extends Service {
             "dev.capyio.android.action.STOP_ALL";
     private static final String ACTION_REFRESH_PUBLICATION =
             "dev.capyio.android.action.REFRESH_PUBLICATION";
+    private static final String ACTION_ENABLE_BACKGROUND_WAITING =
+            "dev.capyio.android.action.ENABLE_BACKGROUND_WAITING";
+    private static final String ACTION_DISABLE_BACKGROUND_WAITING =
+            "dev.capyio.android.action.DISABLE_BACKGROUND_WAITING";
+    private static final String NODE_PREFERENCES = "capyio-node-connectivity-v1";
+    private static final String BACKGROUND_WAITING_KEY = "background-waiting-enabled";
     private volatile boolean publicationForeground;
+    private volatile boolean backgroundWaitingForeground;
 
     private static final String NOTIFICATION_CHANNEL_ID = "capyio-audio-node-v1";
     private static final int NOTIFICATION_ID = 4101;
@@ -197,6 +204,22 @@ public final class AudioNodeService extends Service {
     private static void startForegroundAction(Context context, String action) {
         Intent intent = new Intent(context, AudioNodeService.class).setAction(action);
         context.startForegroundService(intent);
+    }
+
+    static boolean backgroundWaitingPreference(Context context) {
+        return context.getSharedPreferences(NODE_PREFERENCES, Context.MODE_PRIVATE)
+                .getBoolean(BACKGROUND_WAITING_KEY, false);
+    }
+
+    static void restoreBackgroundWaiting(Context context) {
+        if (backgroundWaitingPreference(context)) {
+            startForegroundAction(context, ACTION_ENABLE_BACKGROUND_WAITING);
+        }
+    }
+
+    private void setBackgroundWaitingPreference(boolean enabled) {
+        getSharedPreferences(NODE_PREFERENCES, Context.MODE_PRIVATE)
+                .edit().putBoolean(BACKGROUND_WAITING_KEY, enabled).apply();
     }
 
     @Override
@@ -339,6 +362,20 @@ public final class AudioNodeService extends Service {
         if (ACTION_REFRESH_PUBLICATION.equals(action)) {
             publicationForeground = !sharingSelection.snapshot().isEmpty();
             refreshForegroundSafely();
+        } else if (ACTION_ENABLE_BACKGROUND_WAITING.equals(action)) {
+            backgroundWaitingForeground = controlListenerAvailable();
+            if (refreshForegroundSafely() && backgroundWaitingForeground) {
+                setBackgroundWaitingPreference(true);
+            } else {
+                backgroundWaitingForeground = false;
+                setBackgroundWaitingPreference(false);
+            }
+            notifyStateListener();
+        } else if (ACTION_DISABLE_BACKGROUND_WAITING.equals(action)) {
+            backgroundWaitingForeground = false;
+            setBackgroundWaitingPreference(false);
+            refreshForegroundSafely();
+            notifyStateListener();
         } else if (ACTION_START_MICROPHONE.equals(action)) {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                     != PackageManager.PERMISSION_GRANTED) {
@@ -373,6 +410,8 @@ public final class AudioNodeService extends Service {
             refreshForegroundSafely();
         } else if (ACTION_STOP_ALL.equals(action)) {
             publicationForeground = false;
+            backgroundWaitingForeground = false;
+            setBackgroundWaitingPreference(false);
             stopCapability(AudioCapabilityKind.MICROPHONE_SOURCE);
             stopCapability(AudioCapabilityKind.SPEAKER_SINK);
             endImu();
@@ -721,6 +760,8 @@ public final class AudioNodeService extends Service {
 
     private void failForegroundOwnedCapabilities() {
         publicationForeground = false;
+        backgroundWaitingForeground = false;
+        setBackgroundWaitingPreference(false);
         AudioNodeSnapshot snapshot = snapshot();
         failForegroundCapability(snapshot.microphone());
         failForegroundCapability(snapshot.speaker());
@@ -788,10 +829,19 @@ public final class AudioNodeService extends Service {
     private boolean ownsConnectedDeviceLifecycle() {
         return AndroidForegroundOwnership.connectedDevice(
                 publicationForeground,
+                backgroundWaitingForeground,
                 imuController.snapshot().state(),
                 gamepadController.lifecycle().state(),
                 touchpadController.lifecycle().state(),
                 hapticsController.snapshot().state());
+    }
+
+    private boolean controlListenerAvailable() {
+        try {
+            return controlListener != null && controlListener.port() > 0;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
     }
 
     private Notification buildNotification(
@@ -818,6 +868,7 @@ public final class AudioNodeService extends Service {
         }
         if (connectedDevice) {
             details.add(publicationForeground ? "资源已共享 · 等待或保持设备连接"
+                    : backgroundWaitingForeground ? "节点在线 · 等待已配对设备"
                     : getString(R.string.notification_connected_device));
         }
         return new Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
@@ -985,6 +1036,20 @@ public final class AudioNodeService extends Service {
 
         public boolean discoveryAnnouncing() {
             return controlListener != null && controlListener.discoveryAnnouncing();
+        }
+
+        public boolean setBackgroundWaitingEnabled(boolean enabled) {
+            if (enabled && !controlListenerAvailable()) return false;
+            try {
+                if (enabled) {
+                    startForegroundAction(AudioNodeService.this, ACTION_ENABLE_BACKGROUND_WAITING);
+                } else {
+                    startServiceAction(AudioNodeService.this, ACTION_DISABLE_BACKGROUND_WAITING);
+                }
+                return true;
+            } catch (RuntimeException unavailable) {
+                return false;
+            }
         }
 
         public int controlListenPort() {

@@ -1,5 +1,15 @@
 # CapyIO Testing Strategy
 
+ADR 1478 extends `:app:capabilityCompositionTest` with background-waiting
+ownership independent of publication and hardware. On the authorized Y700,
+the updated debug APK kept the same PID and TCP 43193 reachable after Home;
+`dumpsys` reported the Node Service as `connectedDevice` foreground with no
+Activity binding. Under the paired Windows account the control-only gate
+passed pinned mTLS, catalog exchange (two capabilities) and heartbeat in this
+background state. Disabling waiting removed foreground ownership and the port
+became unreachable after Home. This short run does not establish OEM-policy,
+reboot, long-duration or touchpad data behavior.
+
 ADR 1475 adds `:app:controlRecoveryContractTest` for Android listener failure
 isolation. Invalid peer handshakes must not terminate the accept loop; cleanup
 failure remains terminal and cannot advertise a live listener. Device evidence

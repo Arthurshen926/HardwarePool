@@ -187,6 +187,8 @@ function initialSnapshot(): UiSnapshot {
 }
 
 export class BrowserMockCapyIOApi implements CapyIOApi {
+  async getBackgroundWaitingEnabled(): Promise<boolean> { return false; }
+  async setBackgroundWaitingEnabled(): Promise<void> { throw new Error("模拟模式不提供后台节点等待。"); }
   async getResourceRequests() { return []; }
   async resolveResourceRequest(): Promise<void> { throw new Error("演示目录没有真实授权请求"); }
   async getPairedPeers() { return []; }

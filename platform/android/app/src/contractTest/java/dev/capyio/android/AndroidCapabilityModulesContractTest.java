@@ -57,8 +57,9 @@ public final class AndroidCapabilityModulesContractTest {
     }
 
     private static void retainsServiceForConnectedDeviceLifecycle() {
-        check(AndroidForegroundOwnership.connectedDevice(true, null, null, null, null));
-        check(!AndroidForegroundOwnership.connectedDevice(false, null, null, null, null));
+        check(AndroidForegroundOwnership.connectedDevice(true, false, null, null, null, null));
+        check(AndroidForegroundOwnership.connectedDevice(false, true, null, null, null, null));
+        check(!AndroidForegroundOwnership.connectedDevice(false, false, null, null, null, null));
         TouchpadNodeController touchpad = new TouchpadNodeController();
         long generation = touchpad.beginStart().generation();
         check(touchpad.completeStart(generation));

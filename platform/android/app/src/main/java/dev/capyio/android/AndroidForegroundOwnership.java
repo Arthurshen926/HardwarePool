@@ -16,11 +16,13 @@ final class AndroidForegroundOwnership {
 
     static boolean connectedDevice(
             boolean publication,
+            boolean backgroundWaiting,
             CapabilityLifecycleState imu,
             CapabilityLifecycleState gamepad,
             CapabilityLifecycleState touchpad,
             CapabilityLifecycleState haptics) {
-        return publication || connectedDevice(imu, gamepad, touchpad, haptics);
+        return publication || backgroundWaiting
+                || connectedDevice(imu, gamepad, touchpad, haptics);
     }
 
     private static boolean owns(CapabilityLifecycleState state) {

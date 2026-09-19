@@ -14,6 +14,12 @@ the existing visible connected-device foreground Service even with no active
 Route. Unpublishing all Sources releases that waiting owner, not active hardware.
 An unshared, idle Node remains Activity-bound until a whole-node switch exists.
 
+ADR 1478 adds an explicit Android background-waiting choice independent of
+Source publication. The existing Service owns the visible connected-device
+notification while waiting for paired control connections, even when no
+hardware is shared. It does not start a Route or change peer authorization;
+Windows/Android control initiation remains asymmetric.
+
 ## 1. Architecture objective
 
 CapyIO uses a modular-monolith Node Runtime with selectively isolated Adapters.

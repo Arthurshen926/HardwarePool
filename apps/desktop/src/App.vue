@@ -147,6 +147,9 @@ const pairingTargetNodeId = ref("");
 const pairingTargetName = ref("");
 const pairingBusy = ref(false);
 const pairingMessage = ref("");
+const backgroundWaitingEnabled = ref(false);
+const backgroundWaitingBusy = ref(false);
+const backgroundWaitingMessage = ref("");
 const manualControlNodeId = ref("");
 const manualControlHost = ref(initialPreferredPeerHost);
 const manualControlPort = ref(0);
@@ -305,6 +308,31 @@ async function refreshPairedPeers(): Promise<void> {
   }
 }
 
+async function refreshBackgroundWaiting(): Promise<void> {
+  if (!androidNode.value) return;
+  try { backgroundWaitingEnabled.value = await api.getBackgroundWaitingEnabled(); }
+  catch (error) { backgroundWaitingMessage.value = normalizeError(error); }
+}
+
+async function toggleBackgroundWaiting(): Promise<void> {
+  if (backgroundWaitingBusy.value) return;
+  const requested = backgroundWaitingEnabled.value;
+  backgroundWaitingBusy.value = true;
+  backgroundWaitingMessage.value = "";
+  try {
+    await api.setBackgroundWaitingEnabled(requested);
+    backgroundWaitingMessage.value = requested
+      ? "正在保持节点在线；通知和连接状态将在服务就绪后更新。"
+      : "已关闭后台等待；正在使用的其他资源仍按各自开关运行。";
+  } catch (error) {
+    backgroundWaitingEnabled.value = !requested;
+    backgroundWaitingMessage.value = normalizeError(error);
+  } finally {
+    backgroundWaitingBusy.value = false;
+    window.setTimeout(() => { void refreshBackgroundWaiting(); }, 500);
+  }
+}
+
 function useDiscoveredEndpoint(): void {
   const candidate = discoveryCandidates.value.find(item => item.nodeId === manualControlNodeId.value && item.pairingState === "paired");
   const cached = trustedEndpointHints.value.find(item => item.nodeId === manualControlNodeId.value);
@@ -405,6 +433,7 @@ async function refreshCatalog(): Promise<void> {
     await refreshDiscoveryCandidates();
     snapshot.value = await api.getSnapshot();
     catalogUpdatedAt.value = new Date();
+    await refreshBackgroundWaiting();
     await maybeAutoConnectPairedCandidate();
   } catch (error) { errorMessage.value = normalizeError(error); }
   finally { catalogRefreshing.value = false; }
@@ -809,7 +838,7 @@ onMounted(() => {
     && savedHapticStrength >= 0 && savedHapticStrength <= 100) {
     touchpadHapticStrength.value = savedHapticStrength;
   }
-  void load().then(refreshPairedPeers).then(initializeAutomaticControlConnection);
+  void load().then(refreshPairedPeers).then(refreshBackgroundWaiting).then(initializeAutomaticControlConnection);
   catalogPoll = setInterval(() => {
     void refreshResourceRequests();
     if (!loading.value && !discoveryBusy.value && (view.value === 'settings' || view.value === 'remote')) void refreshCatalog();
@@ -1018,6 +1047,12 @@ function refreshSnapshot(): void {
       </form>
       <p>{{ androidAudio ? '本机音频连接在下方设置。' : 'Windows 音频网络参数目前由后台宿主配置，尚不能在此修改。' }}手柄的地址、端口和令牌在手柄详情中设置；摄像头和触控板仍由 Windows 测试入口管理 ADB 转发；显示使用独立连接包。</p>
       </details>
+      <section v-if="androidNode" class="pairing-panel" aria-labelledby="background-waiting-title">
+        <h3 id="background-waiting-title">后台节点连接</h3>
+        <label class="checkbox-row"><input v-model="backgroundWaitingEnabled" type="checkbox" :disabled="backgroundWaitingBusy" @change="toggleBackgroundWaiting"> 后台保持节点在线</label>
+        <p>开启后，即使未选择共享硬件，平板也会显示运行通知并等待已配对设备连接。关闭仅撤销后台等待，不会自动启动或停止任何硬件。首次配对仍需导入邀请。</p>
+        <p role="status" aria-live="polite">{{ backgroundWaitingMessage }}</p>
+      </section>
       <h3>设备连接状态</h3>
       <dl class="detail-grid">
         <div><dt>局域网发现</dt><dd>{{ discoveryStatus }} · {{ controlPlane?.discoveredCandidateCount ?? 0 }} 个候选</dd></div>

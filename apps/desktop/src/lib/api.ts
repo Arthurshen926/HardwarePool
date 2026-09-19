@@ -29,6 +29,8 @@ declare global {
       configureAudioPeer?(direction: string, host: string, localPort: number, peerPort: number, trustedLabConfirmed: boolean): boolean;
       getCameraSettingsJson(): string;
       setLocalCapabilityShared(capabilityId: string, selected: boolean): boolean;
+      getBackgroundWaitingEnabled?(): boolean;
+      setBackgroundWaitingEnabled?(enabled: boolean): boolean;
       invokeQuickAction(actionId: string, operation: QuickActionOperation): boolean;
       updateGamepad(kind: string, target: string, x: number, y: number, pressed: boolean): boolean;
       configureControllerRoute(host: string, port: number, token: string): boolean;
@@ -45,6 +47,14 @@ declare global {
 }
 
 class AndroidNodeCapyIOApi implements CapyIOApi {
+  async getBackgroundWaitingEnabled(): Promise<boolean> {
+    return window.CapyIOAndroid?.getBackgroundWaitingEnabled?.() === true;
+  }
+  async setBackgroundWaitingEnabled(enabled: boolean): Promise<void> {
+    if (window.CapyIOAndroid?.setBackgroundWaitingEnabled?.(enabled) !== true) {
+      throw new Error("节点等待服务未就绪。请先完成配对并保持应用在前台，然后重试。");
+    }
+  }
   async getResourceRequests() {
     const encoded = window.CapyIOAndroid?.getResourceRequestsJson?.() ?? "[]";
     if (encoded.length > 32768) throw new Error("资源授权列表过大");
@@ -311,6 +321,8 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
 }
 
 class TauriCapyIOApi implements CapyIOApi {
+  async getBackgroundWaitingEnabled(): Promise<boolean> { return false; }
+  async setBackgroundWaitingEnabled(): Promise<void> { throw new Error("Windows 后台节点等待尚未开放。"); }
   async getResourceRequests() { return []; }
   async resolveResourceRequest(): Promise<void> { throw new Error("本机尚未提供资源授权请求入口"); }
   async getPairedPeers() { return parsePairedPeers(await invoke("get_paired_peers")); }
