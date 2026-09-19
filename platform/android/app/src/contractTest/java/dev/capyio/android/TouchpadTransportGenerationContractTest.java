@@ -47,6 +47,14 @@ public final class TouchpadTransportGenerationContractTest {
             assert retry.offerFrame((i & 1) == 0 ? frame(0, i) : frame(1, i));
         }
         assert retry.queuedFrameCount() <= 8;
+        assert retry.offerFrame(List.of(
+                new TouchpadContactSnapshot(0, 100, 100, 1),
+                new TouchpadContactSnapshot(1, 200, 200, 1),
+                new TouchpadContactSnapshot(2, 300, 300, 1),
+                new TouchpadContactSnapshot(3, 400, 400, 1)));
+        assert retry.queuedFrameCount() == 2;
+        assert retry.pollFrame(0, TimeUnit.MILLISECONDS).isEmpty();
+        assert retry.pollFrame(0, TimeUnit.MILLISECONDS).size() == 4;
         assert retry.offerFrame(List.of());
         assert retry.queuedFrameCount() == 1;
         assert retry.pollFrame(0, TimeUnit.MILLISECONDS).isEmpty();

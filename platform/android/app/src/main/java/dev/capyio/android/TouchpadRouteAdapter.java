@@ -103,10 +103,11 @@ final class TouchpadRouteAdapter {
                         HOLD_REFRESH_MILLIS, TimeUnit.MILLISECONDS);
                 if (current == null) current = previous;
                 // Empty snapshots also keep the finite data-channel watchdog live.
-                TouchpadMotionFrame motion = TouchpadMotionFrame.between(previous, current);
-                sendSecure(job, NativeTouchpadRecordBridge.nativeRecordMotion(handle,
-                        SystemClock.elapsedRealtimeNanos(), motion.action, motion.actionIndex,
-                        motion.ids, motion.tools, motion.x, motion.y, motion.pressure));
+                for (TouchpadMotionFrame motion : TouchpadMotionFrame.sequence(previous, current)) {
+                    sendSecure(job, NativeTouchpadRecordBridge.nativeRecordMotion(handle,
+                            SystemClock.elapsedRealtimeNanos(), motion.action, motion.actionIndex,
+                            motion.ids, motion.tools, motion.x, motion.y, motion.pressure));
+                }
                 previous = current;
             }
         } catch (InterruptedException stopped) {
@@ -166,18 +167,19 @@ final class TouchpadRouteAdapter {
                     // Complete held-contact snapshots keep the receiver's dead-peer watchdog live.
                     current = previous;
                 }
-                TouchpadMotionFrame motion = TouchpadMotionFrame.between(previous, current);
-                byte[] record = NativeTouchpadRecordBridge.nativeRecordMotion(
-                        handle,
-                        SystemClock.elapsedRealtimeNanos(),
-                        motion.action,
-                        motion.actionIndex,
-                        motion.ids,
-                        motion.tools,
-                        motion.x,
-                        motion.y,
-                        motion.pressure);
-                writeRecord(output, input, record);
+                for (TouchpadMotionFrame motion : TouchpadMotionFrame.sequence(previous, current)) {
+                    byte[] record = NativeTouchpadRecordBridge.nativeRecordMotion(
+                            handle,
+                            SystemClock.elapsedRealtimeNanos(),
+                            motion.action,
+                            motion.actionIndex,
+                            motion.ids,
+                            motion.tools,
+                            motion.x,
+                            motion.y,
+                            motion.pressure);
+                    writeRecord(output, input, record);
+                }
                 previous = current;
             }
             if (handle != 0 && !run.stopping()) {

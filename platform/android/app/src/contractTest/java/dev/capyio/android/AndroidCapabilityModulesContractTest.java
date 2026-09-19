@@ -965,6 +965,28 @@ public final class AndroidCapabilityModulesContractTest {
         TouchpadMotionFrame cancel =
                 TouchpadMotionFrame.between(List.of(first, second), List.of());
         check(cancel.action == TouchpadMotionFrame.ACTION_CANCEL && cancel.ids.length == 0);
+
+        TouchpadContactSnapshot third = new TouchpadContactSnapshot(2, 500, 600, 512);
+        TouchpadContactSnapshot fourth = new TouchpadContactSnapshot(3, 700, 800, 512);
+        List<TouchpadMotionFrame> simultaneous = TouchpadMotionFrame.sequence(
+                List.of(), List.of(first, second, third, fourth));
+        check(simultaneous.size() == 4);
+        check(simultaneous.get(0).action == TouchpadMotionFrame.ACTION_DOWN);
+        for (int index = 1; index < simultaneous.size(); index++) {
+            check(simultaneous.get(index).action == TouchpadMotionFrame.ACTION_POINTER_DOWN);
+            check(simultaneous.get(index).actionIndex == index);
+            check(simultaneous.get(index).ids.length == index + 1);
+        }
+        List<TouchpadMotionFrame> replacement = TouchpadMotionFrame.sequence(
+                List.of(first, second), List.of(second, third));
+        check(replacement.size() == 3);
+        check(replacement.get(0).action == TouchpadMotionFrame.ACTION_CANCEL);
+        check(replacement.get(1).action == TouchpadMotionFrame.ACTION_DOWN);
+        check(replacement.get(2).action == TouchpadMotionFrame.ACTION_POINTER_DOWN);
+        List<TouchpadMotionFrame> simultaneousRelease = TouchpadMotionFrame.sequence(
+                List.of(first, second, third, fourth), List.of());
+        check(simultaneousRelease.size() == 1
+                && simultaneousRelease.get(0).action == TouchpadMotionFrame.ACTION_CANCEL);
     }
 
     private static void encodesControllerLabDatagram() {

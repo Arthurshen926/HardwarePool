@@ -40,13 +40,12 @@ final class TouchpadTransportGeneration {
             return true;
         }
         if (frames.offerLast(frame)) return true;
-        if (frame.isEmpty()) {
-            frames.clear();
-            frames.offerLast(frame);
-        }
-        // A full transition-only queue is exceptionally short-lived. Drop a new
-        // non-empty transition instead of killing the Route; the final empty release
-        // remains guaranteed and returns the receiver to a safe state.
+        frames.clear();
+        frames.offerLast(List.of());
+        if (!frame.isEmpty()) frames.offerLast(frame);
+        // The consumer may already have an old held-contact set. Deliver an
+        // explicit release before rebuilding the latest complete snapshot.
+        // Never drop a newly added finger merely because the queue was full.
         return true;
     }
 

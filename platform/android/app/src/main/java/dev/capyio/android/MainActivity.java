@@ -19,6 +19,7 @@ import android.os.VibratorManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.graphics.Rect;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -98,6 +99,22 @@ public final class MainActivity extends Activity {
     private WebView sharedUi;
     private boolean sharedUiLoaded;
     private boolean touchpadImmersive;
+    private volatile int touchpadRawDowns;
+    private volatile int touchpadRawPointerDowns;
+    private volatile int touchpadRawCancels;
+    private volatile int touchpadRawMaxPointers;
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (touchpadImmersive) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) touchpadRawDowns++;
+            else if (action == MotionEvent.ACTION_POINTER_DOWN) touchpadRawPointerDowns++;
+            else if (action == MotionEvent.ACTION_CANCEL) touchpadRawCancels++;
+            touchpadRawMaxPointers = Math.max(touchpadRawMaxPointers, event.getPointerCount());
+        }
+        return super.dispatchTouchEvent(event);
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -529,6 +546,12 @@ public final class MainActivity extends Activity {
             return;
         }
         touchpadImmersive = active;
+        if (active) {
+            touchpadRawDowns = 0;
+            touchpadRawPointerDowns = 0;
+            touchpadRawCancels = 0;
+            touchpadRawMaxPointers = 0;
+        }
         View root = findViewById(R.id.activity_root);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             WindowInsetsController controller = getWindow().getInsetsController();
@@ -607,6 +630,15 @@ public final class MainActivity extends Activity {
     }
 
     private final class ObserverBridge {
+        @JavascriptInterface
+        public String getTouchpadInputDiagnosticsJson() {
+            // Counts only; no coordinates, pointer identities or content leave the UI.
+            return "{\"downs\":" + touchpadRawDowns
+                    + ",\"pointerDowns\":" + touchpadRawPointerDowns
+                    + ",\"cancels\":" + touchpadRawCancels
+                    + ",\"maxPointers\":" + touchpadRawMaxPointers + "}";
+        }
+
         @JavascriptInterface
         public boolean setTouchpadImmersive(boolean active) {
             handler.post(() -> MainActivity.this.setTouchpadImmersive(active));

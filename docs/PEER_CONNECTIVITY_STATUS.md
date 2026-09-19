@@ -134,6 +134,18 @@ peer-to-peer or public-release claim.
 
 - This run did not complete a physical touchpad Route. The control-only gate
   is not evidence of a working input data channel.
+- A Y700 live touchpad run exposed a rapid four-finger failure: the shared
+  WebView observed only two `pointerdown` events followed by both pointers'
+  `pointercancel` within about 3–35 ms; it did not receive the third or fourth
+  pointer. This is upstream of Windows gesture recognition. Separately, the
+  bounded shared-UI and Android transport queues previously dropped a new
+  non-empty contact topology under pressure, and the Android motion converter
+  canceled a snapshot adding more than one contact. Those two source-level
+  defects now preserve/rebuild the newest complete snapshot and expand multiple
+  additions into ordered pointer-down records; hardware-free tests pass. A
+  follow-up APK has bounded Activity-level pointer counts to determine whether
+  the observed cancellation starts before or inside WebView. Its four-finger
+  physical retest is pending; no success-rate improvement is claimed yet.
 - First-time pairing is still an offline `.cpi` invitation, not a PIN/QR
   confirmation flow. New invitations issue dual-role control leaves, but
   existing asymmetric pairs require explicit re-enrollment.
