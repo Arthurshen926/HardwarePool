@@ -1,6 +1,15 @@
-use std::{collections::BTreeSet, net::TcpListener, thread, time::Duration};
+use std::{
+    collections::BTreeSet,
+    net::TcpListener,
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::Duration,
+};
 
-use capyio_android_jni::{AndroidCatalogRuntimeV1, AndroidControlDialError};
+use capyio_android_jni::{
+    AndroidCatalogRuntimeV1, AndroidControlDialError, authenticate_android_control_dial,
+    exchange_dialed_android_catalog,
+};
 use capyio_control_credentials::ControlCredentialBundle;
 use capyio_control_link::CatalogControlLink;
 use capyio_control_tls::{
@@ -150,6 +159,83 @@ fn android_dial_rejects_wrong_windows_leaf_without_admitting_a_session() {
     ));
     let _ = worker.join().unwrap();
     assert!(android.snapshot().sessions.is_empty());
+}
+
+#[test]
+fn dialed_slow_catalog_releases_runtime_and_retains_a_newer_publication_revision() {
+    let android = Arc::new(Mutex::new(
+        AndroidCatalogRuntimeV1::new(ANDROID_FIXTURE).unwrap(),
+    ));
+    let android_node = android.lock().unwrap().snapshot().local_node;
+    let windows = windows_node();
+    let (server_identity, android_bundle, windows_fingerprint) = dual_identities();
+    let directory = paired_windows_directory(android_node.id, windows.id, windows_fingerprint);
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = socket.local_addr().unwrap();
+    let server = AuthenticatedControlServer::from_listener_fresh_session(
+        socket,
+        server_identity,
+        ControlTlsNodeBinding::new(windows.id, android_node.id).unwrap(),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let (waiting_tx, waiting_rx) = mpsc::channel();
+    let (continue_tx, continue_rx) = mpsc::channel();
+    let windows_worker = thread::spawn(move || {
+        let channel = server.accept().unwrap();
+        let mut runtime = NodeRuntime::new(windows).unwrap();
+        let mut link = CatalogControlLink::admit_accepted_peer(
+            &mut runtime,
+            channel,
+            android_node.display_name,
+        )
+        .unwrap();
+        let incoming = link.receive_catalog().unwrap();
+        link.apply_catalog(&mut runtime, incoming).unwrap();
+        waiting_tx.send(()).unwrap();
+        continue_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let outgoing = link.prepare_catalog(&runtime, &BTreeSet::new()).unwrap();
+        link.send_catalog(outgoing).unwrap();
+        (link, runtime)
+    });
+    let worker_runtime = Arc::clone(&android);
+    let android_worker = thread::spawn(move || {
+        let (channel, display_name) = authenticate_android_control_dial(
+            android_node.id,
+            ControlTlsEndpoint {
+                address,
+                io_timeout: Duration::from_secs(2),
+            },
+            &directory.encode_json().unwrap(),
+            &android_bundle.encode().unwrap(),
+        )
+        .unwrap();
+        exchange_dialed_android_catalog(channel, display_name, || {
+            worker_runtime.lock().map_err(|error| error.to_string())
+        })
+        .unwrap()
+    });
+    waiting_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    {
+        let mut runtime = android
+            .try_lock()
+            .expect("network wait must not hold Runtime mutex");
+        runtime
+            .replace_catalog(&ANDROID_FIXTURE.replace("CapyIO Android", "Updated Android"))
+            .unwrap();
+    }
+    continue_tx.send(()).unwrap();
+    let (link, published_revision) = android_worker.join().unwrap();
+    let (_windows_link, windows_runtime) = windows_worker.join().unwrap();
+    assert_eq!(
+        windows_runtime.snapshot().peers[0].display_name,
+        "CapyIO Android"
+    );
+    assert_eq!(published_revision, 0);
+    // The control worker must publish revision 1 on a later heartbeat; marking
+    // the current revision as already sent here would silently lose this update.
+    assert_eq!(android.lock().unwrap().publication_revision(), 1);
+    android.lock().unwrap().close_control_link(link).unwrap();
 }
 
 fn paired_windows_directory(

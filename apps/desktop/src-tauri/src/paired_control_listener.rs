@@ -34,7 +34,7 @@ pub(super) fn verify_once(
     if port == 0 || host.is_unspecified() || host.is_multicast() {
         return Err("listen endpoint is invalid".to_owned());
     }
-    let mut node = DesktopNodeState::demo()?;
+    let mut node = DesktopNodeState::production()?;
     let local_id = node.runtime.snapshot().local_node.id;
     let store =
         WindowsPairingStore::default_for_user(local_id).map_err(|error| error.to_string())?;

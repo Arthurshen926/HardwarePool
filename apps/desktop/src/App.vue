@@ -5,6 +5,7 @@ import RouteCard from "./components/RouteCard.vue";
 import AndroidAudioConnection from "./components/AndroidAudioConnection.vue";
 import DisplayReceiverPanel from "./components/DisplayReceiverPanel.vue";
 import CapabilityCatalog from "./components/CapabilityCatalog.vue";
+import PairedPeerDiagnostics from "./components/PairedPeerDiagnostics.vue";
 import GamepadSurface from "./components/GamepadSurface.vue";
 import GamepadTelemetry from "./components/GamepadTelemetry.vue";
 import QuickActionCard from "./components/QuickActionCard.vue";
@@ -17,6 +18,7 @@ import { selectDiscoveryInterface } from "./lib/discovery-interfaces";
 import { encodeTrustedEndpointHints, parseTrustedEndpointHints, rememberAuthenticatedEndpoint,
   retainActivelyPairedEndpoints, selectAutomaticTrustedEndpoint, type TrustedEndpointHint } from "./lib/trusted-endpoints";
 import { controlConnectionError } from "./lib/peer-connection";
+import { hasIntegratedRemoteDataBinding } from "./lib/remote-resource-support";
 import { clearConnectionProfile, readConnectionProfile, saveConnectionProfile } from "./lib/connection-profile";
 import { actionPresentation, backResourceNavigation, createResourceNavigation, initialResourceView, isHomeView, localResourceBindings, moveResourceNavigation, peerResourceGroups, resourceActions, type ResourceView } from "./lib/resource-navigation";
 import type { DsuProjectionMode, GamepadControlUpdate, QuickActionOperation, TouchpadControlUpdate, UiAndroidAudioCapability, UiAndroidAudioState, UiAndroidCameraSettings, UiAudioEndpointCatalog, UiCapability, UiGamepadState, UiLiveImu, UiQuickAction, UiRoute, UiSnapshot, UiTouchpadState, WindowsControllerKind } from "./lib/types";
@@ -1048,7 +1050,7 @@ function refreshSnapshot(): void {
 
     <section v-if="resourceRequests.length || resourceRequestError" class="info-panel" aria-label="待确认资源请求" aria-live="polite">
       <h2>有设备申请使用本机触控板</h2>
-      <p>共享开关只发布资源；是否允许使用由你单独确认。请求 60 秒内有效，允许本次最多授权 5 分钟，不会记住为永久许可。</p>
+      <p>共享开关只发布资源；是否允许使用由你单独确认。请求 60 秒内有效，允许本次最多 8 小时；停止或断线后需重新申请，不会记住为永久许可。</p>
       <article v-for="request in resourceRequests" :key="request.routeId" class="pairing-panel">
         <h3>{{ request.peerName }} → {{ request.capabilityName }}</h3>
         <p>已认证节点：<code>{{ request.peerNodeId }}</code></p>
@@ -1065,7 +1067,7 @@ function refreshSnapshot(): void {
     <template v-if="view === 'remote'">
       <section v-if="activeRemoteCapabilities.length" class="info-panel" aria-labelledby="active-remote-use-title">
         <h2 id="active-remote-use-title">正在使用的远程资源</h2>
-        <p>结束使用会通知对端停止数据通道并释放输入触点；无需返回资源详情页。触控板“允许本次”的初版授权最长 5 分钟，到期会自动停止。</p>
+        <p>结束使用会通知对端停止数据通道并释放输入触点；无需返回资源详情页。触控板本次授权最长 8 小时，连接期间自动续租，停止或断线立即清理。</p>
         <ul class="discovery-candidate-list">
           <li v-for="capability in activeRemoteCapabilities" :key="capability.id">
             <strong>{{ capability.displayName }}</strong>
@@ -1156,9 +1158,9 @@ function refreshSnapshot(): void {
         </li>
       </ul>
       <div v-if="!selectedCatalogCapability.local" class="resource-detail-links" aria-label="远程资源控制">
-        <button class="primary-button" type="button" :disabled="remoteUseBusy || !selectedCatalogNode?.online || selectedCatalogCapability.availability === 'offline'" @click="toggleRemoteCapabilityUse">{{ remoteUseBusy ? '正在协商…' : selectedRemoteCapabilityInUse ? '停止使用' : selectedRemoteCapabilityPending ? '取消申请' : '申请并使用' }}</button>
+        <button class="primary-button" type="button" :disabled="remoteUseBusy || (!selectedRemoteCapabilityInUse && !selectedRemoteCapabilityPending && (!hasIntegratedRemoteDataBinding(selectedCatalogCapability) || !selectedCatalogNode?.online || selectedCatalogCapability.availability === 'offline'))" @click="toggleRemoteCapabilityUse">{{ remoteUseBusy ? '正在协商…' : selectedRemoteCapabilityInUse ? '停止使用' : selectedRemoteCapabilityPending ? '取消申请' : hasIntegratedRemoteDataBinding(selectedCatalogCapability) ? '申请并使用' : '尚未接入自动使用' }}</button>
       </div>
-      <p v-if="!selectedCatalogCapability.local" class="resource-detail__notice">“申请并使用”会在当前认证连接上创建双方一致的 Route、取得宿主端独占租约并发送启动命令。触控板初版“允许本次”最长 5 分钟，过期后会自动停止并恢复为“申请并使用”；如需提前结束，请在授权有效时点“停止使用”。初版仍由各功能适配器承载数据；没有兼容 Windows Sink 的资源会明确拒绝，不会伪装成功。</p>
+      <p v-if="!selectedCatalogCapability.local" class="resource-detail__notice">触控板支持申请、对端确认、加密传输和停止。本次使用最长 8 小时，连接期间自动续租；停止或断线后重新申请。其他资源仍使用各自的实验功能入口，尚未接入此自动使用流程。</p>
     </section>
     <section v-else-if="view === 'capability'" class="info-panel empty-state">
       <h2>资源已不可用</h2>
@@ -1185,6 +1187,7 @@ function refreshSnapshot(): void {
         <p v-if="!activePairedPeers.length">尚无可连接的配对设备。请先在下方生成邀请，并在 Android 中导入；保存地址不能代替配对。</p>
         <form v-else class="connection-profile-form" @submit.prevent="connectManualControlEndpoint">
           <label>要连接的已配对设备<select v-model="manualControlNodeId" required :disabled="manualControlBusy" @change="useDiscoveredEndpoint"><option disabled value="">请选择设备</option><option v-for="peer in activePairedPeers" :key="peer.nodeId" :value="peer.nodeId">{{ peer.displayName }} · {{ peer.nodeId }}</option></select></label>
+          <PairedPeerDiagnostics :peer="activePairedPeers.find(peer => peer.nodeId === manualControlNodeId)" />
           <label>设备 IP 地址<input v-model="manualControlHost" required maxlength="45" autocomplete="off" :disabled="manualControlBusy" placeholder="例如 192.168.1.20"></label>
           <label>CapyIO 本机控制端口<input v-model.number="manualControlPort" required type="number" min="1" max="65535" :disabled="manualControlBusy" aria-describedby="control-port-help"></label>
           <p id="control-port-help">到平板 CapyIO → 设置 → 设备连接状态查看。应用重启后端口可能变化。</p>
@@ -1211,6 +1214,7 @@ function refreshSnapshot(): void {
         <p v-if="activePairedPeers.length !== 1">当前需恰好一个有效配对节点。请先导入新的配对邀请。</p>
         <form v-else class="connection-profile-form" @submit.prevent="connectManualControlEndpoint">
           <p>目标：{{ activePairedPeers[0]?.displayName }} · {{ activePairedPeers[0]?.nodeId }}</p>
+          <PairedPeerDiagnostics :peer="activePairedPeers[0]" />
           <label>Windows IP 地址<input v-model="manualControlHost" required maxlength="45" autocomplete="off" :disabled="manualControlBusy || androidDialPending" placeholder="例如 192.168.1.20"></label>
           <label>Windows CapyIO 控制端口<input v-model.number="manualControlPort" required type="number" min="1" max="65535" :disabled="manualControlBusy || androidDialPending"></label>
           <div><button class="primary-button" type="submit" :disabled="manualControlBusy || androidDialPending || (controlPlane?.authenticatedConnectionCount ?? 0) > 0">{{ androidDialPending ? '正在认证…' : (controlPlane?.authenticatedConnectionCount ?? 0) > 0 ? '已连接' : '连接设备' }}</button></div>

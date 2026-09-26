@@ -2,11 +2,12 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     net::{IpAddr, SocketAddr},
+    ops::{Deref, DerefMut},
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     str::FromStr,
     sync::{
-        Mutex, OnceLock,
+        Mutex, MutexGuard, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -24,8 +25,9 @@ use crate::{
     AndroidCatalogRuntimeV1, AndroidControlListenerV1, AndroidMotionDtoV1,
     AndroidTouchpadBridgeConfigV1, AndroidTouchpadPacketSessionV1, AndroidTouchpadRecordSessionV1,
     AndroidTouchpadRouteConfigV1, android_pairing_directory_active_credential_handles,
-    android_pairing_directory_peer_count, bind_android_control_listener,
-    canonicalize_android_pairing_directory,
+    android_pairing_directory_peer_count, authenticate_android_control_dial,
+    bind_android_control_listener, canonicalize_android_pairing_directory,
+    exchange_accepted_android_catalog, exchange_dialed_android_catalog,
 };
 use capyio_control_link::{CatalogControlLink, ReceivedControlMessage};
 use capyio_control_tls::ControlTlsEndpoint;
@@ -298,7 +300,7 @@ struct NativeControlListener {
     listener: AndroidControlListenerV1,
     link: Option<CatalogControlLink>,
     runtime_handle: Option<u64>,
-    publication_dirty: bool,
+    published_catalog_revision: u64,
     dialed: bool,
     next_heartbeat_sequence: u64,
     pending_heartbeat: Option<u64>,
@@ -312,6 +314,39 @@ fn control_listeners() -> &'static Mutex<BTreeMap<u64, NativeControlListener>> {
 
 fn catalog_runtimes() -> &'static Mutex<BTreeMap<u64, AndroidCatalogRuntimeV1>> {
     CATALOG_RUNTIMES.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+struct CatalogRuntimeGuard {
+    registry: MutexGuard<'static, BTreeMap<u64, AndroidCatalogRuntimeV1>>,
+    handle: u64,
+}
+
+impl Deref for CatalogRuntimeGuard {
+    type Target = AndroidCatalogRuntimeV1;
+
+    fn deref(&self) -> &Self::Target {
+        self.registry
+            .get(&self.handle)
+            .expect("validated Runtime guard")
+    }
+}
+
+impl DerefMut for CatalogRuntimeGuard {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.registry
+            .get_mut(&self.handle)
+            .expect("validated Runtime guard")
+    }
+}
+
+fn lock_catalog_runtime(handle: u64) -> Result<CatalogRuntimeGuard, String> {
+    let registry = catalog_runtimes()
+        .lock()
+        .map_err(|_| "catalog Runtime registry poisoned")?;
+    if !registry.contains_key(&handle) {
+        return Err("unknown catalog Runtime handle".to_owned());
+    }
+    Ok(CatalogRuntimeGuard { registry, handle })
 }
 
 fn catalog_handle(value: jlong) -> Result<u64, String> {
@@ -416,7 +451,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                         listener,
                         link: None,
                         runtime_handle: None,
-                        publication_dirty: false,
+                        published_catalog_revision: 0,
                         dialed: false,
                         next_heartbeat_sequence: 1,
                         pending_heartbeat: None,
@@ -534,20 +569,19 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                 if owner.link.is_some() {
                     return Ok(true);
                 }
-                let mut runtimes = catalog_runtimes()
-                    .lock()
-                    .map_err(|_| "native catalog Runtime registry is poisoned".to_owned())?;
-                let runtime = runtimes
-                    .get_mut(&runtime_handle)
-                    .ok_or_else(|| "unknown native catalog Runtime handle".to_owned())?;
-                if let Some(link) = owner
+                if let Some(channel) = owner
                     .listener
-                    .try_accept_and_exchange(runtime)
+                    .try_accept_authenticated()
                     .map_err(|error| error.to_string())?
                 {
+                    let (link, revision) = exchange_accepted_android_catalog(
+                        channel,
+                        owner.listener.paired_display_name().to_owned(),
+                        || lock_catalog_runtime(runtime_handle),
+                    )?;
                     owner.link = Some(link);
                     owner.runtime_handle = Some(runtime_handle);
-                    owner.publication_dirty = false;
+                    owner.published_catalog_revision = revision;
                     owner.dialed = false;
                     owner.pending_heartbeat = None;
                     Ok(true)
@@ -619,40 +653,27 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                     if owner.link.is_some() {
                         return Err("a control peer is already connected".to_owned());
                     }
-                    let mut runtimes = catalog_runtimes()
-                        .lock()
-                        .map_err(|_| "catalog Runtime registry poisoned".to_owned())?;
-                    let runtime = runtimes
-                        .get_mut(&runtime_handle)
-                        .ok_or("unknown catalog Runtime")?;
-                    let selected = runtime
-                        .runtime
+                    let local_id = lock_catalog_runtime(runtime_handle)?
                         .snapshot()
                         .local_node
-                        .capabilities
-                        .iter()
-                        .filter(|(_, capability)| {
-                            capability
-                                .ports
-                                .values()
-                                .any(|port| port.direction == capyio_core::PortDirection::Source)
-                        })
-                        .map(|(id, _)| *id)
-                        .collect();
-                    let link = runtime
-                        .dial_paired_catalog_exchange(
-                            ControlTlsEndpoint {
-                                address: SocketAddr::new(address, port),
-                                io_timeout: Duration::from_secs(5),
-                            },
-                            &directory,
-                            &credential,
-                            &selected,
-                        )
-                        .map_err(|error| error.to_string())?;
+                        .id;
+                    let (channel, display_name) = authenticate_android_control_dial(
+                        local_id,
+                        ControlTlsEndpoint {
+                            address: SocketAddr::new(address, port),
+                            io_timeout: Duration::from_secs(5),
+                        },
+                        &directory,
+                        &credential,
+                    )
+                    .map_err(|error| error.to_string())?;
+                    let (link, revision) =
+                        exchange_dialed_android_catalog(channel, display_name, || {
+                            lock_catalog_runtime(runtime_handle)
+                        })?;
                     owner.link = Some(link);
                     owner.runtime_handle = Some(runtime_handle);
-                    owner.publication_dirty = false;
+                    owner.published_catalog_revision = revision;
                     owner.dialed = true;
                     owner.next_heartbeat_sequence = 1;
                     owner.pending_heartbeat = None;
@@ -730,15 +751,18 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                         {
                             link.send_heartbeat(heartbeat.sequence, true)
                                 .map_err(|error| error.to_string())?;
-                            if owner.publication_dirty {
-                                let outgoing = {
-                                    let runtimes = catalog_runtimes().lock().map_err(|_| {
-                                        "native catalog Runtime registry is poisoned".to_owned()
-                                    })?;
-                                    let runtime =
-                                        runtimes.get(&runtime_handle).ok_or_else(|| {
-                                            "unknown native catalog Runtime handle".to_owned()
-                                        })?;
+                            let publication = {
+                                let runtimes = catalog_runtimes().lock().map_err(|_| {
+                                    "native catalog Runtime registry is poisoned".to_owned()
+                                })?;
+                                let runtime = runtimes.get(&runtime_handle).ok_or_else(|| {
+                                    "unknown native catalog Runtime handle".to_owned()
+                                })?;
+                                if runtime.publication_revision()
+                                    == owner.published_catalog_revision
+                                {
+                                    None
+                                } else {
                                     let local = runtime.runtime.snapshot().local_node;
                                     let selected = local
                                         .capabilities
@@ -750,12 +774,17 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                                         })
                                         .map(|(id, _)| *id)
                                         .collect();
-                                    link.prepare_catalog(&runtime.runtime, &selected)
-                                        .map_err(|error| error.to_string())?
-                                };
+                                    Some((
+                                        link.prepare_catalog(&runtime.runtime, &selected)
+                                            .map_err(|error| error.to_string())?,
+                                        runtime.publication_revision(),
+                                    ))
+                                }
+                            };
+                            if let Some((outgoing, revision)) = publication {
                                 link.send_catalog(outgoing)
                                     .map_err(|error| error.to_string())?;
-                                owner.publication_dirty = false;
+                                owner.published_catalog_revision = revision;
                             }
                             Ok(())
                         }
@@ -802,6 +831,14 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                             let runtime = runtimes.get_mut(&runtime_handle).ok_or_else(|| {
                                 "unknown native catalog Runtime handle".to_owned()
                             })?;
+                            // Receiving a request may have blocked across the
+                            // lease deadline. Re-evaluate while owning Runtime
+                            // so Renew cannot revive a lease using pre-read time.
+                            let now_ms = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .map_err(|_| "system clock is before Unix epoch".to_owned())?
+                                .as_millis() as u64;
+                            runtime.runtime.expire_port_leases(now_ms);
                             link.answer_port_lease_request(&mut runtime.runtime, request, now_ms)
                                 .map_err(|error| error.to_string())
                         }
@@ -951,7 +988,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                 secure_touchpad::stop_runtime(runtime_handle, None);
                 let link = owner.link.take();
                 owner.runtime_handle = None;
-                owner.publication_dirty = false;
+                owner.published_catalog_revision = 0;
                 owner.dialed = false;
                 owner.pending_heartbeat = None;
                 if let Some(mut link) = link {
@@ -1228,15 +1265,9 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeCatalogRuntime_nativ
                         .replace_catalog(&json)
                         .map_err(|error| error.to_string())?;
                 }
-                let mut listeners = control_listeners()
-                    .lock()
-                    .map_err(|_| "native control listener registry is poisoned".to_owned())?;
-                for owner in listeners
-                    .values_mut()
-                    .filter(|owner| owner.runtime_handle == Some(handle) && owner.link.is_some())
-                {
-                    owner.publication_dirty = true;
-                }
+                // The control worker notices the new Runtime revision on its
+                // next heartbeat. UI/lifecycle publication never waits for
+                // the Listener mutex held during blocking socket I/O.
                 Ok(())
             }));
             Ok(match result {

@@ -7,6 +7,7 @@ final class AndroidNativeControlListener implements AutoCloseable {
     }
 
     private final AndroidNativeCatalogRuntime runtime;
+    private final int boundPort;
     private final Thread worker;
     private volatile boolean closing;
     private final AndroidControlConnectionCycle cycle;
@@ -39,6 +40,10 @@ final class AndroidNativeControlListener implements AutoCloseable {
         if (handle == 0) {
             throw new IllegalStateException("native control listener returned an invalid handle");
         }
+        // The listening socket stays bound for this owner's entire lifetime.
+        // Cache before starting the worker: UI status must not acquire its
+        // native Listener mutex while it waits for a peer's TLS/control I/O.
+        boundPort = nativePort(handle);
         cycle = new AndroidControlConnectionCycle(new AndroidControlConnectionCycle.Connection() {
             public boolean accept() {
                 DialRequest request = takePendingDial();
@@ -63,7 +68,7 @@ final class AndroidNativeControlListener implements AutoCloseable {
         if (current == 0 || closing || !worker.isAlive()) {
             throw new IllegalStateException("control listener worker is unavailable");
         }
-        return nativePort(current);
+        return boundPort;
     }
 
     boolean connected() {

@@ -109,6 +109,12 @@ release carries zero. The owner derives the absolute expiry from its own clock.
 Responses correlate the original Message ID and expose only acquired, renewed,
 released, conflict or denied plus an expiry for successful acquire/renew.
 
+ADR 1486 uses these existing renew messages for active touchpad sessions. The
+consent grant remains finite (at most eight hours), while each lease is at most
+five minutes and bounded by that grant. Renewal does not reauthorize a Route
+or change its TLS data binding. Catalogs and heartbeat requests may precede a
+correlated response and are dispatched within a fixed message-count bound.
+
 The shared control host accepts these messages only on its fixed admitted
 Session/peer binding. The Runtime Session must be Ready, the Route must belong
 to that Session and the requested Port must be owned locally. Existing Route

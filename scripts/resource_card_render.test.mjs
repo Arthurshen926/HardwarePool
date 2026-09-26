@@ -9,7 +9,7 @@ const { createSSRApp } = require('vue');
 const { renderToString } = require('vue/server-renderer');
 
 test('resource cards retain independent publication control and hide operations for unbound inventory', async () => {
-  const server = await createServer({ root: fileURLToPath(new URL('../apps/desktop', import.meta.url)), server: { middlewareMode: true }, appType: 'custom' });
+  const server = await createServer({ root: fileURLToPath(new URL('../apps/desktop', import.meta.url)), server: { middlewareMode: true, hmr: false }, appType: 'custom' });
   try {
     const { default: Catalog } = await server.ssrLoadModule('/src/components/CapabilityCatalog.vue');
     const capability = { id: 'self:android.microphone', nodeId: 'self', nodeName: 'Tablet', local: true, simulated: false, displayName: 'Phone microphone', capabilityClass: 'microphone', availability: 'available', permissionRequirement: 'user_confirmation', selectableForSharing: true, selectedForSharing: false, ports: [{ id: 'mic-port', direction: 'source', displayName: 'Mic', profile: 'audio', formats: [] }] };
@@ -29,6 +29,17 @@ test('resource cards retain independent publication control and hide operations 
     const selected = await renderToString(createSSRApp(Catalog, { ...props, capabilities: [{ ...capability, selectedForSharing: true }], busyId: capability.id }));
     assert.match(selected, /checked disabled/);
     assert.match(selected, /已选为共享资源/);
+    const remoteTouchpad = { ...capability, id: 'remote-touchpad', local: false, selectableForSharing: false,
+      capabilityClass: 'touchpad', displayName: '平板触控板',
+      ports: [{ id: 'touchpad-port', direction: 'source', displayName: 'Touchpad', profile: 'capyio.input.touchpad-frames/1', formats: ['touchpad-frame-v1'] }] };
+    const remoteCamera = { ...capability, id: 'remote-camera', local: false, selectableForSharing: false,
+      capabilityClass: 'camera', displayName: '平板摄像头' };
+    const remoteHtml = await renderToString(createSSRApp(Catalog, { ...props, capabilities: [remoteTouchpad, remoteCamera] }));
+    assert.match(remoteHtml, /触控板可申请/);
+    assert.match(remoteHtml, /需通过实验功能入口配置/);
+    assert.match(remoteHtml, /尚未接入统一连接的一键使用/);
+    assert.match(remoteHtml, /平板摄像头：查看资源详情/);
+    assert.doesNotMatch(remoteHtml, /可从远端使用/);
     const { default: AudioConnection } = await server.ssrLoadModule('/src/components/AndroidAudioConnection.vue');
     const audioState = { microphone: { state: 'stopped' }, speaker: { state: 'active' } };
     const audioHtml = await renderToString(createSSRApp(AudioConnection, { api: {}, state: audioState, suggestedHost: '100.64.0.9', initialDirection: 'speaker', expanded: true }));

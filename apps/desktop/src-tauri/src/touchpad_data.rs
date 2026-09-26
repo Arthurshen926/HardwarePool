@@ -124,6 +124,31 @@ pub(super) struct TouchpadDataWorker {
     stop: TouchpadTlsStopHandle,
     thread: Option<JoinHandle<Result<(), String>>>,
 }
+
+pub(super) fn report_lease_failure(
+    node: &Arc<Mutex<DesktopNodeState>>,
+    route: RouteId,
+    source: PortRef,
+    error: String,
+) {
+    if let Ok(mut node) = node.lock() {
+        let _ = node.runtime.report_route_offline(
+            route,
+            Problem {
+                id: ProblemId::new(),
+                code: "CAPY.TOUCHPAD.LEASE_STOPPED".into(),
+                category: ProblemCategory::Transport,
+                severity: ProblemSeverity::Warning,
+                retryable: true,
+                related_node: Some(source.node_id),
+                related_adapter: None,
+                related_route: Some(route),
+                human_message: "触控板占用已结束，输入已清理；可重新申请".into(),
+                technical_detail: Some(error.chars().take(1000).collect()),
+            },
+        );
+    }
+}
 impl TouchpadDataWorker {
     pub(super) fn is_finished(&self) -> bool {
         self.thread
@@ -170,13 +195,7 @@ fn admission(
 }
 
 fn sink_lease_expiry(authorization_expiry: u64, now: u64) -> Result<u64, String> {
-    // Runtime accepts an absolute Unix timestamp, unlike wire lease requests
-    // which accept a TTL. Keep the one-second safety margin in that same clock.
-    let expiry = authorization_expiry.saturating_sub(1_000);
-    if expiry <= now {
-        return Err("touchpad authorization has insufficient remaining lifetime".into());
-    }
-    Ok(expiry)
+    super::touchpad_lease::sink_expiry(authorization_expiry, now)
 }
 
 pub(super) fn start(

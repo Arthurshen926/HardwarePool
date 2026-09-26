@@ -3,6 +3,7 @@ import StatusPill from "./StatusPill.vue";
 import type { UiCapability } from "../lib/types";
 import type { UiQuickAction } from "../lib/types";
 import { actionPresentation } from "../lib/resource-navigation";
+import { remoteResourceUseHint } from "../lib/remote-resource-support";
 
 withDefaults(defineProps<{
   catalogId: string;
@@ -29,10 +30,7 @@ function usageLabel(capability: UiCapability): string {
   if (capability.local) {
     return directions.has("source") ? "可从本机共享" : "本机接收 / 投影目标";
   }
-  if (directions.has("source") && directions.has("sink")) return "可使用，也可路由到此处";
-  if (directions.has("source")) return "可从远端使用";
-  if (directions.has("sink")) return "可将本机能力路由到此处";
-  return "远端控制能力";
+  return remoteResourceUseHint(capability)!.label;
 }
 
 function tone(capability: UiCapability): "success" | "warning" | "danger" {
@@ -61,6 +59,8 @@ function tone(capability: UiCapability): "success" | "warning" | "danger" {
           </div>
           <StatusPill :tone="tone(capability)" :label="capability.availability" />
         </header>
+
+        <p v-if="!capability.local" class="hardware-card__note">{{ remoteResourceUseHint(capability)!.detail }}</p>
 
         <template v-if="actionBindings[capability.id]">
           <p>{{ actionPresentation(actionBindings[capability.id]!).summary }}</p>

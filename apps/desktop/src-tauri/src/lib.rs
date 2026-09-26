@@ -21,8 +21,8 @@ use capyio_control_tls::{
 };
 use capyio_core::{
     AdapterDeploymentMode, AuthorizationState, Availability, CapabilityClass, CapabilityId,
-    NodeDescriptor, NodeId, OnlineState, PermissionRequirement, PortDirection, PortRef, QosMode,
-    Route, RouteBackend, RouteId, RouteState, SessionId,
+    MessageId, NodeDescriptor, NodeId, OnlineState, PermissionRequirement, PortDirection, PortRef,
+    QosMode, Route, RouteBackend, RouteId, RouteState, SessionId,
 };
 use capyio_data_plane::{
     BoundedFanout, BoundedJsonlRecorder, ImuSampleV1, NumericImuPanel, RecorderOutcome,
@@ -31,9 +31,7 @@ use capyio_data_plane::{
 use capyio_discovery::DiscoveryIngress;
 use capyio_discovery_udp::{DiscoveryReceive, DiscoveryUdpSocket};
 use capyio_pairing::{CandidateTrust, PairedControlCandidate, PairedPeerDirectory, PairingState};
-use capyio_protocol::{
-    MAX_PORT_LEASE_TTL_MS, PortLeaseAction, PortLeaseOutcome, RouteCommandAction,
-};
+use capyio_protocol::{PortLeaseAction, PortLeaseOutcome, RouteCommandAction};
 use capyio_runtime::NodeRuntime;
 use capyio_sensor_server_adapter::{
     AssembleOutcome, SensorKind, SensorServerConnectionConfig, SensorServerEndpoint,
@@ -49,6 +47,8 @@ mod android_gamepad;
 mod android_receivers;
 pub mod audio_share_runtime;
 mod camera_session;
+mod control_exchange;
+mod desktop_identity;
 mod diagnostics;
 mod display_control;
 mod gamepad_lab;
@@ -60,6 +60,7 @@ mod pairing_enrollment;
 mod physical_imu_runtime;
 mod quick_actions;
 mod touchpad_data;
+mod touchpad_lease;
 mod windows_gamepad_host;
 
 use gamepad_lab::{GamepadLab, UiGamepadState, UpdateGamepadRequest};
@@ -96,7 +97,24 @@ pub fn create_pairing_invitation_cli(
     target_node_id: &str,
     target_display_name: &str,
 ) -> Result<std::path::PathBuf, String> {
-    let node = DesktopNodeState::demo()?;
+    pairing_invitation_cli(target_node_id, target_display_name, false)
+}
+
+/// Explicit owner-requested recovery. Uses the same old-credential DPAPI check
+/// as Settings; it never adopts a certificate observed on the network.
+pub fn renew_pairing_invitation_cli(
+    target_node_id: &str,
+    target_display_name: &str,
+) -> Result<std::path::PathBuf, String> {
+    pairing_invitation_cli(target_node_id, target_display_name, true)
+}
+
+fn pairing_invitation_cli(
+    target_node_id: &str,
+    target_display_name: &str,
+    renew: bool,
+) -> Result<std::path::PathBuf, String> {
+    let node = DesktopNodeState::production()?;
     let snapshot = node.runtime.snapshot();
     let local_node_id = snapshot.local_node.id;
     let mut control = DesktopControlPlaneState::new(local_node_id)?;
@@ -108,7 +126,7 @@ pub fn create_pairing_invitation_cli(
         NodeId::from_str(target_node_id)
             .map_err(|_| "target Node ID must be a canonical UUID".to_owned())?,
         target_display_name,
-        false,
+        renew,
     )
 }
 
@@ -128,7 +146,7 @@ pub fn verify_paired_control_endpoint_cli(
     if port == 0 || address.ip().is_unspecified() || address.ip().is_multicast() {
         return Err("control endpoint is invalid".to_owned());
     }
-    let mut node = DesktopNodeState::demo()?;
+    let mut node = DesktopNodeState::production()?;
     let local_node_id = node.runtime.snapshot().local_node.id;
     let mut control = DesktopControlPlaneState::new(local_node_id)?;
     control.attach_default_pairing_store(local_node_id);
@@ -187,7 +205,7 @@ pub fn verify_paired_route_endpoint_cli(
     port: u16,
     capability_id: &str,
 ) -> Result<RouteId, String> {
-    verify_paired_route_endpoint(target_node_id, host, port, capability_id, false, false)
+    verify_paired_route_endpoint(target_node_id, host, port, capability_id, false, 0)
 }
 
 /// Bounded consent gate; waits for the real owner UI and never starts a data Adapter.
@@ -196,7 +214,7 @@ pub fn verify_paired_touchpad_consent_cli(
     host: &str,
     port: u16,
 ) -> Result<RouteId, String> {
-    verify_paired_route_endpoint(target_node_id, host, port, "touchpad", true, false)
+    verify_paired_route_endpoint(target_node_id, host, port, "touchpad", true, 0)
 }
 
 /// Explicit physical gate; real input opens only after local preflight and
@@ -206,7 +224,16 @@ pub fn verify_paired_touchpad_data_cli(
     host: &str,
     port: u16,
 ) -> Result<RouteId, String> {
-    verify_paired_route_endpoint(node, host, port, "touchpad", true, true)
+    verify_paired_route_endpoint(node, host, port, "touchpad", true, 15)
+}
+
+/// Fixed-duration physical renewal gate, longer than the original five-minute lease.
+pub fn verify_paired_touchpad_soak_cli(
+    node: &str,
+    host: &str,
+    port: u16,
+) -> Result<RouteId, String> {
+    verify_paired_route_endpoint(node, host, port, "touchpad", true, 370)
 }
 
 fn verify_paired_route_endpoint(
@@ -215,8 +242,9 @@ fn verify_paired_route_endpoint(
     port: u16,
     capability_id: &str,
     wait_for_consent: bool,
-    real_data: bool,
+    data_seconds: u64,
 ) -> Result<RouteId, String> {
+    let real_data = data_seconds != 0;
     let peer_id = NodeId::from_str(target_node_id)
         .map_err(|_| "target Node ID must be a canonical UUID".to_owned())?;
     let capability_selector = capability_id.to_owned();
@@ -227,7 +255,7 @@ fn verify_paired_route_endpoint(
     if port == 0 || address.ip().is_unspecified() || address.ip().is_multicast() {
         return Err("control endpoint is invalid".to_owned());
     }
-    let mut node = DesktopNodeState::demo()?;
+    let mut node = DesktopNodeState::production()?;
     if real_data {
         touchpad_data::preflight_projection()?;
         touchpad_data::install_catalog(&mut node.runtime)?;
@@ -373,10 +401,14 @@ fn verify_paired_route_endpoint(
             return Err("peer did not negotiate a real touchpad data connection".into());
         }
         println!("CAPYIO_TOUCHPAD_DATA_READY transport=mtls driver_installed=false");
-        for sequence in 1..=15 {
+        for sequence in 1..=data_seconds {
             thread::sleep(Duration::from_secs(1));
             if worker.as_ref().is_none_or(|worker| worker.is_finished()) {
                 return Err("触控板数据接收器提前退出；不能判定实机验证通过".into());
+            }
+            if sequence % touchpad_lease::RENEW_INTERVAL.as_secs() == 0 {
+                touchpad_lease::renew(&mut link, &node, route_id, remote_port)?;
+                println!("CAPYIO_TOUCHPAD_LEASE_RENEWED elapsed_seconds={sequence}");
             }
             link.send_heartbeat(sequence, false)
                 .map_err(|e| e.to_string())?;
@@ -390,6 +422,10 @@ fn verify_paired_route_endpoint(
                     ReceivedControlMessage::Catalog(catalog) => {
                         let mut node = node.lock().map_err(|_| "Node lock poisoned")?;
                         link.apply_catalog(&mut node.runtime, catalog)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    ReceivedControlMessage::Heartbeat(heartbeat) if !heartbeat.acknowledgement => {
+                        link.send_heartbeat(heartbeat.sequence, true)
                             .map_err(|e| e.to_string())?;
                     }
                     _ => return Err("unexpected physical gate control response".into()),
@@ -589,6 +625,61 @@ impl DesktopControlPlaneState {
 }
 
 impl DesktopNodeState {
+    fn production() -> Result<Self, String> {
+        Self::with_local_identity(desktop_identity::for_current_user()?)
+    }
+
+    /// Keep the compatibility fixture catalogs, but bind their local endpoints
+    /// to the account's persisted Node before installing any real Adapter.
+    fn with_local_identity(local_node_id: NodeId) -> Result<Self, String> {
+        if local_node_id.as_uuid().is_nil() {
+            return Err("desktop Node identity cannot be nil".into());
+        }
+        let lab = DemoLab::new().map_err(|error| error.to_string())?;
+        let snapshot = lab.runtime.snapshot();
+        let previous_id = snapshot.local_node.id;
+        let mut local = snapshot.local_node;
+        local.id = local_node_id;
+        if snapshot.peers.iter().any(|peer| peer.id == local_node_id) {
+            return Err("desktop Node identity conflicts with the compatibility peer".into());
+        }
+        let mut runtime = NodeRuntime::new(local).map_err(|error| error.to_string())?;
+        for peer in snapshot.peers {
+            let online = peer.online_state == OnlineState::Online;
+            runtime
+                .register_peer(peer, online)
+                .map_err(|error| error.to_string())?;
+        }
+        for session in snapshot.sessions {
+            runtime
+                .open_session_with_id(session.id, session.remote_node_id)
+                .map_err(|error| error.to_string())?;
+        }
+        for mut route in snapshot.routes {
+            if route.source.node_id == previous_id {
+                route.source.node_id = local_node_id;
+            }
+            if route.sink.node_id == previous_id {
+                route.sink.node_id = local_node_id;
+            }
+            runtime
+                .create_route_with_id(
+                    route.id,
+                    route.session_id,
+                    route.source,
+                    route.sink,
+                    route.backend,
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(Self {
+            runtime,
+            bootstrap_session_id: lab.session_id,
+            demo_routes: lab.routes,
+        })
+    }
+
+    #[cfg(test)]
     fn demo() -> Result<Self, String> {
         let lab = DemoLab::new().map_err(|error| error.to_string())?;
         Ok(Self {
@@ -920,34 +1011,11 @@ fn start_remote_capability_route_with_data(
     ) {
         return Err("平板已拒绝或请求已过期，未申请占用、未启动硬件。".to_owned());
     }
-    let lease_ttl = match accepted.authorization {
-        AuthorizationState::Authorized {
-            expires_at_ms: Some(expiry),
-        } => expiry
-            .saturating_sub(unix_now_ms()?)
-            .saturating_sub(1_000)
-            .min(MAX_PORT_LEASE_TTL_MS),
-        _ => MAX_PORT_LEASE_TTL_MS,
-    };
-    if lease_ttl == 0 {
-        return Err("资源授权已到期，请重新申请。".to_owned());
-    }
+    let lease_ttl = touchpad_lease::ttl(&accepted.authorization, unix_now_ms()?)?;
     let request_id = link
         .send_port_lease_request(route.id, remote_port, PortLeaseAction::Acquire, lease_ttl)
         .map_err(|error| error.to_string())?;
-    let response = match link
-        .receive_control_message()
-        .map_err(|error| error.to_string())?
-    {
-        ReceivedControlMessage::PortLeaseResponse(response)
-            if response.request_message_id == request_id
-                && response.route_id == route.id
-                && response.port == remote_port =>
-        {
-            response
-        }
-        _ => return Err("remote node returned an invalid Port lease response".to_owned()),
-    };
+    let response = control_exchange::receive_lease(link, node, request_id, route.id, remote_port)?;
     if !matches!(
         response.outcome,
         PortLeaseOutcome::Acquired | PortLeaseOutcome::Renewed
@@ -1007,18 +1075,11 @@ fn stop_remote_capability_route(
     let request_id = link
         .send_port_lease_request(route_id, remote_port, PortLeaseAction::Release, 0)
         .map_err(|error| error.to_string())?;
-    match link
-        .receive_control_message()
-        .map_err(|error| error.to_string())?
+    let response = control_exchange::receive_lease(link, node, request_id, route_id, remote_port)?;
+    if response.outcome != PortLeaseOutcome::Released
+        && !(response.outcome == PortLeaseOutcome::Denied && stopped.state == RouteState::Stopped)
     {
-        ReceivedControlMessage::PortLeaseResponse(response)
-            if response.request_message_id == request_id
-                && response.route_id == route_id
-                && response.port == remote_port
-                && (response.outcome == PortLeaseOutcome::Released
-                    || (response.outcome == PortLeaseOutcome::Denied
-                        && stopped.state == RouteState::Stopped)) => {}
-        _ => return Err("remote node did not release the hardware lease".to_owned()),
+        return Err("remote node did not release the hardware lease".to_owned());
     }
     node.lock()
         .map_err(|_| "Node state lock poisoned".to_owned())?
@@ -1078,6 +1139,7 @@ impl ControlLinkController {
                 let mut data_workers =
                     BTreeMap::<CapabilityId, touchpad_data::TouchpadDataWorker>::new();
                 let mut pending_routes = BTreeMap::<CapabilityId, (RouteId, Instant)>::new();
+                let mut next_renewal = Instant::now() + touchpad_lease::RENEW_INTERVAL;
                 loop {
                     let finished: Vec<_> = data_workers
                         .iter()
@@ -1089,6 +1151,38 @@ impl ControlLinkController {
                         if let Some((route, port)) = managed_routes.remove(&capability) {
                             let _ = stop_remote_capability_route(&mut link, &node, route, port);
                         }
+                    }
+                    if Instant::now() >= next_renewal {
+                        for capability in data_workers.keys().copied().collect::<Vec<_>>() {
+                            if let Some((route, port)) = managed_routes.get(&capability).copied()
+                                && let Err(error) =
+                                    touchpad_lease::renew(&mut link, &node, route, port)
+                            {
+                                data_workers.remove(&capability);
+                                managed_routes.remove(&capability);
+                                match error {
+                                    touchpad_lease::RenewError::Link(error) => {
+                                        outcome = Err(error);
+                                        break;
+                                    }
+                                    touchpad_lease::RenewError::Lease(error) => {
+                                        if let Err(stop_error) = stop_remote_capability_route(
+                                            &mut link, &node, route, port,
+                                        ) {
+                                            outcome = Err(stop_error);
+                                            break;
+                                        }
+                                        touchpad_data::report_lease_failure(
+                                            &node, route, port, error,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        if outcome.is_err() {
+                            break;
+                        }
+                        next_renewal = Instant::now() + touchpad_lease::RENEW_INTERVAL;
                     }
                     // Consent polling runs on the existing control owner, not the UI
                     // thread. Reuse the exact proposal; denial never creates a retry.
@@ -1750,6 +1844,7 @@ struct UiPairedPeer {
     node_id: String,
     display_name: String,
     revoked: bool,
+    paired_at_ms: u64,
 }
 
 fn paired_peer_metadata(control: &DesktopControlPlaneState) -> Vec<UiPairedPeer> {
@@ -1760,6 +1855,7 @@ fn paired_peer_metadata(control: &DesktopControlPlaneState) -> Vec<UiPairedPeer>
             node_id: peer.node_id.to_string(),
             display_name: peer.display_name.clone(),
             revoked: !matches!(peer.state, PairingState::Active),
+            paired_at_ms: peer.paired_at_ms,
         })
         .collect()
 }
@@ -2588,15 +2684,25 @@ fn set_remote_capability_use(
         .map_err(|_| "invalid Capability ID".to_owned())?;
     let peer_id = {
         let node = state.node.lock().map_err(|_| "Node state lock poisoned")?;
-        node.runtime
-            .snapshot()
+        let snapshot = node.runtime.snapshot();
+        let peer = snapshot
             .peers
             .iter()
             .find(|peer| peer.capabilities.contains_key(&capability_id))
-            .map(|peer| peer.id)
-            .ok_or_else(|| {
-                "remote Capability is absent from the authenticated catalog".to_owned()
-            })?
+            .ok_or("remote Capability is absent from the authenticated catalog")?;
+        let capability = &peer.capabilities[&capability_id];
+        if request.active
+            && !(capability.class == CapabilityClass::Touchpad
+                && capability.ports.values().any(|port| {
+                    port.direction == PortDirection::Source
+                        && port.profile == capyio_core::ProfileId::touchpad_frames_v1()
+                }))
+        {
+            return Err(
+                "此资源尚未接入自动使用流程，请通过对应的实验功能入口配置；未启动硬件。".into(),
+            );
+        }
+        peer.id
     };
     let links = state
         .control_links
@@ -2650,8 +2756,8 @@ fn reset_demo(state: State<'_, AppState>) -> Result<UiSnapshot, String> {
         return Err("stop the physical IMU Route before resetting the demo".to_owned());
     }
     let mut node = state.node.lock().map_err(|_| "Node state lock poisoned")?;
-    *node = DesktopNodeState::demo()?;
     let local_node_id = node.runtime.snapshot().local_node.id;
+    *node = DesktopNodeState::with_local_identity(local_node_id)?;
     let mut control_plane = DesktopControlPlaneState::new(local_node_id)?;
     control_plane.attach_default_pairing_store(local_node_id);
     *state
@@ -3224,7 +3330,10 @@ pub fn run_windows_gamepad_read_only_preflight() -> Result<(), String> {
 }
 
 pub fn run() {
-    let mut node = DesktopNodeState::demo().expect("valid deterministic demo bootstrap");
+    let mut node = DesktopNodeState::production().unwrap_or_else(|error| {
+        eprintln!("CAPYIO_NODE_IDENTITY_STARTUP_FAILED: {error}");
+        std::process::exit(2);
+    });
     let session_id = node.bootstrap_session_id;
     let physical_imu = PhysicalImuRoute::install(&mut node.runtime, session_id)
         .expect("valid physical IMU Runtime catalog");
@@ -4074,7 +4183,8 @@ mod tests {
         assert_eq!(
             metadata,
             serde_json::json!([{
-                "nodeId": peer.to_string(), "displayName": "Recovered tablet", "revoked": false
+                "nodeId": peer.to_string(), "displayName": "Recovered tablet", "revoked": false,
+                "pairedAtMs": 100
             }])
         );
         control

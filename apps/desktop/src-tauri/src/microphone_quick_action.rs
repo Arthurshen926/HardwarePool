@@ -271,14 +271,20 @@ impl MicrophoneQuickAction {
             id: MICYOU_ACTION_ID,
             kind: "route_control",
             title: "将手机麦克风用作电脑麦克风",
-            summary: "Android 麦克风 → CapyIO Microphone · MicYou 私有音频链路",
+            summary: if self.headless {
+                "Android 麦克风 → CapyIO Microphone · Windows 麦克风后台"
+            } else {
+                "Android 麦克风 → CapyIO Microphone · MicYou 兼容链路"
+            },
             status: action_status(status.route_state),
             simulated: false,
             route_id: Some(controller.route_id().to_string()),
             route_state: Some(route_state_label(status.route_state)),
             route_epoch: Some(status.route_epoch),
             available_operations: operations(status.route_state),
-            evidence_level: if status.route_state == RouteState::Active {
+            evidence_level: if status.route_state == RouteState::Active && self.headless {
+                "service_reported_phone_presence"
+            } else if status.route_state == RouteState::Active {
                 "stable_phone_tcp_presence"
             } else {
                 "process_and_route_state"
@@ -315,7 +321,7 @@ fn configured_host_process() -> Result<ConfiguredMicYouHost, String> {
                 process: MicYouHostProcess::Headless(HeadlessMicrophoneProcess {
                     client: Box::new(client),
                 }),
-                connection_hint: format!("在 Android MicYou 中连接 {}", snapshot.bind_address),
+                connection_hint: headless_connection_hint(snapshot.bind_address),
                 headless: true,
                 was_running,
             });
@@ -325,6 +331,15 @@ fn configured_host_process() -> Result<ConfiguredMicYouHost, String> {
         .map(|loaded| loaded.config)
         .map_err(|error| error.to_string())?;
     direct_host(loaded)
+}
+
+#[cfg(windows)]
+fn headless_connection_hint(address: std::net::SocketAddr) -> String {
+    // The service DTO does not identify its native/compatibility backend.
+    // Do not direct every service user to the standalone MicYou application.
+    format!(
+        "Windows 麦克风后台地址：{address}。原生音频请在 CapyIO 的麦克风连接设置中配置；兼容模式使用对应客户端。"
+    )
 }
 
 fn direct_host(config: TrustedMicYouHostConfig) -> Result<ConfiguredMicYouHost, String> {
@@ -444,6 +459,7 @@ mod tests {
             MicrophoneQuickAction::install_with_config(&mut lab.runtime, session_id, Ok(host));
         let dto = action.dto(&lab.runtime).expect("configured DTO");
         assert_eq!(dto.status, "idle");
+        assert!(dto.summary.contains("MicYou 兼容链路"));
         assert_eq!(
             dto.connection_hint.as_deref(),
             Some("在 Android MicYou 中连接 100.64.0.10:8554")
@@ -491,6 +507,7 @@ mod tests {
             bind_address: "100.64.0.10:8554".parse().expect("address"),
             problem_code: None,
         };
+        let connection_hint = headless_connection_hint(snapshot.bind_address);
         let configured = ConfiguredMicYouHost {
             process: MicYouHostProcess::Headless(HeadlessMicrophoneProcess {
                 client: Box::new(FakeHeadlessControl {
@@ -498,7 +515,7 @@ mod tests {
                     stops: Arc::clone(&stops),
                 }),
             }),
-            connection_hint: "在 Android MicYou 中连接 100.64.0.10:8554".to_owned(),
+            connection_hint,
             headless: true,
             was_running: true,
         };
@@ -508,7 +525,15 @@ mod tests {
             MicrophoneQuickAction::install_with_host(&mut lab.runtime, session_id, Ok(configured));
         action.poll(&mut lab.runtime);
         action.poll(&mut lab.runtime);
-        assert_eq!(action.dto(&lab.runtime).expect("DTO").status, "active");
+        let dto = action.dto(&lab.runtime).expect("DTO");
+        assert_eq!(dto.status, "active");
+        assert!(dto.summary.contains("Windows 麦克风后台"));
+        assert!(!dto.summary.contains("MicYou"));
+        assert_eq!(dto.evidence_level, "service_reported_phone_presence");
+        let hint = dto.connection_hint.expect("service address hint");
+        assert!(hint.contains("100.64.0.10:8554"));
+        assert!(hint.contains("CapyIO 的麦克风连接设置"));
+        assert!(!hint.contains("MicYou"));
 
         action.shutdown(&mut lab.runtime);
         assert_eq!(stops.load(Ordering::Acquire), 0);

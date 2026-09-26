@@ -22,8 +22,7 @@ use capyio_android_host::{
 use capyio_control_credentials::{ControlCredentialBundle, ControlCredentialError};
 use capyio_control_link::{CatalogControlLink, CatalogLinkError};
 use capyio_control_tls::{
-    AuthenticatedControlClientChannel, AuthenticatedControlServer,
-    AuthenticatedControlServerChannel, ControlTlsClientIdentity, ControlTlsEndpoint,
+    AuthenticatedControlServer, AuthenticatedControlServerChannel, ControlTlsEndpoint,
     ControlTlsError, ControlTlsNodeBinding, ControlTlsServerIdentity,
 };
 use capyio_core::{CapabilityId, NodeId, PortId, PortRef, RouteId, SessionId, StreamId};
@@ -40,7 +39,12 @@ use capyio_runtime::{NodeRuntime, RuntimeError, RuntimeSnapshot};
 
 #[cfg(target_os = "android")]
 mod android_ffi;
+mod control_exchange;
 mod touchpad_consent;
+pub use control_exchange::{
+    authenticate_android_control_dial, exchange_accepted_android_catalog,
+    exchange_dialed_android_catalog,
+};
 
 pub const ANDROID_TOUCHPAD_JNI_CONTRACT_VERSION: u32 = 1;
 pub const ANDROID_ACTION_DOWN: i32 = 0;
@@ -257,6 +261,24 @@ impl AndroidControlListenerV1 {
             .map_err(AndroidControlListenerError::Transport)
     }
 
+    /// Performs only transport authentication. No Runtime lock is needed while
+    /// waiting for a peer's TLS/Hello messages.
+    pub fn try_accept_authenticated(
+        &self,
+    ) -> Result<Option<AuthenticatedControlServerChannel>, AndroidControlListenerError> {
+        match self.server.accept() {
+            Ok(channel) => Ok(Some(channel)),
+            Err(ControlTlsError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                Ok(None)
+            }
+            Err(error) => Err(AndroidControlListenerError::Transport(error)),
+        }
+    }
+
+    pub fn paired_display_name(&self) -> &str {
+        &self.paired_display_name
+    }
+
     pub fn touchpad_listener(
         &self,
         binding: capyio_control_tls::touchpad::TouchpadTlsBinding,
@@ -327,6 +349,7 @@ pub enum AndroidCatalogRuntimeError {
     NodeIdentityChanged,
     ConnectedState,
     ControlLink(CatalogLinkError),
+    PublicationRevisionExhausted,
 }
 
 impl fmt::Display for AndroidCatalogRuntimeError {
@@ -340,6 +363,9 @@ impl fmt::Display for AndroidCatalogRuntimeError {
             Self::ConnectedState => formatter.write_str(
                 "the local catalog can only be replaced before peers, Sessions or Routes exist",
             ),
+            Self::PublicationRevisionExhausted => {
+                formatter.write_str("local catalog publication revision exhausted")
+            }
             Self::ControlLink(error) => error.fmt(formatter),
         }
     }
@@ -378,6 +404,7 @@ impl From<CatalogLinkError> for AndroidCatalogRuntimeError {
 pub struct AndroidCatalogRuntimeV1 {
     runtime: NodeRuntime,
     touchpad_consent: touchpad_consent::TouchpadConsentGate,
+    publication_revision: u64,
 }
 
 #[cfg(test)]
@@ -429,32 +456,15 @@ impl AndroidCatalogRuntimeV1 {
         encoded_credential: &[u8],
         selected_capabilities: &BTreeSet<CapabilityId>,
     ) -> Result<CatalogControlLink, AndroidControlDialError> {
-        let local_id = self.runtime.snapshot().local_node.id;
-        let directory = PairedPeerDirectory::decode_json(local_id, directory_json)
-            .map_err(AndroidControlDialError::Pairing)?;
-        let mut active = directory.active_peers();
-        let peer = active.next().ok_or(AndroidControlDialError::NoActivePeer)?;
-        if active.next().is_some() {
-            return Err(AndroidControlDialError::MultipleActivePeers);
-        }
-        let bundle = ControlCredentialBundle::decode(encoded_credential)
-            .map_err(AndroidControlDialError::Credential)?;
-        let identity = ControlTlsClientIdentity::from_bundle(peer.peer_certificate_sha256, bundle);
-        let expected_nodes = ControlTlsNodeBinding::new(peer.node_id, local_id)
-            .map_err(AndroidControlDialError::Transport)?;
-        let channel = AuthenticatedControlClientChannel::connect_fresh_session(
+        let (channel, display_name) = authenticate_android_control_dial(
+            self.runtime.snapshot().local_node.id,
             endpoint,
-            &peer.server_name,
-            identity,
-            expected_nodes,
-        )
-        .map_err(AndroidControlDialError::Transport)?;
-        let mut link = CatalogControlLink::admit_dialed_peer(
-            &mut self.runtime,
-            channel,
-            peer.display_name.clone(),
-        )
-        .map_err(|error| AndroidControlDialError::Runtime(error.into()))?;
+            directory_json,
+            encoded_credential,
+        )?;
+        let mut link =
+            CatalogControlLink::admit_dialed_peer(&mut self.runtime, channel, display_name)
+                .map_err(|error| AndroidControlDialError::Runtime(error.into()))?;
         let exchange = (|| -> Result<(), CatalogLinkError> {
             let outgoing = link.prepare_catalog(&self.runtime, selected_capabilities)?;
             link.send_catalog(outgoing)?;
@@ -506,6 +516,7 @@ impl AndroidCatalogRuntimeV1 {
         Ok(Self {
             runtime: NodeRuntime::new(node)?,
             touchpad_consent: touchpad_consent::TouchpadConsentGate::default(),
+            publication_revision: 0,
         })
     }
 
@@ -521,7 +532,9 @@ impl AndroidCatalogRuntimeV1 {
         if !current.peers.is_empty() || !current.sessions.is_empty() || !current.routes.is_empty() {
             return Err(AndroidCatalogRuntimeError::ConnectedState);
         }
+        let revision = self.next_publication_revision()?;
         self.runtime.replace_local_catalog(node)?;
+        self.publication_revision = revision;
         Ok(())
     }
 
@@ -532,8 +545,20 @@ impl AndroidCatalogRuntimeV1 {
         if node.id != self.runtime.snapshot().local_node.id {
             return Err(AndroidCatalogRuntimeError::NodeIdentityChanged);
         }
+        let revision = self.next_publication_revision()?;
         self.runtime.replace_local_catalog(node)?;
+        self.publication_revision = revision;
         Ok(())
+    }
+
+    fn next_publication_revision(&self) -> Result<u64, AndroidCatalogRuntimeError> {
+        self.publication_revision
+            .checked_add(1)
+            .ok_or(AndroidCatalogRuntimeError::PublicationRevisionExhausted)
+    }
+
+    pub fn publication_revision(&self) -> u64 {
+        self.publication_revision
     }
 
     /// Completes the first catalog exchange for an already mutually

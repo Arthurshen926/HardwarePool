@@ -46,4 +46,9 @@ fn malformed_catalog_never_creates_or_replaces_runtime_state() {
     let mut runtime = AndroidCatalogRuntimeV1::new(FIXTURE).expect("catalog Runtime");
     assert!(runtime.replace_disconnected_catalog("{}").is_err());
     assert_eq!(runtime.snapshot().local_node.capabilities.len(), 3);
+    assert_eq!(runtime.publication_revision(), 0);
+    runtime.replace_catalog(FIXTURE).unwrap();
+    assert_eq!(runtime.publication_revision(), 1);
+    assert!(runtime.replace_catalog("{}").is_err());
+    assert_eq!(runtime.publication_revision(), 1);
 }

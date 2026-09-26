@@ -1,0 +1,134 @@
+# Integrated delivery validation — 2026-09-26
+
+Scope: local engineering test build for the existing Windows host and Lenovo
+TB323FU / Android 16. No remote push, driver deployment, Android permission
+change, production signing or application-data reset was performed.
+
+## Implemented software fixes
+
+- A visible touchpad approval lasts at most eight hours for the exact Route and
+  Session; five-minute Port leases renew every minute on the control owner.
+  Released, expired or stopped claims cannot be revived by Renew. A normal
+  lease refusal stops only the affected Route, not every connected resource.
+- Lease responses tolerate bounded intervening catalogs/heartbeat requests;
+  mismatched response identities remain rejected.
+- Android TLS/catalog I/O no longer holds the Runtime mutex. Publication uses
+  revision tracking; UI status uses the cached bound listener port.
+- Remote resources without a real automatic data binding are labeled and
+  cannot be started through the unified request button. Existing experimental
+  feature entrypoints remain; this is not completion of their Route binding.
+- Local dual-platform test packages include the embedded Windows UI, fixed
+  helpers, same-signer APK, usage/recovery notes and integrity manifest.
+
+## Automated evidence
+
+- Desktop Rust library: 94 passed, 10 hardware-only ignored at the first full
+  run; desktop Clippy with warnings denied passed.
+- Android JNI: 23 passed; ARM64 NDK check passed. Two real loopback tests
+  retain Runtime access while the other side stalls its initial catalog.
+- Control host: 15 passed, including expired/released/stopped Renew denial.
+- Selected UI tests: 19 passed (gesture queue/exit, resource cards/navigation,
+  consent, supported data binding, connection errors).
+- Package verifier: seven synthetic cases passed in PowerShell 7 and Windows
+  PowerShell 5.1. Real APK signature, layout and packaged file hashes passed.
+- Documentation and adapter manifest validators passed.
+
+These are software checks, not evidence of all physical consumers functioning.
+
+## Current-device observations
+
+- Authorized wireless ADB connected to `100.110.59.35:35163`.
+- Same-signer `dev.capyio.android` versionCode 24 / `0.5.12-dev` successfully
+  installed with `adb install -r`; existing node and pairing record retained.
+- Shared UI loaded, seven non-simulated capability entries were available,
+  touchpad was idle with zero contacts, control listener reported `43193`.
+- Read-only Windows prerequisite check found WebView2 and the running broker
+  service. This does not prove any audio/display pipeline works end to end.
+- A control diagnostic run as the original Windows account (`arthu`, SID
+  ending `1001`) failed with TLS `BadSignature` twice, including after APK
+  replacement. No hardware Route was started.
+
+### Concrete pairing discrepancy
+
+Sanitized persisted-directory inspection found:
+
+| Side | Paired remote node | pairedAtMs | Expected remote leaf SHA-256 prefix |
+| --- | --- | --- | --- |
+| Windows original account | `5408cdfe-1dd6-4a40-bda5-4e07a1769f5f` | 1789720228473 | `0993fbf2` |
+| Y700 | `00000000-0000-4000-8000-000000000001` | 1789809857492 | `e49bedbc` |
+
+The fingerprint prefixes are for different peers and must **not** be compared
+to each other. The different pairing timestamps establish different invitation
+generations; a shared Node ID alone does not establish matching credentials.
+`BadSignature` occurs during TLS chain validation before CapyIO's exact-leaf
+pin check. The observation is consistent with different issuing keys but does
+not establish who or which earlier operation changed either directory.
+
+After the user requested that the agent handle recovery, the original Windows
+account issued a new invitation via the same Settings enrollment implementation,
+with old-credential DPAPI verification and explicit interruption acknowledgement.
+It was transferred only to the identified Y700 and selected in Android's normal
+file picker. Both stores now use `pairedAtMs=1790400020412`.
+No network certificate was adopted, Windows private key copied, or trust check
+disabled. The agent-created `.cpi` copies were removed after successful recovery;
+preexisting user files and securely stored credentials were retained.
+
+Recovery verification:
+
+- Windows → Y700 `--verify-paired-control-endpoint`: PASS, authenticated catalog
+  and heartbeat; two published capabilities before enabling touchpad publication.
+- Y700 → Windows `100.66.231.100:43193`,
+  `--verify-paired-control-listener`: PASS, three published capabilities.
+- Touchpad consent-only gate: real request appeared on the tablet. Clicking its
+  visible **Deny** button produced the expected denial, not a grant; afterward
+  no pending buttons/Routes, idle touchpad and zero contacts. Simulated Sink,
+  no input injected. This is a negative-flow pass, not a data-path pass.
+- The 370-second real data gate was blocked by its preflight: current Windows
+  process is in an RDP session and lacks an administrator token. No VHF open or
+  injected input occurred. Use the local console/GameViewer context and original
+  account's elevated token for physical acceptance; do not bypass this guard.
+
+## Remaining acceptance
+
+### Follow-up recovery and current limits
+
+The native import preview was displayed on Y700. During an attempted cancel
+test, the persisted record nevertheless reverted to the older invitation.
+The cause (including input targeting/concurrent interaction) was not established;
+physical cancellation is **not** recorded as passing. An additional guard now
+rejects an older invitation before confirmation or credential writes; its Java
+contract test passes. The updated same-signer APK was installed without clearing
+application data.
+
+A second explicit recovery produced `pairedAtMs=1790401055778`. Android's
+read-back confirmed that generation. The original Windows account's
+`--verify-paired-control-endpoint` then passed again with two capabilities.
+The second recovery's agent-created invitation copies and temporary Android
+UI dump were removed after verification; existing user invitations and live
+securely stored pairing credentials were retained.
+The running elevated GUI still displayed September 19 metadata before a
+user-confirmed refresh. Its process owner is `arthu`; automated elevated-window
+clicks were not reliable. A different store/account is not yet established.
+
+GameViewer/local console is now active, so RDP is no longer the observed blocker.
+The attempted elevated soak launcher was cancelled at elevation and did not run.
+The user subsequently opened the administrator GUI manually. The 370-second
+physical acceptance remains outstanding.
+
+Latest local test archive includes the older-invitation guard:
+`target/local-delivery/CapyIO-test-20260926-054254-1937.zip`, SHA-256
+`23A336BFED1962E64CF51E525B72F140B7E4DB7D19DAACAC607EA0AC98A0EC4A`.
+Eight packaged files and the original APK signer were verified. This repack
+used existing locally built binaries; its manifest correctly records
+`existing-artifacts-source-not-verified`, not a reproducible release build.
+
+1. Current-version GUI restart and automatic reconnection; both direct dial
+   directions and same-generation pairing have passed the bounded CLI gates.
+2. Visible owner approval, real touchpad data for the fixed 370-second soak
+   (`--verify-paired-touchpad-soak ... --acknowledge-desktop-input`).
+3. User-observed clicks/movement/2–4 finger gestures, Windows Stop button,
+   five-finger hold exit and held-contact disconnection cleanup.
+4. Current-build audio/camera/IMU/gamepad/display final consumers, concurrency,
+   independent Stop and reconnect. See `DELIVERY_READINESS_2026_09_26.md`.
+
+Do not describe this state as a completed ordinary-user release.

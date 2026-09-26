@@ -8,7 +8,20 @@ test('paired metadata remains usable without multicast and exposes no credential
   assert.deepEqual(parsePairedPeers([]), []);
   assert.deepEqual(parsePairedPeers([peer]), [peer]);
   assert.deepEqual(parsePairedPeers([{ ...peer, revoked: true }]), [{ ...peer, revoked: true }]);
+  const timedPeer = { ...peer, pairedAtMs: 1_789_809_857_492 };
+  assert.deepEqual(parsePairedPeers([timedPeer]), [timedPeer]);
   assert.throws(() => parsePairedPeers([{ ...peer, credentialHandle: 'secret' }]));
+  for (const extra of ['credentialHandle', 'privateKey', 'peerCertificateSha256', 'serverName']) {
+    assert.throws(() => parsePairedPeers([{ ...timedPeer, [extra]: 'not-for-ui' }]));
+  }
+});
+
+test('optional pairing timestamp is a bounded integer and old hosts remain compatible', () => {
+  assert.deepEqual(parsePairedPeers([peer]), [peer]);
+  assert.equal(parsePairedPeers([{ ...peer, pairedAtMs: 0 }])[0].pairedAtMs, 0);
+  for (const pairedAtMs of [undefined, null, -1, 1.5, '1789809857492', NaN, Infinity, 8_640_000_000_000_001, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => parsePairedPeers([{ ...peer, pairedAtMs }]));
+  }
 });
 
 test('invalid bounded paired inventory fails closed', () => {

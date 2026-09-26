@@ -89,8 +89,8 @@ android {
         applicationId = 'dev.capyio.android'
         minSdk = 29
         targetSdk = 36
-        versionCode = 23
-        versionName = '0.5.11-dev'
+        versionCode = 24
+        versionName = '0.5.12-dev'
         testInstrumentationRunner 'dev.capyio.android.AndroidCredentialStoreInstrumentation'
         buildConfigField 'String', 'SOURCE_REVISION', groovy.json.JsonOutput.toJson(
                 System.getenv('CAPYIO_BUILD_REVISION') ?: 'unrecorded')
@@ -251,6 +251,7 @@ tasks.register('compileCapabilityCompositionTest', JavaCompile) {
     source file('src/main/java/dev/capyio/android/AndroidHapticsCommand.java')
     source file('src/main/java/dev/capyio/android/AndroidSharingSelection.java')
     source file('src/main/java/dev/capyio/android/AndroidControlConnectionCycle.java')
+    source file('src/main/java/dev/capyio/android/AndroidPairingImportPlan.java')
     source file('src/main/java/dev/capyio/android/AndroidGamepadUiCommand.java')
     source file('src/main/java/dev/capyio/android/AndroidTouchpadUiFrame.java')
     source file('src/main/java/dev/capyio/android/AndroidUiInputRelease.java')
@@ -293,6 +294,14 @@ tasks.register('controlRecoveryContractTest', JavaExec) {
     dependsOn tasks.named('compileCapabilityCompositionTest')
     classpath = files(capabilityCompositionOutput)
     mainClass = 'dev.capyio.android.AndroidControlConnectionCycleTest'
+    enableAssertions = true
+}
+
+tasks.register('pairingImportContractTest', JavaExec) {
+    group = 'verification'
+    dependsOn tasks.named('compileCapabilityCompositionTest')
+    classpath = files(capabilityCompositionOutput)
+    mainClass = 'dev.capyio.android.AndroidPairingImportPlanTest'
     enableAssertions = true
 }
 

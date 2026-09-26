@@ -2,12 +2,14 @@ use std::{
     collections::BTreeSet,
     io::Write,
     net::{TcpListener, TcpStream},
+    sync::{Arc, Mutex, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use capyio_android_jni::{
     AndroidCatalogRuntimeV1, AndroidControlListenerError, AndroidControlListenerV1,
+    exchange_accepted_android_catalog,
 };
 use capyio_control_credentials::ControlCredentialBundle;
 use capyio_control_link::CatalogControlLink;
@@ -167,8 +169,8 @@ fn accepted_authenticated_peer_exchanges_catalogs_and_remains_owned() {
 
 #[test]
 fn invalid_first_catalog_closes_the_admitted_android_session() {
-    let mut android = AndroidCatalogRuntimeV1::new(ANDROID_FIXTURE).unwrap();
-    let android_node = android.snapshot().local_node;
+    let android = Mutex::new(AndroidCatalogRuntimeV1::new(ANDROID_FIXTURE).unwrap());
+    let android_node = android.lock().unwrap().snapshot().local_node;
     let windows_node = windows_node();
     let expected = ControlTlsNodeBinding::new(android_node.id, windows_node.id).unwrap();
     let (server_identity, client_identity, _) = identities();
@@ -199,14 +201,95 @@ fn invalid_first_catalog_closes_the_admitted_android_session() {
 
     let channel = server.accept().unwrap();
     assert!(
-        android
-            .admit_accepted_catalog_exchange(channel, windows_node.display_name, &BTreeSet::new(),)
-            .is_err()
+        exchange_accepted_android_catalog(channel, windows_node.display_name, || android
+            .lock()
+            .map_err(|error| error.to_string()))
+        .is_err()
     );
     worker.join().unwrap();
-    let snapshot = android.snapshot();
+    let snapshot = android.lock().unwrap().snapshot();
     assert_eq!(snapshot.sessions.len(), 1);
     assert_eq!(snapshot.sessions[0].state, SessionState::Closed);
+}
+
+#[test]
+fn accepted_slow_catalog_does_not_hold_runtime_or_lose_publication_updates() {
+    let android = Arc::new(Mutex::new(
+        AndroidCatalogRuntimeV1::new(ANDROID_FIXTURE).unwrap(),
+    ));
+    let android_node = android.lock().unwrap().snapshot().local_node;
+    let windows = windows_node();
+    let windows_name = windows.display_name.clone();
+    let expected = ControlTlsNodeBinding::new(android_node.id, windows.id).unwrap();
+    let (server_identity, client_identity, _) = identities();
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = socket.local_addr().unwrap();
+    let server = AuthenticatedControlServer::from_listener_fresh_session(
+        socket,
+        server_identity,
+        expected,
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let (continue_tx, continue_rx) = mpsc::channel();
+    let client = thread::spawn(move || {
+        let channel = AuthenticatedControlClientChannel::connect_fresh_session(
+            ControlTlsEndpoint {
+                address: endpoint,
+                io_timeout: Duration::from_secs(2),
+            },
+            "localhost",
+            client_identity,
+            expected,
+        )
+        .unwrap();
+        let mut runtime = NodeRuntime::new(windows).unwrap();
+        let mut link =
+            CatalogControlLink::admit_dialed_peer(&mut runtime, channel, android_node.display_name)
+                .unwrap();
+        continue_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let outgoing = link.prepare_catalog(&runtime, &BTreeSet::new()).unwrap();
+        link.send_catalog(outgoing).unwrap();
+        let incoming = link.receive_catalog().unwrap();
+        link.apply_catalog(&mut runtime, incoming).unwrap();
+        (link, runtime)
+    });
+    let worker_runtime = Arc::clone(&android);
+    let (accessed_tx, accessed_rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let channel = server.accept().unwrap();
+        exchange_accepted_android_catalog(channel, windows_name, || {
+            let guard = worker_runtime.lock().map_err(|error| error.to_string())?;
+            let _ = accessed_tx.send(());
+            Ok(guard)
+        })
+        .unwrap()
+    });
+    accessed_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        if let Ok(mut runtime) = android.try_lock() {
+            runtime
+                .replace_catalog(&ANDROID_FIXTURE.replace("CapyIO Android", "Updated Android"))
+                .unwrap();
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "catalog wait held the Runtime mutex"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+    continue_tx.send(()).unwrap();
+    let (link, revision) = worker.join().unwrap();
+    let (_client_link, client_runtime) = client.join().unwrap();
+    assert_eq!(revision, 1);
+    assert_eq!(
+        client_runtime.snapshot().peers[0].display_name,
+        "Updated Android"
+    );
+    assert_eq!(android.lock().unwrap().publication_revision(), revision);
+    android.lock().unwrap().close_control_link(link).unwrap();
 }
 
 fn source_capabilities(node: &NodeDescriptor) -> BTreeSet<CapabilityId> {

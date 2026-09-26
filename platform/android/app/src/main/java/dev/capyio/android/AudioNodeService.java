@@ -1049,6 +1049,7 @@ public final class AudioNodeService extends Service {
                     projected.put(new org.json.JSONObject()
                             .put("nodeId", peer.getString("nodeId"))
                             .put("displayName", peer.getString("displayName"))
+                            .put("pairedAtMs", peer.getLong("pairedAtMs"))
                             .put("revoked", !"active".equals(
                                     peer.getJSONObject("pairing").getString("state"))));
                 }

@@ -3,6 +3,7 @@ package dev.capyio.android;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -99,6 +100,8 @@ public final class MainActivity extends Activity {
     private WebView sharedUi;
     private boolean sharedUiLoaded;
     private boolean touchpadImmersive;
+    private AndroidPairingImportPlan pendingPairingImport;
+    private AlertDialog pairingImportDialog;
     private volatile int touchpadRawDowns;
     private volatile int touchpadRawPointerDowns;
     private volatile int touchpadRawCancels;
@@ -250,6 +253,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        cancelPairingImport();
         handler.removeCallbacks(refreshTask);
         refreshQueued.set(false);
         if (binder != null) {
@@ -265,6 +269,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        cancelPairingImport();
         sharedUi.removeJavascriptInterface("CapyIOAndroid");
         sharedUi.destroy();
         super.onDestroy();
@@ -321,12 +326,11 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, "未导入配对邀请", Toast.LENGTH_SHORT).show();
                 return;
             }
+            cancelPairingImport();
             try (java.io.InputStream input = getContentResolver().openInputStream(data.getData())) {
-                int peerCount = AndroidPairingInvitationInstaller.install(this, input);
-                boolean reloaded = binder != null && binder.reloadControlPairing();
-                Toast.makeText(this,
-                        reloaded ? "配对完成，共 " + peerCount + " 个节点" : "配对已保存，请重新打开应用",
-                        Toast.LENGTH_LONG).show();
+                showPairingImportPreview(AndroidPairingInvitationInstaller.prepare(this, input));
+            } catch (AndroidPairingImportPlan.RejectedException rejected) {
+                Toast.makeText(this, rejected.getMessage(), Toast.LENGTH_LONG).show();
             } catch (java.io.IOException | RuntimeException invalid) {
                 Toast.makeText(this, "配对邀请无效或不属于本设备", Toast.LENGTH_LONG).show();
             }
@@ -346,6 +350,83 @@ public final class MainActivity extends Activity {
             Toast.makeText(this, "显示连接包导入失败，请刷新确认当前配置", Toast.LENGTH_LONG).show();
         }
         dispatchSharedUiState();
+    }
+
+    private void showPairingImportPreview(AndroidPairingImportPlan plan) {
+        if (isDestroyed() || isFinishing()) {
+            plan.close();
+            return;
+        }
+        pendingPairingImport = plan;
+        AndroidPairingImportPlan.Peer previous = plan.previous();
+        AndroidPairingImportPlan.Peer incoming = plan.incoming();
+        String message = previous == null
+                ? "即将配对：" + pairingPeerLabel(incoming)
+                : "当前保存：" + pairingPeerLabel(previous)
+                        + "\n\n即将导入：" + pairingPeerLabel(incoming);
+        if (previous != null) {
+            message += "\n\n确认后将更新此节点的配对并中断现有连接。请核对 Windows 显示的配对批次。";
+            if (incoming.pairedAtMs() < previous.pairedAtMs()) {
+                message += "\n这份邀请比当前配对更旧，请确认它确实来自要连接的 Windows 账号。";
+            }
+        } else {
+            message += "\n\n请确认邀请来自你要连接的设备。配对不代表允许使用全部硬件。";
+        }
+        pairingImportDialog = new AlertDialog.Builder(this)
+                .setTitle(previous == null ? "确认导入配对" : "确认更新配对")
+                .setMessage(message)
+                .setNegativeButton("取消", (dialog, which) -> {})
+                .setPositiveButton(previous == null ? "导入配对" : "确认更新", (dialog, which) -> {
+                    if (pendingPairingImport != plan) return;
+                    try {
+                        AndroidPairingInvitationInstaller.confirm(this, plan);
+                        boolean reloaded;
+                        try { reloaded = binder != null && binder.reloadControlPairing(); }
+                        catch (RuntimeException unavailable) { reloaded = false; }
+                        Toast.makeText(this,
+                                reloaded ? "配对已保存；请重新连接"
+                                        : "配对已保存，请重新打开应用",
+                                Toast.LENGTH_LONG).show();
+                    } catch (AndroidPairingImportPlan.RejectedException rejected) {
+                        Toast.makeText(this, rejected.getMessage(), Toast.LENGTH_LONG).show();
+                    } catch (java.io.IOException | RuntimeException failed) {
+                        Toast.makeText(this, "配对未能导入，请检查本机配对状态后重试", Toast.LENGTH_LONG).show();
+                    } finally {
+                        plan.close();
+                        dispatchSharedUiState();
+                    }
+                })
+                .create();
+        pairingImportDialog.setOnDismissListener(dialog -> {
+            plan.close();
+            if (pendingPairingImport == plan) {
+                pendingPairingImport = null;
+                pairingImportDialog = null;
+            }
+        });
+        try { pairingImportDialog.show(); }
+        catch (RuntimeException unavailable) {
+            cancelPairingImport();
+            throw unavailable;
+        }
+    }
+
+    private static String pairingPeerLabel(AndroidPairingImportPlan.Peer peer) {
+        java.text.SimpleDateFormat dateFormat = new java.text.SimpleDateFormat(
+                "yyyy-MM-dd HH:mm:ss.SSS 'UTC'", java.util.Locale.ROOT);
+        dateFormat.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        return peer.displayName().replace('\n', ' ').replace('\r', ' ')
+                + "\n配对批次：" + dateFormat.format(new java.util.Date(peer.pairedAtMs()))
+                + (peer.active() ? "" : "（当前已撤销）");
+    }
+
+    private void cancelPairingImport() {
+        AndroidPairingImportPlan plan = pendingPairingImport;
+        AlertDialog dialog = pairingImportDialog;
+        pendingPairingImport = null;
+        pairingImportDialog = null;
+        if (plan != null) plan.close();
+        if (dialog != null) dialog.dismiss();
     }
 
     private void requestStart(AudioCapabilityKind kind) {

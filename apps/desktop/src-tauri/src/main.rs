@@ -45,19 +45,30 @@ fn main() {
         }
         return;
     }
-    if broker_command.as_deref() == Some("--create-pairing-invitation") {
+    if matches!(
+        broker_command.as_deref(),
+        Some("--create-pairing-invitation" | "--renew-pairing-invitation")
+    ) {
+        let renew = broker_command.as_deref() == Some("--renew-pairing-invitation");
         let target_node_id = broker_arguments.next();
         let target_display_name = broker_arguments.next();
         if target_node_id.is_none()
             || target_display_name.is_none()
+            || (renew
+                && broker_arguments.next().as_deref() != Some("--acknowledge-pairing-interruption"))
             || broker_arguments.next().is_some()
         {
             eprintln!(
-                "CAPYIO_PAIRING_INVITATION_FAILED: usage: capyio-desktop --create-pairing-invitation <target-node-uuid> <display-name>"
+                "CAPYIO_PAIRING_INVITATION_FAILED: usage: capyio-desktop --create-pairing-invitation <target-node-uuid> <display-name> OR --renew-pairing-invitation <target-node-uuid> <display-name> --acknowledge-pairing-interruption"
             );
             std::process::exit(2);
         }
-        match capyio_desktop_lib::create_pairing_invitation_cli(
+        let issue = if renew {
+            capyio_desktop_lib::renew_pairing_invitation_cli
+        } else {
+            capyio_desktop_lib::create_pairing_invitation_cli
+        };
+        match issue(
             target_node_id.as_deref().expect("checked target Node ID"),
             target_display_name
                 .as_deref()
@@ -134,7 +145,10 @@ fn main() {
         }
         return;
     }
-    if broker_command.as_deref() == Some("--verify-paired-touchpad-data") {
+    if matches!(
+        broker_command.as_deref(),
+        Some("--verify-paired-touchpad-data" | "--verify-paired-touchpad-soak")
+    ) {
         let node = broker_arguments.next();
         let host = broker_arguments.next();
         let port = broker_arguments
@@ -151,7 +165,12 @@ fn main() {
             );
             std::process::exit(2);
         }
-        match capyio_desktop_lib::verify_paired_touchpad_data_cli(
+        let gate = if broker_command.as_deref() == Some("--verify-paired-touchpad-soak") {
+            capyio_desktop_lib::verify_paired_touchpad_soak_cli
+        } else {
+            capyio_desktop_lib::verify_paired_touchpad_data_cli
+        };
+        match gate(
             node.as_deref().unwrap(),
             host.as_deref().unwrap(),
             port.unwrap(),

@@ -252,7 +252,7 @@ impl ServiceConfig {
             return Err(ConfigError::MissingBroker);
         }
         let bind_ip = bind_ip.ok_or(ConfigError::MissingBindIp)?;
-        if bind_ip.is_unspecified() {
+        if !is_concrete_unicast(bind_ip) {
             return Err(ConfigError::InvalidBindIp);
         }
         let port = port
@@ -324,6 +324,19 @@ impl ServiceConfig {
                 }
                 if bind_ip == peer && Some(port) == peer_port {
                     return Err(ConfigError::DuplicateNativeEndpoint);
+                }
+                if let Some(microphone) = &native_microphone {
+                    let speaker_local = SocketAddrV4::new(bind_ip, port);
+                    let speaker_peer =
+                        SocketAddrV4::new(peer, peer_port.expect("validated native peer port"));
+                    // Each native direction owns a separate explicit-peer UDP socket.
+                    // Reject shared endpoints before starting either broker child.
+                    if speaker_local == microphone.local {
+                        return Err(ConfigError::ConflictingNativeLocalEndpoints);
+                    }
+                    if speaker_peer == microphone.peer {
+                        return Err(ConfigError::ConflictingNativePeerEndpoints);
+                    }
                 }
             }
         }
@@ -418,6 +431,8 @@ pub enum ConfigError {
     InvalidMicrophonePeerPort,
     DuplicateMicrophoneEndpoint,
     DuplicateNativeEndpoint,
+    ConflictingNativeLocalEndpoints,
+    ConflictingNativePeerEndpoints,
     InvalidRunFor,
     ConsoleRunPairRequired,
 }
@@ -434,7 +449,7 @@ impl std::fmt::Display for ConfigError {
             Self::MissingBroker => formatter.write_str("--broker is required"),
             Self::MissingBindIp => formatter.write_str("--bind-ip is required"),
             Self::InvalidBindIp => {
-                formatter.write_str("--bind-ip must be a non-unspecified IPv4 literal")
+                formatter.write_str("--bind-ip must be a concrete unicast IPv4 literal")
             }
             Self::InvalidPort => formatter.write_str("--port must be a non-zero u16"),
             Self::MissingPeerIp => {
@@ -468,6 +483,12 @@ impl std::fmt::Display for ConfigError {
             Self::DuplicateNativeEndpoint => {
                 formatter.write_str("native local and peer endpoints must differ")
             }
+            Self::ConflictingNativeLocalEndpoints => formatter.write_str(
+                "native speaker and microphone must use distinct local UDP endpoints; check --bind-ip/--port and --microphone-bind-ip/--microphone-port",
+            ),
+            Self::ConflictingNativePeerEndpoints => formatter.write_str(
+                "native speaker and microphone must use distinct peer UDP endpoints; check --peer-ip/--peer-port and --microphone-peer-ip/--microphone-peer-port",
+            ),
             Self::InvalidRunFor => formatter.write_str("--run-for-ms must be between 1 and 600000"),
             Self::ConsoleRunPairRequired => {
                 formatter.write_str("--console and --run-for-ms must be supplied together")
@@ -1142,6 +1163,100 @@ mod tests {
             ]),
             Err(ConfigError::UnexpectedMicrophoneConfig)
         ));
+    }
+
+    fn native_audio_config(endpoints: [&str; 4]) -> Result<ServiceConfig, ConfigError> {
+        let [
+            speaker_local,
+            speaker_peer,
+            microphone_local,
+            microphone_peer,
+        ] = endpoints.map(|endpoint| endpoint.parse::<SocketAddrV4>().expect("test endpoint"));
+        ServiceConfig::parse([
+            "service".to_owned(),
+            "--mode".to_owned(),
+            "native-speaker".to_owned(),
+            "--broker".to_owned(),
+            "speaker.exe".to_owned(),
+            "--bind-ip".to_owned(),
+            speaker_local.ip().to_string(),
+            "--port".to_owned(),
+            speaker_local.port().to_string(),
+            "--peer-ip".to_owned(),
+            speaker_peer.ip().to_string(),
+            "--peer-port".to_owned(),
+            speaker_peer.port().to_string(),
+            "--microphone-broker".to_owned(),
+            "microphone.exe".to_owned(),
+            "--microphone-bind-ip".to_owned(),
+            microphone_local.ip().to_string(),
+            "--microphone-port".to_owned(),
+            microphone_local.port().to_string(),
+            "--microphone-peer-ip".to_owned(),
+            microphone_peer.ip().to_string(),
+            "--microphone-peer-port".to_owned(),
+            microphone_peer.port().to_string(),
+        ])
+    }
+
+    #[test]
+    fn native_audio_rejects_a_shared_local_udp_endpoint_before_starting_brokers() {
+        let error = native_audio_config([
+            "100.64.0.1:46001",
+            "100.64.0.2:46000",
+            "100.64.0.1:46001",
+            "100.64.0.2:46010",
+        ])
+        .expect_err("two broker children cannot bind the same local socket");
+        assert_eq!(error, ConfigError::ConflictingNativeLocalEndpoints);
+        assert!(error.to_string().contains("--microphone-port"));
+    }
+
+    #[test]
+    fn native_audio_rejects_a_shared_peer_udp_endpoint() {
+        let error = native_audio_config([
+            "100.64.0.1:46001",
+            "100.64.0.2:46000",
+            "100.64.0.1:46011",
+            "100.64.0.2:46000",
+        ])
+        .expect_err("Android directions own distinct explicit-peer sockets");
+        assert_eq!(error, ConfigError::ConflictingNativePeerEndpoints);
+        assert!(error.to_string().contains("--microphone-peer-port"));
+    }
+
+    #[test]
+    fn native_audio_allows_equal_ports_on_distinct_ip_addresses() {
+        native_audio_config([
+            "100.64.0.1:46001",
+            "100.64.0.2:46000",
+            "100.64.0.3:46001",
+            "100.64.0.4:46000",
+        ])
+        .expect("socket identity includes the address, not just the port");
+    }
+
+    #[test]
+    fn service_config_rejects_non_unicast_bind_addresses() {
+        for mode in ["audio-share-compatibility", "native-speaker"] {
+            for bind_ip in ["0.0.0.0", "239.1.2.3", "255.255.255.255"] {
+                let result = ServiceConfig::parse([
+                    "service",
+                    "--mode",
+                    mode,
+                    "--broker",
+                    "broker.exe",
+                    "--bind-ip",
+                    bind_ip,
+                    "--port",
+                    "46001",
+                ]);
+                assert_eq!(
+                    result.expect_err("bind IP must be unicast"),
+                    ConfigError::InvalidBindIp
+                );
+            }
+        }
     }
 
     #[test]

@@ -5,15 +5,20 @@ export function parsePairedPeers(value: unknown): UiPairedPeer[] {
   if (!Array.isArray(value) || value.length > 64) throw new Error("已配对设备列表无效。");
   const seen = new Set<string>();
   return value.map(item => {
-    if (!item || Object.keys(item).sort().join() !== "displayName,nodeId,revoked"
+    const fields = item ? Object.keys(item).sort().join() : "";
+    const hasPairingTime = fields === "displayName,nodeId,pairedAtMs,revoked";
+    if (!item || (!hasPairingTime && fields !== "displayName,nodeId,revoked")
       || typeof item.nodeId !== "string" || !uuid.test(item.nodeId)
       || item.nodeId === "00000000-0000-0000-0000-000000000000" || seen.has(item.nodeId)
       || typeof item.displayName !== "string" || !item.displayName.trim() || item.displayName.length > 128
-      || /[\u0000-\u001f\u007f]/.test(item.displayName) || typeof item.revoked !== "boolean") {
+      || /[\u0000-\u001f\u007f]/.test(item.displayName) || typeof item.revoked !== "boolean"
+      || (hasPairingTime && (!Number.isSafeInteger(item.pairedAtMs)
+        || item.pairedAtMs < 0 || item.pairedAtMs > 8_640_000_000_000_000))) {
       throw new Error("已配对设备信息无效。");
     }
     seen.add(item.nodeId);
-    return { nodeId: item.nodeId, displayName: item.displayName, revoked: item.revoked };
+    return { nodeId: item.nodeId, displayName: item.displayName, revoked: item.revoked,
+      ...(hasPairingTime ? { pairedAtMs: item.pairedAtMs } : {}) };
   });
 }
 

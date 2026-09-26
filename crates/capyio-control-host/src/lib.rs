@@ -698,6 +698,147 @@ mod tests {
     }
 
     #[test]
+    fn renewal_rejects_expired_claim_before_and_after_expiry_sweep() {
+        for swept in [false, true] {
+            for after_expiry_ms in [0, 1] {
+                let mut lab = DemoLab::new().expect("demo lab");
+                let route_id = lab.routes.phone_microphone_to_windows;
+                let port = lab.runtime.route(route_id).expect("Route").sink;
+                lab.runtime
+                    .set_local_port_lease_policy(port, PortLeasePolicy::Exclusive)
+                    .expect("policy");
+                lab.runtime
+                    .authorize_route(route_id, Some(10_000))
+                    .expect("finite authorization");
+                let expiry = 10 + MIN_PORT_LEASE_TTL_MS;
+                lab.runtime
+                    .acquire_route_port_lease(route_id, port, expiry, 10)
+                    .expect("initial claim");
+                lab.runtime
+                    .set_route_active(route_id, true, 10)
+                    .expect("active Route");
+                let now = expiry + after_expiry_ms;
+                if swept {
+                    assert_eq!(lab.runtime.expire_port_leases(now), 1);
+                }
+                let before = lab.runtime.snapshot();
+                let mut host = host_for(&lab);
+                let request = encode_port_lease_request(
+                    lab.session_id,
+                    route_id,
+                    port,
+                    PortLeaseAction::Renew,
+                    MIN_PORT_LEASE_TTL_MS,
+                )
+                .expect("renew request");
+                let response = decode_port_lease_response(
+                    &host
+                        .handle_port_lease_request(&mut lab.runtime, &request, now)
+                        .expect("bounded renewal denial"),
+                )
+                .expect("decode denial");
+                assert_eq!(response.outcome, PortLeaseOutcome::Denied);
+                assert_eq!(response.expires_at_ms, None);
+                // Without a sweep the old, expired claim can still be present;
+                // Renew must neither replace it nor resume an Offline Route.
+                assert_eq!(lab.runtime.snapshot(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn renewal_rejects_a_released_claim_without_reacquiring_it() {
+        let mut lab = DemoLab::new().expect("demo lab");
+        let route_id = lab.routes.phone_microphone_to_windows;
+        let port = lab.runtime.route(route_id).expect("Route").sink;
+        lab.runtime
+            .set_local_port_lease_policy(port, PortLeasePolicy::Exclusive)
+            .expect("policy");
+        lab.runtime
+            .authorize_route(route_id, Some(10_000))
+            .expect("finite authorization");
+        lab.runtime
+            .acquire_route_port_lease(route_id, port, 2_000, 10)
+            .expect("initial claim");
+        let mut host = host_for(&lab);
+        let release =
+            encode_port_lease_request(lab.session_id, route_id, port, PortLeaseAction::Release, 0)
+                .expect("release request");
+        let released = decode_port_lease_response(
+            &host
+                .handle_port_lease_request(&mut lab.runtime, &release, 20)
+                .expect("release response"),
+        )
+        .expect("decode release");
+        assert_eq!(released.outcome, PortLeaseOutcome::Released);
+        assert!(lab.runtime.route_port_lease_claim(route_id, port).is_none());
+        let before = lab.runtime.snapshot();
+        let renew = encode_port_lease_request(
+            lab.session_id,
+            route_id,
+            port,
+            PortLeaseAction::Renew,
+            MIN_PORT_LEASE_TTL_MS,
+        )
+        .expect("renew request");
+        let denied = decode_port_lease_response(
+            &host
+                .handle_port_lease_request(&mut lab.runtime, &renew, 21)
+                .expect("bounded renewal denial"),
+        )
+        .expect("decode denial");
+        assert_eq!(denied.outcome, PortLeaseOutcome::Denied);
+        assert_eq!(denied.expires_at_ms, None);
+        assert_eq!(lab.runtime.snapshot(), before);
+    }
+
+    #[test]
+    fn renewal_rejects_a_stopped_route_without_resuming_it() {
+        let mut lab = DemoLab::new().expect("demo lab");
+        let route_id = lab.routes.phone_microphone_to_windows;
+        let port = lab.runtime.route(route_id).expect("Route").sink;
+        lab.runtime
+            .set_local_port_lease_policy(port, PortLeasePolicy::Exclusive)
+            .expect("policy");
+        lab.runtime
+            .authorize_route(route_id, Some(10_000))
+            .expect("finite authorization");
+        lab.runtime
+            .acquire_route_port_lease(route_id, port, 2_000, 10)
+            .expect("initial claim");
+        lab.runtime
+            .set_route_active(route_id, true, 10)
+            .expect("active Route");
+        lab.runtime
+            .set_route_active(route_id, false, 20)
+            .expect("stop releases its claim");
+        assert!(lab.runtime.route_port_lease_claim(route_id, port).is_none());
+        assert_eq!(
+            lab.runtime.route(route_id).expect("Route").state,
+            capyio_core::RouteState::Stopped
+        );
+        let before = lab.runtime.snapshot();
+        let mut host = host_for(&lab);
+        let renew = encode_port_lease_request(
+            lab.session_id,
+            route_id,
+            port,
+            PortLeaseAction::Renew,
+            MIN_PORT_LEASE_TTL_MS,
+        )
+        .expect("renew request");
+        let denied = decode_port_lease_response(
+            &host
+                .handle_port_lease_request(&mut lab.runtime, &renew, 21)
+                .expect("bounded renewal denial"),
+        )
+        .expect("decode denial");
+        assert_eq!(denied.outcome, PortLeaseOutcome::Denied);
+        assert_eq!(denied.expires_at_ms, None);
+        assert_eq!(lab.runtime.snapshot(), before);
+    }
+
+    #[test]
     fn lease_request_replay_and_non_local_port_fail_closed() {
         let mut lab = DemoLab::new().expect("demo lab");
         let route_id = lab.routes.phone_microphone_to_windows;

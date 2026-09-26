@@ -496,6 +496,8 @@ export interface UiPairedPeer {
   nodeId: string;
   displayName: string;
   revoked: boolean;
+  /** Invitation issuance time; absent on older hosts, never a credential. */
+  pairedAtMs?: number;
 }
 
 export interface UiResourceRequest {

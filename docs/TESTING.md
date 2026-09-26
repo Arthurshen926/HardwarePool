@@ -1,5 +1,11 @@
 # CapyIO Testing Strategy
 
+ADR 1486 adds touchpad lease-policy and renewal tests covering use across the
+old five-minute boundary, final grant expiry, lost claims and exact correlated
+replies with intervening catalogs/heartbeats. The optional paired touchpad soak
+uses a fixed 370-second hold and the production renewal helper; it must be
+reported separately from hardware-free tests and visible gesture acceptance.
+
 ADR 1484's reverse-control loopback test uses fresh dual-role certificates,
 Windows accepted/Android dialed catalog exchange and three simultaneous
 heartbeat rounds in both directions. It does not prove Windows listener UI

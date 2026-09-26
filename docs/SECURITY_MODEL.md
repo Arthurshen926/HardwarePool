@@ -1100,7 +1100,7 @@ closed Session.
 ADR 1471 carries Route and lease operations on that same authenticated link.
 ADR 1472 supersedes its publication-only authorization for an Android-local
 Touchpad Source: a bounded 60-second request requires explicit local Allow,
-produces a Route-specific grant lasting at most five minutes, and fails closed
+produces a Route-specific finite grant, and fails closed
 on denial, expiry, disconnection or loss of publication. Pending responses grant
 neither local mirror authority nor an owner lease. Other alpha capability
 policies are unchanged. This is resource consent, not online first-device
@@ -1111,7 +1111,12 @@ policy is limited to its current publication-filtered catalog. The Port owner
 sets an exclusive policy and is the only side that can grant the finite lease;
 Start fails without a non-expired owner-local claim. Catalog visibility,
 authentication and Route authorization remain distinct decisions. The
-five-minute alpha lease is not automatically renewed, and Route control does
+five-minute Port lease remains independent of authorization. ADR 1486 now
+extends explicit touchpad consent to at most eight hours on the same Route and
+Ready Session. Its control owner renews five-minute leases every 60 seconds,
+bounded by the original grant; data workers cannot extend authority. Missing
+or expired claims, denied renewal, Stop and Session loss close the data path.
+No approval persists across a new Route or reconnection. Route control does
 not imply that a feature Adapter's separate data endpoint was configured.
 
 ADR 1457 exposes only a Node ID in the Windows WebView command. Endpoint,

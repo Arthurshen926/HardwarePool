@@ -4,7 +4,9 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 const REQUEST_TTL_MS: u64 = 60_000;
-const GRANT_TTL_MS: u64 = 300_000;
+// A single visible approval covers ordinary use; short Port leases are renewed
+// separately by the authenticated control owner and never extend this grant.
+const GRANT_TTL_MS: u64 = 8 * 60 * 60 * 1_000;
 const MAX_PENDING: usize = 16;
 
 #[derive(Clone, Debug, Default)]
@@ -59,7 +61,7 @@ mod tests {
         assert_eq!(
             runtime.route(id).unwrap().authorization,
             AuthorizationState::Authorized {
-                expires_at_ms: Some(300_103)
+                expires_at_ms: Some(103 + GRANT_TTL_MS)
             }
         );
         assert!(
@@ -69,6 +71,23 @@ mod tests {
         );
         assert!(gate.resolve(&mut runtime, id, false, 105).is_err());
         assert!(runtime.deny_pending_route(id).is_err());
+        // Longer use does not increase the original grant or persist consent.
+        for now in (60_000..=420_000).step_by(60_000) {
+            runtime
+                .acquire_route_port_lease(id, source, now + 300_000, now)
+                .unwrap();
+        }
+        assert_eq!(
+            runtime.route(id).unwrap().authorization,
+            AuthorizationState::Authorized {
+                expires_at_ms: Some(103 + GRANT_TTL_MS)
+            }
+        );
+        assert!(
+            runtime
+                .acquire_route_port_lease(id, source, GRANT_TTL_MS + 104, GRANT_TTL_MS + 103)
+                .is_err()
+        );
     }
 
     #[test]
