@@ -90,6 +90,53 @@ Recovery verification:
 
 ## Remaining acceptance
 
+### Confirmed process filesystem-view discrepancy
+
+The user refreshed the elevated GUI and independently read the pairing file
+from their own PowerShell. Both GUI and that shell reported September 19
+(`1789809857492`, Android device). `fsutil file queryfileid` returned
+`0x000000000000000000120000001a6d18`. Immediately repeated tool-side inspection
+of the identical absolute path returned September 26 (`1790401055778`, Lenovo
+Y700) and file ID `0x000000000000000000060000001f3b5c`. Both process identities
+reported SID ending `1001`; the GUI's reported store path also matched.
+
+Thus the tool-side CLI success does **not** establish recovery of the user's
+desktop store. The observations establish distinct filesystem views at the
+same logical path, not the specific redirection/isolation implementation.
+Do not keep renewing through the tool environment, copy Windows DPAPI files,
+disable certificate checks, or describe the discrepancy as a GUI cache bug.
+Recovery must originate from the user's normal desktop context and use an
+explicit Android invitation handoff. Final acceptance must use that same
+normal desktop GUI/context, not substitute another tool-side CLI pass.
+
+Recovery was then issued in the user's own PowerShell and handed off as an
+explicit invitation through the shared repository `target` directory. Android
+native preview and post-import read-back reported `1790402039235`
+(`2026-09-26 05:53:59.235 UTC`). No Windows DPAPI files were transferred.
+Using Computer Use, the agent double-clicked the existing EXE in the user's
+Explorer `target/debug` window (not a shell-tool child). The resulting GUI
+showed Lenovo Y700 and that same new timestamp. Clicking Connect succeeded;
+Remote Resources showed an authenticated connection and the Android speaker
+and vibration catalog. The window was closed and launched again through
+Explorer: the pairing persisted and a second manual Connect succeeded.
+Automatic connection was not observed after restart and is not a passing claim.
+This closes the normal-desktop manual control connection recovery check only;
+it does not establish elevated VHF access or touchpad data acceptance.
+
+### Connection UX follow-up
+
+The shared UI now places the Windows automatic-connection preference at the
+top of Network and Connection instead of below enrollment. Its presentation
+distinguishes disabled auto-connect, inbound waiting, an authenticated session,
+missing active pairing, a cached authenticated address, discovery waiting and
+missing network/address. Existing preferences and native certificate checks
+are unchanged; it does not activate hardware. Certificate-error guidance now
+asks users to compare pairing generations and explicitly avoids treating an
+identical SID/path as proof of identical file contents. Pure presentation and
+error-guidance tests plus frontend typecheck/build passed. These source changes
+have not yet been deployed into the running desktop executable; automatic
+reconnection and touchpad acceptance remain outstanding.
+
 ### Follow-up recovery and current limits
 
 The native import preview was displayed on Y700. During an attempted cancel

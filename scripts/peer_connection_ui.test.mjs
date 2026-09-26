@@ -49,3 +49,10 @@ test('connection errors distinguish credentials, trust, endpoint and transport w
     assert.ok(message.includes(reason), message);
   }
 });
+
+test('certificate mismatch guidance does not equate matching SID/path with matching trust', () => {
+  const message = controlConnectionError(new Error('invalid peer certificate: BadSignature'));
+  for (const hint of ['对照两端显示的配对时间', '不同进程读取了不同文件', '正常启动的 Windows 窗口', '不要复制 Windows 私钥']) {
+    assert.ok(message.includes(hint), message);
+  }
+});

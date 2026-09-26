@@ -18,6 +18,7 @@ import { selectDiscoveryInterface } from "./lib/discovery-interfaces";
 import { encodeTrustedEndpointHints, parseTrustedEndpointHints, rememberAuthenticatedEndpoint,
   retainActivelyPairedEndpoints, selectAutomaticTrustedEndpoint, type TrustedEndpointHint } from "./lib/trusted-endpoints";
 import { controlConnectionError } from "./lib/peer-connection";
+import { automaticConnectionStatus } from "./lib/automatic-connection-status";
 import { hasIntegratedRemoteDataBinding } from "./lib/remote-resource-support";
 import { clearConnectionProfile, readConnectionProfile, saveConnectionProfile } from "./lib/connection-profile";
 import { actionPresentation, backResourceNavigation, createResourceNavigation, initialResourceView, isHomeView, localResourceBindings, moveResourceNavigation, peerResourceGroups, resourceActions, type ResourceView } from "./lib/resource-navigation";
@@ -173,6 +174,14 @@ const credentialCheckBusy = ref(false);
 const credentialCheckMessage = ref("");
 const trustedEndpointHints = ref(initialTrustedEndpointHints);
 const activePairedPeers = computed(() => pairedPeers.value.filter(peer => !peer.revoked));
+const automaticConnectionSummary = computed(() => automaticConnectionStatus({
+  enabled: autoConnectPaired.value,
+  listening: pairedListenerActive.value,
+  connected: (snapshot.value?.controlPlane?.authenticatedConnectionCount ?? 0) > 0,
+  paired: activePairedPeers.value.length > 0,
+  hasEndpoint: trustedEndpointHints.value.some(hint => activePairedPeers.value.some(peer => peer.nodeId === hint.nodeId)),
+  hasInterface: Boolean(discoveryInterfaceIpv4.value),
+}));
 const manuallyDisconnectedPeerIds = new Set<string>();
 const automaticAttemptAt = new Map<string, number>();
 const gamepadAndroidHost = ref(initialPreferredPeerHost);
@@ -1176,6 +1185,11 @@ function refreshSnapshot(): void {
     </template>
     <section v-if="view === 'settings'" class="info-panel">
       <h2>网络与连接</h2>
+      <div v-if="snapshot?.backendMode === 'tauri_demo'">
+        <label class="checkbox-row"><input v-model="autoConnectPaired" type="checkbox" @change="updateAutoConnectPreference"> 自动连接已配对设备（包括重启后）</label>
+        <p role="status" aria-live="polite">{{ automaticConnectionSummary }}</p>
+        <p v-if="autoConnectionMessage" role="status" aria-live="polite">{{ autoConnectionMessage }}</p>
+      </div>
       <section v-if="snapshot?.backendMode === 'tauri_demo'" class="pairing-panel" aria-labelledby="connect-peer-title">
         <h3 id="connect-peer-title">连接已配对设备</h3>
         <p>优先自动发现；若网络不支持发现，会重试上次成功认证的地址。首次连接或端口变化时才需要填写对方 CapyIO 的地址和“本机控制端口”，不是 Android 无线调试端口。</p>
@@ -1275,7 +1289,6 @@ function refreshSnapshot(): void {
         <p v-if="pairingMessage" role="status" aria-live="polite">{{ pairingMessage }}</p>
       </section>
       <form v-if="snapshot?.backendMode === 'tauri_demo'" class="connection-profile-form" @submit.prevent="startDiscoveryListener">
-        <label class="checkbox-row"><input v-model="autoConnectPaired" type="checkbox" @change="updateAutoConnectPreference"> 自动发现并连接已配对设备</label>
         <label>发现附近设备使用的本机网络
           <select v-model="discoveryInterfaceIpv4" required :disabled="controlPlane?.discoveryState === 'listening' || discoveryBusy || interfaceBusy" @change="chooseDiscoveryInterface">
             <option disabled value="">请选择本机网络</option>
@@ -1289,7 +1302,6 @@ function refreshSnapshot(): void {
         </div>
         <p role="status" aria-live="polite">{{ interfaceMessage }}</p>
         <p role="status" aria-live="polite">{{ discoveryMessage }}</p>
-        <p role="status" aria-live="polite">{{ autoConnectionMessage }}</p>
         <p>这里选择的是本机地址，不是手机的无线调试端口。自动发现仅覆盖支持组播的网络；VPN、访客 Wi-Fi 或网络隔离可能阻止发现。</p>
       </form>
       <p>已配对设备只需一条认证控制连接即可发现和更新共享资源目录。当前首次配对采用目标绑定的离线邀请文件；尚未提供二维码、口令确认与自动轮换。音视频与输入等现有数据通道仍保留各自的 Route 配置，连接资源目录不会自动开始共享硬件。</p>
