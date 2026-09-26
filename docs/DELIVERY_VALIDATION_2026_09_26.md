@@ -90,6 +90,27 @@ Recovery verification:
 
 ## Remaining acceptance
 
+### Other-hardware follow-up after user touchpad acceptance
+
+The user reported that the administrator desktop was opened and touchpad use
+was working. This is user-observed functional acceptance, not a recorded
+370-second automation or every fault-injection case.
+
+Current Y700 native-lab audio regression (existing saved endpoints, no pairing,
+permission or driver changes): speaker two-second tone sent 200 packets / 400
+datagrams, with Android reporting 96,000 processed frames at 48 kHz stereo
+S16LE and no problem. Microphone stayed stopped during speaker testing. The
+six-second microphone receive window then observed 601 packets / 576,960 payload
+bytes, sequences 804..1404, and zero malformed, wrong-peer, duplicate and
+discontinuity counters. Startup preceded the receive window; this is not an
+end-to-end latency or whole-session loss measurement. No recording was saved.
+Both Android audio states were confirmed Stopped afterward. Neither test proves
+Windows virtual-microphone consumer operation or unified Route admission.
+
+ADR 1490 adds a pure audio binding context revalidation helper and three new
+test groups. All 31 audio tests passed. The helper is groundwork, not yet a
+deployed dynamic worker binding; native audio still uses fixed lab identities.
+
 ### Confirmed process filesystem-view discrepancy
 
 The user refreshed the elevated GUI and independently read the pairing file
