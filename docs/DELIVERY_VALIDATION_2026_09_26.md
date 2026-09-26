@@ -137,6 +137,35 @@ error-guidance tests plus frontend typecheck/build passed. These source changes
 have not yet been deployed into the running desktop executable; automatic
 reconnection and touchpad acceptance remain outstanding.
 
+### Deployed connection UI and cold-start acceptance
+
+The subsequent desktop build (`b7572b7`) used
+`cargo build --offline -p capyio-desktop --bin capyio-desktop --features tauri/custom-protocol`.
+EXE SHA-256: `255071C910CF572F08A34F9A166D9D5E5A8011F6AB756600BA43E67A0FFD3E97`.
+The build passed with a linker import-library informational warning. Android
+touchpad read-back was idle with zero contacts before the empty desktop window
+was closed for replacement. Pairing credentials were not changed.
+
+Explorer-launched UI displayed the new prominent preference and revealed that
+the existing auto-connect preference was disabled. Enabling it connected to
+the already paired Y700 and synchronized the catalog without manual Connect.
+After closing the window and launching the same EXE again from Explorer, the
+preference remained enabled and the GUI again reported automatic authenticated
+connection/catalog synchronization. Pairing remained `1790402039235`. This is
+a current normal-desktop cold-start auto-connect pass using a saved authenticated
+address, not evidence of multicast discovery or administrator/VHF acceptance.
+
+Six touchpad queue/exit/consent tests passed: movement coalescing, contact-set
+transitions under pressure, release priority, deliberate stationary five-finger
+exit and bounded consent. These remain hardware-free tests.
+
+Updated local test archive: `target/local-delivery/CapyIO-test-20260926-061810-3445.zip`,
+SHA-256 `D161D42F3C65BC09718E2BF864BAD24957781515CEB9BEDE7C864CF8C869188C`.
+Eight-file integrity and original Android signer verification passed. The
+archive retains `existing-artifacts-source-not-verified` provenance; Android
+was not rebuilt/reinstalled in this follow-up. The original user's elevated
+window is still required for current physical touchpad acceptance.
+
 ### Follow-up recovery and current limits
 
 The native import preview was displayed on Y700. During an attempted cancel
