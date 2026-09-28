@@ -69,6 +69,9 @@ pub enum ReceivedControlMessage {
     PortLeaseResponse(ValidatedPortLeaseResponse),
 }
 
+mod native_audio;
+pub use native_audio::NativeAudioWorkerPreparation;
+
 pub struct ReceivedPortLeaseRequest {
     instance_id: MessageId,
     binding: ControlTlsBinding,
@@ -737,6 +740,8 @@ impl CatalogControlLink {
 
 #[derive(Debug, Error)]
 pub enum CatalogLinkError {
+    #[error("native audio worker is not ready: {0}")]
+    NativeAudioNotReady(&'static str),
     #[error("catalog control connection is closed")]
     Closed,
     #[error("catalog control Runtime/Session/Node binding does not match")]

@@ -46,6 +46,135 @@ fn connected_pair() -> (
 }
 
 #[test]
+fn native_audio_worker_preparation_requires_current_matching_offers_and_local_lease() {
+    use capyio_core::{FormatDescriptor, InteroperabilityMode, StreamId};
+    use capyio_protocol::{NativeAudioDataOffer, NativeAudioEndpoint};
+    use capyio_runtime::PortLeasePolicy;
+    let (mut windows_link, mut android_link, _, _) = connected_pair();
+    let convert = |mut node: NodeDescriptor| {
+        for adapter in node.adapter_instances.values_mut() {
+            adapter
+                .supported_route_modes
+                .insert(RouteBackend::AdapterManaged);
+        }
+        for capability in node.capabilities.values_mut() {
+            for port in capability.ports.values_mut() {
+                if port.profile == capyio_core::ProfileId::audio_frames_v1() {
+                    port.interoperability_mode = InteroperabilityMode::AdapterManaged;
+                }
+            }
+        }
+        node
+    };
+    let windows = convert(windows_node());
+    let android = convert(android_node());
+    let mono = FormatDescriptor::new("pcm-s16le-48000-mono");
+    let find = |node: &NodeDescriptor, direction| {
+        node.capabilities
+            .values()
+            .find_map(|cap| {
+                cap.ports.values().find_map(|port| {
+                    (port.direction == direction && port.formats.contains(&mono)).then_some(
+                        PortRef {
+                            node_id: node.id,
+                            capability_id: cap.id,
+                            port_id: port.id,
+                        },
+                    )
+                })
+            })
+            .unwrap()
+    };
+    let source = find(&android, PortDirection::Source);
+    let sink = find(&windows, PortDirection::Sink);
+    let mut runtime = runtime(windows, android, windows_link.session_id());
+    let id = runtime
+        .create_route(
+            windows_link.session_id(),
+            source,
+            sink,
+            RouteBackend::AdapterManaged,
+        )
+        .unwrap();
+    runtime.authorize_route(id, Some(5000)).unwrap();
+    runtime
+        .set_local_port_lease_policy(sink, PortLeasePolicy::Exclusive)
+        .unwrap();
+    runtime.acquire_route_port_lease(id, sink, 3000, 1).unwrap();
+    let qos = runtime
+        .route(id)
+        .unwrap()
+        .compatible_qos_modes
+        .iter()
+        .next()
+        .unwrap()
+        .clone();
+    runtime.prepare_route(id, Some(mono), qos, 1).unwrap();
+    runtime.begin_route_start(id, 1).unwrap();
+    let local = NativeAudioDataOffer {
+        port: 40211,
+        stream_id: StreamId::new(),
+        endpoint: NativeAudioEndpoint::Sink,
+    };
+    let peer = NativeAudioDataOffer {
+        port: 40210,
+        stream_id: local.stream_id,
+        endpoint: NativeAudioEndpoint::Source,
+    };
+    android_link
+        .send_native_audio_data_offer(runtime.route(id).unwrap(), peer, 1)
+        .unwrap();
+    let ReceivedControlMessage::RouteStatus(received) =
+        windows_link.receive_control_message().unwrap()
+    else {
+        panic!("expected audio offer")
+    };
+    let prepare = |runtime: &NodeRuntime, offer: &capyio_protocol::ValidatedRouteStatus, now| {
+        windows_link.prepare_native_audio_worker(runtime, id, local, offer, true, now)
+    };
+    let result = prepare(&runtime, &received, 1).unwrap();
+    assert_eq!(result.stream_id, local.stream_id);
+    assert_eq!((result.local_port, result.peer_port), (40211, 40210));
+    assert_eq!(result.authorization_expires_at_ms, 5000);
+    assert_eq!(result.local_lease_expires_at_ms, 3000);
+    assert_eq!(runtime.route(id).unwrap().state, RouteState::Starting);
+    assert!(
+        windows_link
+            .prepare_native_audio_worker(&runtime, id, local, &received, false, 1)
+            .is_err()
+    );
+    for case in 0..7 {
+        let mut bad = received.clone();
+        match case {
+            0 => bad.native_audio_data.as_mut().unwrap().stream_id = StreamId::new(),
+            1 => bad.route.epoch += 1,
+            2 => bad.route.selected_format = None,
+            3 => bad.native_audio_data.as_mut().unwrap().endpoint = NativeAudioEndpoint::Sink,
+            4 => bad.native_audio_data = None,
+            5 => {
+                bad.route.authorization = capyio_core::AuthorizationState::Authorized {
+                    expires_at_ms: Some(4000),
+                }
+            }
+            _ => bad.route.id = capyio_core::RouteId::new(),
+        }
+        assert!(prepare(&runtime, &bad, 1).is_err(), "case {case}");
+    }
+    assert!(prepare(&runtime, &received, 3000).is_err());
+    assert!(prepare(&runtime, &received, 5000).is_err());
+    runtime
+        .release_route_port_lease(id, sink, windows_link.session_id())
+        .unwrap();
+    assert!(prepare(&runtime, &received, 1).is_err());
+    windows_link.close_and_reconcile(&mut runtime).unwrap();
+    assert!(
+        windows_link
+            .prepare_native_audio_worker(&runtime, id, local, &received, true, 1)
+            .is_err()
+    );
+}
+
+#[test]
 fn native_audio_endpoints_exchange_on_tls_only_for_their_own_route_side() {
     use capyio_core::{AuthorizationState, StreamId};
     use capyio_protocol::{NativeAudioDataOffer, NativeAudioEndpoint};

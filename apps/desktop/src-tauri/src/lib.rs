@@ -54,6 +54,7 @@ mod display_control;
 mod gamepad_lab;
 mod microphone_quick_action;
 pub mod micyou_runtime;
+mod native_audio_route;
 mod network_interfaces;
 mod paired_control_listener;
 mod pairing_enrollment;
@@ -917,6 +918,7 @@ fn start_remote_capability_route_with_data(
             .values()
             .find(|port| port.direction == PortDirection::Source)
             .ok_or_else(|| "selected remote Capability has no Source Port".to_owned())?;
+        native_audio_route::require_product_data_path(&source.profile)?;
         if source.profile == capyio_core::ProfileId::touchpad_frames_v1() && dial.is_some() {
             touchpad_data::preflight_projection()?;
         }
