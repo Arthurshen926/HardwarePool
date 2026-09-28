@@ -11,6 +11,7 @@ mod endpoint;
 mod error;
 mod lab;
 mod reassembly;
+mod route_binding;
 mod supervisor;
 
 use capyio_audio::{
@@ -39,6 +40,7 @@ pub use reassembly::{
     MAX_NATIVE_LAN_INFLIGHT_PACKETS, NativeLanReassembler, NativeLanReassemblyOutcome,
     NativeLanReassemblyStats,
 };
+pub use route_binding::NativeLanRouteBinding;
 pub use supervisor::{
     NativeMicrophoneSupervisor, NativeSpeakerSupervisor, NativeSpeakerSupervisorError,
     NativeSpeakerSupervisorLimits, NativeSpeakerSupervisorStatus,

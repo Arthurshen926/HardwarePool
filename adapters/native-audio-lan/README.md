@@ -42,3 +42,8 @@ cargo run -p capyio-native-audio-lan --bin capyio-native-virtual-speaker -- <win
 The tone isolates wire/Android playback. The Windows-only virtual-speaker
 Broker owns `Global\CapyIO.RenderRing.v1`, packetizes its S16LE conversion and
 uses the same lab binding. Both remain insecure controlled-lab tools.
+
+`NativeLanRouteBinding` (ADR 1491) is a bounded dynamic worker handoff with
+live Route revalidation. It does not replace the lab entry points or provide
+transport security. Android has a matching configuration factory; authenticated
+control negotiation and production worker lifecycle wiring remain follow-up work.
