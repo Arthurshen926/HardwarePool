@@ -61,6 +61,7 @@ pub struct ValidatedRouteStatus {
     pub session_id: SessionId,
     pub route: capyio_core::Route,
     pub touchpad_data: Option<TouchpadDataOffer>,
+    pub native_audio_data: Option<Box<crate::NativeAudioDataOffer>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -341,12 +342,32 @@ pub fn encode_route_status_with_touchpad_data(
     route: &capyio_core::Route,
     touchpad_data: Option<TouchpadDataOffer>,
 ) -> Result<Vec<u8>, ProtocolError> {
+    encode_route_status_data(session_id, route, touchpad_data, None)
+}
+
+pub fn encode_route_status_with_native_audio_data(
+    session_id: SessionId,
+    route: &capyio_core::Route,
+    offer: crate::NativeAudioDataOffer,
+) -> Result<Vec<u8>, ProtocolError> {
+    encode_route_status_data(session_id, route, None, Some(offer))
+}
+
+fn encode_route_status_data(
+    session_id: SessionId,
+    route: &capyio_core::Route,
+    touchpad_data: Option<TouchpadDataOffer>,
+    native_audio_data: Option<crate::NativeAudioDataOffer>,
+) -> Result<Vec<u8>, ProtocolError> {
     if route.session_id != session_id {
         return Err(ProtocolError::InvalidRouteControl(
             "Route belongs to another Session",
         ));
     }
     if let Some(offer) = touchpad_data {
+        offer.validate(route)?;
+    }
+    if let Some(offer) = native_audio_data {
         offer.validate(route)?;
     }
     let envelope = new_envelope(
@@ -357,6 +378,7 @@ pub fn encode_route_status_with_touchpad_data(
                 port: u32::from(offer.port),
                 stream_id: offer.stream_id.to_string(),
             }),
+            native_audio_data: native_audio_data.map(crate::NativeAudioDataOffer::to_wire),
         })),
     );
     encode_envelope_checked(&envelope)
@@ -382,6 +404,15 @@ pub fn decode_route_status(bytes: &[u8]) -> Result<ValidatedRouteStatus, Protoco
             "Route belongs to another Session",
         ));
     }
+    if status.touchpad_data.is_some() && status.native_audio_data.is_some() {
+        return Err(ProtocolError::InvalidRouteControl(
+            "conflicting data offers",
+        ));
+    }
+    let native_audio_data = status
+        .native_audio_data
+        .map(|offer| crate::NativeAudioDataOffer::from_wire(offer, &route))
+        .transpose()?;
     let touchpad_data = status
         .touchpad_data
         .map(|offer| {
@@ -402,6 +433,7 @@ pub fn decode_route_status(bytes: &[u8]) -> Result<ValidatedRouteStatus, Protoco
         session_id,
         route,
         touchpad_data,
+        native_audio_data: native_audio_data.map(Box::new),
     })
 }
 

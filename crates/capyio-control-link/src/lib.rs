@@ -344,7 +344,26 @@ impl CatalogControlLink {
                 ReceivedControlMessage::RouteCommand(decode_route_command(&bytes)?)
             }
             Some(v1::envelope::Payload::RouteStatus(_)) => {
-                ReceivedControlMessage::RouteStatus(decode_route_status(&bytes)?)
+                let status = match decode_route_status(&bytes) {
+                    Ok(status) => status,
+                    Err(error) => {
+                        self.close();
+                        return Err(error.into());
+                    }
+                };
+                if let Some(offer) = status.native_audio_data.as_deref().copied() {
+                    let other = match offer.endpoint {
+                        capyio_protocol::NativeAudioEndpoint::Source => status.route.sink.node_id,
+                        capyio_protocol::NativeAudioEndpoint::Sink => status.route.source.node_id,
+                    };
+                    if offer.owner(&status.route) != self.peer_node_id
+                        || other != self.local_node_id
+                    {
+                        self.close();
+                        return Err(CatalogLinkError::InvalidPeerRoute);
+                    }
+                }
+                ReceivedControlMessage::RouteStatus(status)
             }
             Some(v1::envelope::Payload::PortLeaseRequest(_)) => {
                 let request = decode_port_lease_request(&bytes)?;
@@ -410,6 +429,34 @@ impl CatalogControlLink {
             route,
             Some(offer),
         )?)
+    }
+
+    /// Endpoint metadata for the explicitly insecure native audio lab backend.
+    /// Caller must separately authorize that transport and hold current leases.
+    pub fn send_native_audio_data_offer(
+        &mut self,
+        route: &Route,
+        offer: capyio_protocol::NativeAudioDataOffer,
+        now_ms: u64,
+    ) -> Result<(), CatalogLinkError> {
+        let other = match offer.endpoint {
+            capyio_protocol::NativeAudioEndpoint::Source => route.sink.node_id,
+            capyio_protocol::NativeAudioEndpoint::Sink => route.source.node_id,
+        };
+        if offer.owner(route) != self.local_node_id
+            || other != self.peer_node_id
+            || !matches!(route.authorization, AuthorizationState::Authorized {
+                expires_at_ms: Some(expiry) } if expiry > now_ms)
+        {
+            return Err(CatalogLinkError::InvalidPeerRoute);
+        }
+        self.send_bytes(
+            &capyio_protocol::encode_route_status_with_native_audio_data(
+                self.binding.session_id,
+                route,
+                offer,
+            )?,
+        )
     }
 
     pub fn send_route_command(

@@ -46,6 +46,101 @@ fn connected_pair() -> (
 }
 
 #[test]
+fn native_audio_endpoints_exchange_on_tls_only_for_their_own_route_side() {
+    use capyio_core::{AuthorizationState, StreamId};
+    use capyio_protocol::{NativeAudioDataOffer, NativeAudioEndpoint};
+    let (mut windows_link, mut android_link, _, _) = connected_pair();
+    let lab = capyio_testkit::DemoLab::new().unwrap();
+    let mut route = lab
+        .runtime
+        .route(lab.routes.phone_microphone_to_windows)
+        .unwrap()
+        .clone();
+    route.session_id = windows_link.session_id();
+    route.source.node_id = windows_link.peer_node_id();
+    route.sink.node_id = android_link.peer_node_id();
+    route.backend = RouteBackend::AdapterManaged;
+    route.state = RouteState::Starting;
+    route.epoch = 3;
+    route.authorization = AuthorizationState::Authorized {
+        expires_at_ms: Some(5000),
+    };
+    let mut offer = NativeAudioDataOffer {
+        port: 40211,
+        stream_id: StreamId::new(),
+        endpoint: NativeAudioEndpoint::Sink,
+    };
+    windows_link
+        .send_native_audio_data_offer(&route, offer, 1)
+        .unwrap();
+    let ReceivedControlMessage::RouteStatus(received) =
+        android_link.receive_control_message().unwrap()
+    else {
+        panic!("expected offer")
+    };
+    assert_eq!(received.native_audio_data.as_deref(), Some(&offer));
+    assert!(
+        android_link
+            .send_native_audio_data_offer(&route, offer, 1)
+            .is_err()
+    );
+    offer.endpoint = NativeAudioEndpoint::Source;
+    offer.port = 40210;
+    android_link
+        .send_native_audio_data_offer(&route, offer, 1)
+        .unwrap();
+    let ReceivedControlMessage::RouteStatus(received) =
+        windows_link.receive_control_message().unwrap()
+    else {
+        panic!("expected reply")
+    };
+    assert_eq!(received.native_audio_data.as_deref(), Some(&offer));
+    assert!(
+        android_link
+            .send_native_audio_data_offer(&route, offer, 5000)
+            .is_err()
+    );
+}
+
+#[test]
+fn peer_cannot_advertise_the_other_nodes_audio_endpoint() {
+    use capyio_core::{AuthorizationState, StreamId};
+    use capyio_protocol::{
+        NativeAudioDataOffer, NativeAudioEndpoint, encode_route_status_with_native_audio_data,
+    };
+    let (mut receiver, mut sender, _, _) = connected_raw_pair();
+    let lab = capyio_testkit::DemoLab::new().unwrap();
+    let mut route = lab
+        .runtime
+        .route(lab.routes.phone_microphone_to_windows)
+        .unwrap()
+        .clone();
+    route.session_id = sender.binding().session_id;
+    route.source.node_id = receiver.peer_node_id();
+    route.backend = RouteBackend::AdapterManaged;
+    route.state = RouteState::Starting;
+    route.epoch = 1;
+    route.authorization = AuthorizationState::Authorized {
+        expires_at_ms: Some(5000),
+    };
+    let offer = NativeAudioDataOffer {
+        port: 40211,
+        stream_id: StreamId::new(),
+        endpoint: NativeAudioEndpoint::Sink,
+    };
+    sender
+        .send_envelope(
+            &encode_route_status_with_native_audio_data(route.session_id, &route, offer).unwrap(),
+        )
+        .unwrap();
+    assert!(matches!(
+        receiver.receive_control_message(),
+        Err(CatalogLinkError::InvalidPeerRoute)
+    ));
+    assert!(receiver.is_closed());
+}
+
+#[test]
 fn heartbeat_request_and_acknowledgement_share_the_authenticated_session() {
     let (mut server, mut client, _, _) = connected_pair();
     client.send_heartbeat(1, false).unwrap();

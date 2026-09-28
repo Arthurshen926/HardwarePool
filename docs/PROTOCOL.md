@@ -22,7 +22,22 @@ implementation. Minor evolution appends optional fields. Removed field numbers
 are reserved forever within v1. Profile and Adapter-control versions negotiate
 independently.
 
-Envelope constants are now `1.3`; minor 3 appends optional `RouteStatus.touchpad_data`
+Envelope constants are now `1.4`. Minor 4 appends optional
+`RouteStatus.native_audio_data` at field 3 (ADR 1494). This metadata names a
+nonzero port, Stream UUID and Source/Sink endpoint, with explicit mono
+48 kHz S16LE/10 ms preset and **trusted-lab UDP v1** transport enums. Zero or
+unknown enum values fail closed; audio and touchpad offers cannot coexist.
+The offer requires a finitely authorized Starting/Active AdapterManaged audio
+Route and an Android-compatible epoch. The authenticated sender must own the
+named endpoint, and the other endpoint must belong to the local peer. IP comes
+from the authenticated control connection, not an offer field. These checks
+do not grant hardware permission, verify current leases or secure the UDP data.
+Control owners must require explicit lab-transport policy and exact negotiated
+format, match both offers' Stream/Route/epoch and recheck live state before
+starting workers. Older peers may ignore the optional offer; missing reciprocal
+metadata is not permission to use fixed lab identities or report Active.
+
+Minor 3 appends optional `RouteStatus.touchpad_data`
 at field 2. It contains a nonzero listener port and fresh Stream UUID, never a
 host address or input payload. It is valid only for a finitely authorized,
 nonzero-epoch Starting/Active AdapterManaged touchpad Route. The recipient uses
