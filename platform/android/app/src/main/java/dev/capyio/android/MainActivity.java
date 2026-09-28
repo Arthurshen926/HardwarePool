@@ -869,6 +869,19 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean resolveResourceRequestRemembered(String routeId, boolean allow, boolean remember) {
+            AudioNodeService.NodeBinder current = binder;
+            return current != null && routeId != null && routeId.length() == 36
+                    && current.resolveTouchpadRequestRemembered(routeId, allow, remember);
+        }
+
+        @JavascriptInterface
+        public boolean clearRememberedResourcePermissions() {
+            AudioNodeService.NodeBinder current = binder;
+            return current != null && current.clearRememberedTouchpadPermissions();
+        }
+
+        @JavascriptInterface
         public boolean setLocalCapabilityShared(String capabilityId, boolean selected) {
             AudioNodeService.NodeBinder current = binder;
             return current != null && current.setLocalCapabilityShared(capabilityId, selected);

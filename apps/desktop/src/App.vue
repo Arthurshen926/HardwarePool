@@ -198,6 +198,8 @@ const remoteUseBusy = ref(false);
 const resourceRequests = ref<import("./lib/types").UiResourceRequest[]>([]);
 const resourceRequestBusy = ref(false);
 const resourceRequestError = ref("");
+const rememberResourcePermission = ref(true);
+const rememberedPermissionMessage = ref("");
 let resourceRequestPolling = false;
 async function refreshResourceRequests(): Promise<void> {
   if (resourceRequestPolling || resourceRequestBusy.value) return;
@@ -210,9 +212,16 @@ async function resolveResourceRequest(routeId: string, allow: boolean): Promise<
   if (resourceRequestBusy.value) return;
   resourceRequestBusy.value = true;
   resourceRequestError.value = "";
-  try { await api.resolveResourceRequest(routeId, allow); }
+  try { await api.resolveResourceRequest(routeId, allow, allow && rememberResourcePermission.value); }
   catch (error) { resourceRequestError.value = normalizeError(error); }
   finally { resourceRequestBusy.value = false; await refreshResourceRequests(); }
+}
+async function clearRememberedResourcePermissions(): Promise<void> {
+  try {
+    if (!api.clearRememberedResourcePermissions) throw new Error("当前节点尚不支持此设置。");
+    await api.clearRememberedResourcePermissions();
+    rememberedPermissionMessage.value = "已清除触控板的自动允许记录。下次使用需要确认；当前正在使用的连接不受影响，可用“停止使用”结束。";
+  } catch (error) { rememberedPermissionMessage.value = normalizeError(error); }
 }
 const catalogRefreshing = ref(false);
 const catalogUpdatedAt = ref<Date | null>(null);
@@ -1059,12 +1068,13 @@ function refreshSnapshot(): void {
 
     <section v-if="resourceRequests.length || resourceRequestError" class="info-panel" aria-label="待确认资源请求" aria-live="polite">
       <h2>有设备申请使用本机触控板</h2>
-      <p>共享开关只发布资源；是否允许使用由你单独确认。请求 60 秒内有效，允许本次最多 8 小时；停止或断线后需重新申请，不会记住为永久许可。</p>
+      <p>首次使用由你确认。选择记住后，同一已信任设备再次申请触控板将自动允许，不必重复点击；关闭触控板共享后，对端不能再申请使用。</p>
       <article v-for="request in resourceRequests" :key="request.routeId" class="pairing-panel">
         <h3>{{ request.peerName }} → {{ request.capabilityName }}</h3>
         <p>已认证节点：<code>{{ request.peerNodeId }}</code></p>
         <p>允许后，申请设备可在本次授权有效期内建立加密触控连接。成功启动后将自动打开触控板面板；停止共享或断线会释放触点。</p>
-        <button class="primary-button" type="button" :disabled="resourceRequestBusy" @click="resolveResourceRequest(request.routeId, true)">允许本次</button>
+        <label class="checkbox-row"><input v-model="rememberResourcePermission" type="checkbox" :disabled="resourceRequestBusy"> 记住这台设备，以后自动允许使用本机触控板</label>
+        <button class="primary-button" type="button" :disabled="resourceRequestBusy" @click="resolveResourceRequest(request.routeId, true)">{{ rememberResourcePermission ? '允许并记住' : '仅允许本次' }}</button>
         <button class="ghost-button" type="button" :disabled="resourceRequestBusy" @click="resolveResourceRequest(request.routeId, false)">拒绝</button>
       </article>
       <p v-if="resourceRequestError" role="alert">{{ resourceRequestError }}</p>
@@ -1245,13 +1255,17 @@ function refreshSnapshot(): void {
         <div><button class="primary-button" type="submit">保存首选地址</button><button class="ghost-button" type="button" @click="clearPreferredPeer">清除</button></div>
         <p role="status" aria-live="polite">{{ connectionProfileMessage }}</p>
       </form>
-      <p>{{ androidAudio ? '本机音频连接在下方设置。' : 'Windows 音频网络参数目前由后台宿主配置，尚不能在此修改。' }}手柄的地址、端口和令牌在手柄详情中设置；摄像头和触控板仍由 Windows 测试入口管理 ADB 转发；显示使用独立连接包。</p>
+      <p>{{ androidAudio ? '本机音频连接在下方设置。' : 'Windows 音频网络参数目前由后台宿主配置，尚不能在此修改。' }}这些是旧版专项配置，不是统一节点的正常使用流程。统一触控板使用认证网络连接，不需要 ADB；其余硬件的自动连接仍在整合中。</p>
       </details>
       <section v-if="androidNode" class="pairing-panel" aria-labelledby="background-waiting-title">
         <h3 id="background-waiting-title">后台节点连接</h3>
         <label class="checkbox-row"><input v-model="backgroundWaitingEnabled" type="checkbox" :disabled="backgroundWaitingBusy" @change="toggleBackgroundWaiting"> 后台保持节点在线</label>
         <p>开启后，即使未选择共享硬件，平板也会显示运行通知并等待已配对设备连接。关闭仅撤销后台等待，不会自动启动或停止任何硬件。首次配对仍需导入邀请。</p>
         <p role="status" aria-live="polite">{{ backgroundWaitingMessage }}</p>
+        <h3>已记住的资源权限</h3>
+        <p>已选择“允许并记住”的设备可再次使用本机触控板，无需重复确认。重新配对后需要重新允许；此设置不会自动开放麦克风、摄像头或其他硬件。</p>
+        <button class="ghost-button" type="button" @click="clearRememberedResourcePermissions">清除触控板自动允许记录</button>
+        <p role="status" aria-live="polite">{{ rememberedPermissionMessage }}</p>
       </section>
       <h3>设备连接状态</h3>
       <dl class="detail-grid">

@@ -104,10 +104,17 @@ public final class AudioNodeService extends Service {
     private AndroidHapticsSinkAdapter hapticsAdapter;
     private AndroidNativeCatalogRuntime catalogRuntime;
     private AndroidNativeControlListener controlListener;
+    private static final String TOUCHPAD_TRUST_PREFERENCES = "capyio_touchpad_trust_v1";
+    private long nextRememberedConsentCheck;
     private final Runnable secureTouchpadPoll = new Runnable() {
         @Override public void run() {
             synchronized (AudioNodeService.this) {
                 if (destroying || catalogRuntime == null) return;
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (now >= nextRememberedConsentCheck) {
+                    nextRememberedConsentCheck = now + 1000;
+                    approveRememberedTouchpadRequests();
+                }
                 long job = AndroidNativeTouchpadData.nativePending(catalogRuntime.nativeHandle());
                 if (job != 0) {
                     CapabilityLifecycleSnapshot lifecycle = touchpadController.lifecycle();
@@ -146,6 +153,38 @@ public final class AudioNodeService extends Service {
     private boolean foreground;
     private boolean destroying;
     private Runnable stateListener;
+
+    private long activePairingGeneration(String peerId) throws org.json.JSONException {
+        if (!"ready".equals(pairingStoreState) || pairedDirectoryJson == null) return -1;
+        org.json.JSONArray peers = new org.json.JSONObject(new String(
+                pairedDirectoryJson, java.nio.charset.StandardCharsets.UTF_8)).getJSONArray("peers");
+        for (int index = 0; index < peers.length(); index++) {
+            org.json.JSONObject peer = peers.getJSONObject(index);
+            if (peerId.equals(peer.getString("nodeId"))
+                    && "active".equals(peer.getJSONObject("pairing").getString("state"))) {
+                return peer.getLong("pairedAtMs");
+            }
+        }
+        return -1;
+    }
+
+    private void approveRememberedTouchpadRequests() {
+        try {
+            org.json.JSONArray requests = new org.json.JSONArray(catalogRuntime.touchpadRequestsJson());
+            android.content.SharedPreferences trusted = getSharedPreferences(
+                    TOUCHPAD_TRUST_PREFERENCES, Context.MODE_PRIVATE);
+            for (int index = 0; index < requests.length(); index++) {
+                org.json.JSONObject request = requests.getJSONObject(index);
+                String peer = request.getString("peerNodeId");
+                long generation = activePairingGeneration(peer);
+                if (generation >= 0 && trusted.getLong(peer, -1) == generation) {
+                    catalogRuntime.resolveTouchpadRequest(request.getString("routeId"), true);
+                }
+            }
+        } catch (org.json.JSONException unavailable) {
+            // Keep the normal visible approval request when metadata is unavailable.
+        }
+    }
 
     public static void startMicrophone(Context context) {
         startForegroundAction(context, ACTION_START_MICROPHONE);
@@ -1214,6 +1253,39 @@ public final class AudioNodeService extends Service {
 
         public boolean resolveTouchpadRequest(String routeId, boolean allow) {
             return catalogRuntime != null && catalogRuntime.resolveTouchpadRequest(routeId, allow);
+        }
+
+        public boolean resolveTouchpadRequestRemembered(String routeId, boolean allow, boolean remember) {
+            synchronized (AudioNodeService.this) {
+                if (catalogRuntime == null) return false;
+                try {
+                    org.json.JSONArray requests = new org.json.JSONArray(catalogRuntime.touchpadRequestsJson());
+                    for (int index = 0; index < requests.length(); index++) {
+                        org.json.JSONObject request = requests.getJSONObject(index);
+                        if (!routeId.equals(request.getString("routeId"))) continue;
+                        String peer = request.getString("peerNodeId");
+                        long generation = activePairingGeneration(peer);
+                        if (remember && generation < 0) return false;
+                        if (!catalogRuntime.resolveTouchpadRequest(routeId, allow)) return false;
+                        android.content.SharedPreferences.Editor edit = getSharedPreferences(
+                                TOUCHPAD_TRUST_PREFERENCES, Context.MODE_PRIVATE).edit();
+                        if (allow && remember) edit.putLong(peer, generation);
+                        else if (!allow) edit.remove(peer);
+                        edit.apply();
+                        return true;
+                    }
+                } catch (org.json.JSONException unavailable) {
+                    return false;
+                }
+                return false;
+            }
+        }
+
+        public boolean clearRememberedTouchpadPermissions() {
+            synchronized (AudioNodeService.this) {
+                getSharedPreferences(TOUCHPAD_TRUST_PREFERENCES, Context.MODE_PRIVATE).edit().clear().apply();
+                return true;
+            }
         }
 
         public TouchpadControlsSnapshot touchpadControls() {

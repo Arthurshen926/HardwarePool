@@ -428,7 +428,8 @@ export interface UiDisplaySenderState {
 
 export interface CapyIOApi {
   getResourceRequests(): Promise<UiResourceRequest[]>;
-  resolveResourceRequest(routeId: string, allow: boolean): Promise<void>;
+  resolveResourceRequest(routeId: string, allow: boolean, remember?: boolean): Promise<void>;
+  clearRememberedResourcePermissions?(): Promise<void>;
   getPairedPeers(): Promise<UiPairedPeer[]>;
   checkPairedCredential(nodeId: string): Promise<void>;
   getDiscoveryCandidates(): Promise<UiDiscoveryCandidate[]>;

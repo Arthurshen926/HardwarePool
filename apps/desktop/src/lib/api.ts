@@ -20,6 +20,8 @@ declare global {
       connectPairedPeerAt?(host: string, port: number): boolean;
       getControlConnectionFailure?(): string;
       resolveResourceRequest?(routeId: string, allow: boolean): boolean;
+      resolveResourceRequestRemembered?(routeId: string, allow: boolean, remember: boolean): boolean;
+      clearRememberedResourcePermissions?(): boolean;
       getQuickActionsJson(): string;
       getGamepadStateJson(): string;
       getTouchpadStateJson(): string;
@@ -63,8 +65,16 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
     if (encoded.length > 32768) throw new Error("资源授权列表过大");
     return parseResourceRequests(JSON.parse(encoded));
   }
-  async resolveResourceRequest(routeId: string, allow: boolean) {
-    if (!window.CapyIOAndroid?.resolveResourceRequest?.(routeId, allow)) throw new Error("请求已过期、已处理或连接已断开，请刷新。");
+  async resolveResourceRequest(routeId: string, allow: boolean, remember = false) {
+    const bridge = window.CapyIOAndroid;
+    if (remember && !bridge?.resolveResourceRequestRemembered) throw new Error("请更新 Android App 后使用记住授权。");
+    const accepted = bridge?.resolveResourceRequestRemembered
+      ? bridge.resolveResourceRequestRemembered(routeId, allow, remember)
+      : bridge?.resolveResourceRequest?.(routeId, allow);
+    if (!accepted) throw new Error("请求已过期、已处理或连接已断开，请刷新。");
+  }
+  async clearRememberedResourcePermissions() {
+    if (!window.CapyIOAndroid?.clearRememberedResourcePermissions?.()) throw new Error("节点服务未就绪或 App 需要更新。");
   }
   async getPairedPeers() {
     const encoded = window.CapyIOAndroid?.getPairedPeersJson?.() ?? "[]";
