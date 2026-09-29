@@ -328,6 +328,16 @@ impl NodeRuntime {
         Ok(())
     }
 
+    /// Local consent owner renews an ongoing finite authorization. This does
+    /// not renew a port lease or authorize another Route, and keeps the epoch.
+    pub fn renew_route_authorization(&mut self, route_id: RouteId, expires_at_ms: u64, now_ms: u64) -> Result<(), RuntimeError> {
+        let route = self.routes.get_mut(&route_id).ok_or(RuntimeError::UnknownRoute(route_id))?;
+        route.renew_authorization(expires_at_ms, now_ms)?;
+        let state = route.state;
+        self.emit(RuntimeEventKind::RouteChanged { route_id, state });
+        Ok(())
+    }
+
     /// Reject a still-pending request. Repeated rejection is idempotent; an
     /// active/previously authorized Route requires a separate revocation path.
     pub fn deny_pending_route(&mut self, route_id: RouteId) -> Result<(), RuntimeError> {

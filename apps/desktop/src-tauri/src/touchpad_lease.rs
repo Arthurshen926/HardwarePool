@@ -71,7 +71,8 @@ pub(super) fn renew(
             .map_err(|e| e.to_string())?
             .clone();
         if route.session_id != link.session_id()
-            || route.source != source
+            || (route.source != source && route.sink != source)
+            || source.node_id != link.peer_node_id()
             || route.state != RouteState::Active
         {
             return Err("触控板连接已结束；不会自动恢复授权".into());
@@ -101,9 +102,10 @@ pub(super) fn renew(
     let expiry = now
         .checked_add(ttl(&route.authorization, now)?)
         .ok_or("lease clock overflow")?;
+    let local = local_port(&state.runtime, &route)?;
     state
         .runtime
-        .acquire_route_port_lease(route_id, route.sink, expiry, now)
+        .acquire_route_port_lease(route_id, local, expiry, now)
         .map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -124,12 +126,19 @@ fn require_live_claim(
         return Err("触控板会话或授权已变化，不能续租".into());
     }
     if runtime
-        .route_port_lease_claim(route.id, route.sink)
+        .route_port_lease_claim(route.id, local_port(runtime, route)?)
         .is_none_or(|claim| claim.session_id != route.session_id || claim.expires_at_ms <= now)
     {
         return Err("触控板本机占用已结束；不会自动重新取得占用".into());
     }
     Ok(())
+}
+
+fn local_port(runtime: &capyio_runtime::NodeRuntime, route: &capyio_core::Route) -> Result<PortRef, String> {
+    let local = runtime.snapshot().local_node.id;
+    if route.source.node_id == local { Ok(route.source) }
+    else if route.sink.node_id == local { Ok(route.sink) }
+    else { Err("Route has no local endpoint".into()) }
 }
 
 #[cfg(test)]

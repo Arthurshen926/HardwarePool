@@ -34,6 +34,11 @@ use capyio_control_tls::ControlTlsEndpoint;
 use capyio_discovery::DiscoveryAnnouncement;
 use capyio_discovery_udp::DiscoveryUdpAnnouncer;
 
+mod controller_use;
+mod audio_use;
+mod camera_use;
+mod display_use;
+mod secure_haptics;
 mod secure_touchpad;
 
 #[unsafe(no_mangle)]
@@ -297,10 +302,12 @@ const MAX_CATALOG_RUNTIMES: usize = 4;
 const MAX_CONTROL_LISTENERS: usize = 4;
 
 struct NativeControlListener {
+    peer_address: Option<IpAddr>,
     listener: AndroidControlListenerV1,
     link: Option<CatalogControlLink>,
     runtime_handle: Option<u64>,
     published_catalog_revision: u64,
+    published_controller_settings: Option<capyio_protocol::v1::ControllerSettingsState>,
     dialed: bool,
     next_heartbeat_sequence: u64,
     pending_heartbeat: Option<u64>,
@@ -452,8 +459,10 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                         link: None,
                         runtime_handle: None,
                         published_catalog_revision: 0,
+                        published_controller_settings: None,
                         dialed: false,
                         next_heartbeat_sequence: 1,
+                        peer_address: None,
                         pending_heartbeat: None,
                         announcer,
                         announcement,
@@ -574,6 +583,8 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                     .try_accept_authenticated()
                     .map_err(|error| error.to_string())?
                 {
+                    owner.peer_address =
+                        Some(channel.peer_addr().map_err(|error| error.to_string())?.ip());
                     let (link, revision) = exchange_accepted_android_catalog(
                         channel,
                         owner.listener.paired_display_name().to_owned(),
@@ -675,6 +686,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                     owner.runtime_handle = Some(runtime_handle);
                     owner.published_catalog_revision = revision;
                     owner.dialed = true;
+                    owner.peer_address = Some(address);
                     owner.next_heartbeat_sequence = 1;
                     owner.pending_heartbeat = None;
                     Ok(())
@@ -731,6 +743,31 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                     runtime.runtime.expire_port_leases(now_ms);
                     runtime.expire_touchpad_requests(now_ms);
                 }
+                let settings = catalog_runtimes()
+                    .lock()
+                    .map_err(|_| "Runtime registry poisoned")?
+                    .get(&runtime_handle)
+                    .and_then(|runtime| {
+                        runtime.controller_settings.clone().map(|mut state| {
+                            let current_session = owner.link.as_ref().map(|link| link.session_id());
+                            if !runtime.controller_settings_request_origin.is_some_and(
+                                |(session, id)| {
+                                    Some(session) == current_session && id == state.request_id
+                                },
+                            ) {
+                                state.request_id = 0;
+                                state.error.clear();
+                            }
+                            state
+                        })
+                    });
+                if settings != owner.published_controller_settings {
+                    if let (Some(link), Some(value)) = (owner.link.as_mut(), settings.as_ref()) {
+                        link.send_controller_settings_state(value.clone())
+                            .map_err(|error| error.to_string())?;
+                        owner.published_controller_settings = settings;
+                    }
+                }
                 if owner.dialed && owner.pending_heartbeat.is_none() {
                     let sequence = owner.next_heartbeat_sequence;
                     owner
@@ -744,8 +781,72 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                         .checked_add(1)
                         .ok_or("control heartbeat sequence exhausted")?;
                 }
+                if let Some(link) = owner.link.as_mut() {
+                    let mut runtimes = catalog_runtimes()
+                        .lock()
+                        .map_err(|_| "Runtime registry poisoned")?;
+                    let host = runtimes.get_mut(&runtime_handle).ok_or("unknown Runtime")?;
+                    audio_use::publish(host, link, now_ms)?;
+                    display_use::publish(host, link)?;
+                    if let Some(id) = host.controller_status_pending.take() {
+                        if host.publication_revision() != owner.published_catalog_revision {
+                            let selected = host.published_source_capabilities();
+                            let catalog = link
+                                .prepare_catalog(&host.runtime, &selected)
+                                .map_err(|e| e.to_string())?;
+                            link.send_catalog(catalog).map_err(|e| e.to_string())?;
+                            owner.published_catalog_revision = host.publication_revision();
+                        }
+                        let route = host.runtime.route(id).map_err(|e| e.to_string())?;
+                        if route.session_id == link.session_id() {
+                            link.send_route_status(route).map_err(|e| e.to_string())?;
+                        }
+                    }
+                }
                 let service_result = match owner.link.as_mut() {
                     Some(link) => match link.receive_control_message() {
+                        Ok(ReceivedControlMessage::DisplaySessionControl(message)) => {
+                            let mut runtimes=catalog_runtimes().lock().map_err(|_|"Runtime registry poisoned")?;
+                            let host=runtimes.get_mut(&runtime_handle).ok_or("unknown Runtime")?;
+                            let operation=message.operation_id.clone();let route=message.route_id.clone();
+                            if let Err(error)=display_use::receive(host,link,message,owner.peer_address.ok_or("authenticated peer absent")?) {
+                                display_use::receive_failure(host,operation,route,error);
+                            }
+                            Ok(())
+                        }
+                        Ok(ReceivedControlMessage::ControllerSettingsRequest(request)) => {
+                            let mut runtimes = catalog_runtimes()
+                                .lock()
+                                .map_err(|_| "Runtime registry poisoned")?;
+                            let runtime =
+                                runtimes.get_mut(&runtime_handle).ok_or("unknown Runtime")?;
+                            if runtime.controller_settings_request.is_none() {
+                                runtime.controller_settings_request =
+                                    Some((link.session_id(), request));
+                            } else if let Some(mut state) = runtime.controller_settings.clone() {
+                                state.request_id = request.request_id;
+                                state.error = "settings_busy".to_owned();
+                                link.send_controller_settings_state(state)
+                                    .map_err(|error| error.to_string())?;
+                            }
+                            Ok(())
+                        }
+                        Ok(ReceivedControlMessage::ControllerSettingsState(_)) => Ok(()),
+                        Ok(ReceivedControlMessage::ControllerReceiverOffer(mut offer)) => {
+                            // Never let an offer redirect hardware payloads to another host.
+                            offer.host = owner
+                                .peer_address
+                                .ok_or("authenticated peer address absent")?
+                                .to_string();
+                            let mut runtimes = catalog_runtimes()
+                                .lock()
+                                .map_err(|_| "native Runtime registry poisoned")?;
+                            let runtime = runtimes
+                                .get_mut(&runtime_handle)
+                                .ok_or("unknown native Runtime")?;
+                            runtime.controller_receiver = Some((link.session_id(), offer));
+                            Ok(())
+                        }
                         Ok(ReceivedControlMessage::Heartbeat(heartbeat))
                             if !heartbeat.acknowledgement =>
                         {
@@ -808,13 +909,89 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                                     runtimes.get_mut(&runtime_handle).ok_or_else(|| {
                                         "unknown native catalog Runtime handle".to_owned()
                                     })?;
-                                let confirm = runtime.touchpad_requires_confirmation(&status.route);
-                                let route = link
+                                let confirm = runtime.resource_requires_confirmation(&status.route);
+                                let mut route = link
                                     .apply_route_status(&mut runtime.runtime, &status, !confirm)
                                     .map_err(|error| error.to_string())?;
-                                if confirm {
-                                    runtime.enqueue_touchpad_request(route.id, now_ms)?;
+                                if let Some(offer) = status.native_audio_data.as_deref() {
+                                    audio_use::receive_offer(runtime, &status.route, *offer,
+                                        owner.peer_address.ok_or("authenticated peer absent")?.to_string(), now_ms)?;
                                 }
+                                camera_use::receive_status(runtime, &status.route,
+                                    status.camera_data,
+                                    owner.peer_address.ok_or("authenticated peer absent")?.to_string(), now_ms)?;
+                                display_use::route_status(runtime, &status.route)?;
+                                if display_use::is_display(&route) {
+                                    route=runtime.runtime.route(route.id).map_err(|e|e.to_string())?.clone();
+                                }
+                                if runtime.controller_use == Some(route.id)
+                                    && status.route.authorization
+                                        == capyio_core::AuthorizationState::Denied
+                                {
+                                    controller_use::fail(
+                                        runtime,
+                                        route.id,
+                                        "对方拒绝了手柄使用请求",
+                                    )?;
+                                }
+                                if confirm
+                                    && status.route.authorization
+                                        != capyio_core::AuthorizationState::Denied
+                                {
+                                    if runtime.audio_local_intent.contains(&route.id)
+                                        || (display_use::is_display(&route) && runtime.display_use.local_intent) {
+                                        // The local button already expresses consent. Wait for the
+                                        // remote owner's finite grant before issuing our matching
+                                        // grant; a Pending acknowledgement must not mint an
+                                        // independent eight-hour grant ahead of Windows' reply.
+                                        if route.authorization == capyio_core::AuthorizationState::Pending
+                                            && let capyio_core::AuthorizationState::Authorized {
+                                                expires_at_ms: Some(deadline),
+                                            } = status.route.authorization
+                                        {
+                                            runtime.enqueue_touchpad_request(route.id, now_ms)?;
+                                            runtime.touchpad_consent.resolve_bounded(
+                                                &mut runtime.runtime, route.id, true, now_ms, Some(deadline),
+                                            )?;
+                                            runtime.audio_status_pending.insert(route.id);
+                                            route = runtime.runtime.route(route.id).map_err(|e|e.to_string())?.clone();
+                                        }
+                                    } else {
+                                    runtime.enqueue_touchpad_request(route.id, now_ms)?;
+                                    if (runtime.controller_local_intent == Some(route.id)
+                                        || runtime.camera_use.as_ref().is_some_and(|use_|use_.route_id==route.id&&use_.local_intent))
+                                        && route.authorization
+                                            == capyio_core::AuthorizationState::Pending
+                                    {
+                                        runtime.resolve_touchpad_request(route.id, true, now_ms)?;
+                                        route = runtime.runtime.route(route.id).map_err(|e|e.to_string())?.clone();
+                                    }
+                                    }
+                                }
+                                if runtime.controller_use == Some(route.id)
+                                    && matches!(
+                                        status.route.state,
+                                        capyio_core::RouteState::Stopped
+                                            | capyio_core::RouteState::Failed
+                                            | capyio_core::RouteState::Offline
+                                    )
+                                    && matches!(
+                                        route.state,
+                                        capyio_core::RouteState::Prepared
+                                            | capyio_core::RouteState::Starting
+                                            | capyio_core::RouteState::Active
+                                    )
+                                {
+                                    runtime
+                                        .runtime
+                                        .begin_route_stop(route.id)
+                                        .map_err(|e| e.to_string())?;
+                                    runtime
+                                        .runtime
+                                        .stop_route(route.id)
+                                        .map_err(|e| e.to_string())?;
+                                }
+                                audio_use::remote_status(runtime, &status.route)?;
                                 runtime
                                     .runtime
                                     .route(route.id)
@@ -843,7 +1020,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                                 .map_err(|error| error.to_string())
                         }
                         Ok(ReceivedControlMessage::RouteCommand(command)) => {
-                            let (route, touchpad) = {
+                            let (route, touchpad, haptics, gamepad) = {
                                 let mut runtimes = catalog_runtimes().lock().map_err(|_| {
                                     "native catalog Runtime registry is poisoned".to_owned()
                                 })?;
@@ -857,6 +1034,19 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                                         .route(command.route_id)
                                         .map_err(|e| e.to_string())?,
                                 );
+                                let haptics = !touchpad
+                                    && runtime
+                                        .runtime
+                                        .route(command.route_id)
+                                        .map_err(|e| e.to_string())?
+                                        .profile
+                                        == capyio_core::ProfileId::haptics_feedback_v1()
+                                    && runtime.resource_requires_confirmation(
+                                        runtime
+                                            .runtime
+                                            .route(command.route_id)
+                                            .map_err(|e| e.to_string())?,
+                                    );
                                 if touchpad
                                     && command.action == capyio_protocol::RouteCommandAction::Stop
                                     && runtime
@@ -873,15 +1063,56 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                                         Some(command.route_id),
                                     );
                                 }
-                                let route = if touchpad {
+                                let gamepad = runtime
+                                    .runtime
+                                    .route(command.route_id)
+                                    .map_err(|e| e.to_string())?
+                                    .profile
+                                    == capyio_core::ProfileId::gamepad_state_v1()
+                                    && runtime.resource_requires_confirmation(
+                                        runtime
+                                            .runtime
+                                            .route(command.route_id)
+                                            .map_err(|e| e.to_string())?,
+                                    );
+                                let audio = runtime.runtime.route(command.route_id).map_err(|e|e.to_string())?.profile == capyio_core::ProfileId::audio_frames_v1();
+                                let camera = runtime.runtime.route(command.route_id).map_err(|e|e.to_string())?.profile == capyio_core::ProfileId::video_frames_v1();
+                                let route = if touchpad || haptics || gamepad || audio || camera {
                                     link.stage_route_command(&mut runtime.runtime, &command, now_ms)
                                 } else {
                                     link.apply_route_command(&mut runtime.runtime, &command, now_ms)
                                 }
                                 .map_err(|error| error.to_string())?;
-                                (route, touchpad)
+                                (route, touchpad, haptics, gamepad)
                             };
-                            if touchpad
+                            if gamepad
+                                && command.action == capyio_protocol::RouteCommandAction::Start
+                            {
+                                let mut runtimes = catalog_runtimes()
+                                    .lock()
+                                    .map_err(|_| "native catalog Runtime registry is poisoned")?;
+                                let runtime =
+                                    runtimes.get_mut(&runtime_handle).ok_or("unknown Runtime")?;
+                                runtime.controller_use = Some(route.id);
+                                drop(runtimes);
+                                link.send_route_status(&route).map_err(|e| e.to_string())
+                            } else if haptics
+                                && command.action == capyio_protocol::RouteCommandAction::Start
+                            {
+                                let binding =
+                                    capyio_control_tls::haptics::HapticsTlsBinding::from_route(
+                                        link.tls_binding(),
+                                        &route,
+                                        capyio_core::StreamId::new(),
+                                        now_ms,
+                                    )
+                                    .map_err(|e| e.to_string())?;
+                                let listener = owner.listener.haptics_listener(binding)?;
+                                let offer =
+                                    secure_haptics::prepare(runtime_handle, binding, listener)?;
+                                link.send_haptics_data_offer(&route, offer)
+                                    .map_err(|e| e.to_string())
+                            } else if touchpad
                                 && command.action == capyio_protocol::RouteCommandAction::Start
                             {
                                 let binding =
@@ -898,6 +1129,9 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                                 link.send_touchpad_data_offer(&route, offer)
                                     .map_err(|e| e.to_string())
                             } else {
+                                if haptics {
+                                    secure_haptics::stop_runtime(runtime_handle, Some(route.id));
+                                }
                                 if touchpad {
                                     secure_touchpad::stop_runtime(runtime_handle, Some(route.id));
                                 }
@@ -928,6 +1162,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                 }
                 let failure = service_result.expect_err("checked error above");
                 secure_touchpad::stop_runtime(runtime_handle, None);
+                secure_haptics::stop_runtime(runtime_handle, None);
                 if let Some(link) = owner.link.as_mut()
                     && let Some(runtime) = catalog_runtimes()
                         .lock()
@@ -986,9 +1221,11 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                     return Err("control Runtime binding mismatch".into());
                 }
                 secure_touchpad::stop_runtime(runtime_handle, None);
+                secure_haptics::stop_runtime(runtime_handle, None);
                 let link = owner.link.take();
                 owner.runtime_handle = None;
                 owner.published_catalog_revision = 0;
+                owner.published_controller_settings = None;
                 owner.dialed = false;
                 owner.pending_heartbeat = None;
                 if let Some(mut link) = link {
@@ -1033,6 +1270,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeControlListener_nati
                     .remove(&listener_handle)
                     .ok_or_else(|| "unknown native control listener handle".to_owned())?;
                 secure_touchpad::stop_runtime(runtime_handle, None);
+                secure_haptics::stop_runtime(runtime_handle, None);
                 if let Some(link) = owner.link.as_mut() {
                     if let Some(runtime) = catalog_runtimes()
                         .lock()
@@ -1287,6 +1525,87 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeCatalogRuntime_nativ
             })
         })
         .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativeCatalogRuntime_nativeControllerReceiver(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jbyteArray {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<_> {
+            let result = (|| -> Result<Vec<u8>, String> {
+                let handle = catalog_handle(handle)?;
+                let runtimes = catalog_runtimes()
+                    .lock()
+                    .map_err(|_| "native Runtime registry poisoned")?;
+                let runtime = runtimes.get(&handle).ok_or("unknown native Runtime")?;
+                let offer = runtime.controller_receiver.as_ref().filter(|(id, _)| {
+                    runtime.runtime.snapshot().sessions.iter().any(|session| {
+                        session.id == *id && session.state == capyio_core::SessionState::Ready
+                    })
+                });
+                Ok(match offer {
+                    Some((_, offer)) => serde_json::json!({
+                        "host": offer.host, "port": offer.port, "token": offer.token
+                    })
+                    .to_string()
+                    .into_bytes(),
+                    None => b"null".to_vec(),
+                })
+            })();
+            Ok(match result {
+                Ok(bytes) => byte_array(env, &bytes),
+                Err(error) => {
+                    throw(env, "java/lang/IllegalStateException", error);
+                    ptr::null_mut()
+                }
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_capyio_android_AndroidNativeCatalogRuntime_nativeControllerSettings(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    revision: jlong,
+    motion: jboolean,
+    strength: jint,
+    request_id: jlong,
+    error: JString<'_>,
+) -> jbyteArray {
+    unowned_env.with_env(|env| -> jni::errors::Result<_> {
+        let result = (|| -> Result<Vec<u8>, String> {
+            let error = string(env, error)?;
+            if revision <= 0 || !(0..=100).contains(&strength) || request_id < 0 || error.len() > 128 {
+                return Err("invalid controller settings".to_owned());
+            }
+            let mut runtimes = catalog_runtimes().lock().map_err(|_| "Runtime registry poisoned")?;
+            let runtime = runtimes.get_mut(&catalog_handle(handle)?).ok_or("unknown Runtime")?;
+            runtime.controller_settings = Some(capyio_protocol::v1::ControllerSettingsState {
+                revision: revision as u64, motion_enabled: motion, haptics_strength: strength as u32,
+                request_id: request_id as u64, error,
+            });
+            let ready = runtime.runtime.snapshot().sessions;
+            Ok(match runtime.controller_settings_request.take().filter(|(session,_)|
+                ready.iter().any(|entry| entry.id == *session && entry.state == capyio_core::SessionState::Ready)) {
+                Some((session,request)) => {
+                    runtime.controller_settings_request_origin = Some((session, request.request_id));
+                    serde_json::json!({"requestId":request.request_id,
+                    "expectedRevision":request.expected_revision,"motionEnabled":request.motion_enabled,
+                    "hapticsStrength":request.haptics_strength}).to_string().into_bytes()
+                },
+                None => b"null".to_vec(),
+            })
+        })();
+        Ok(match result {
+            Ok(bytes) => byte_array(env, &bytes),
+            Err(error) => { throw(env, "java/lang/IllegalStateException", error); ptr::null_mut() }
+        })
+    }).resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[unsafe(no_mangle)]

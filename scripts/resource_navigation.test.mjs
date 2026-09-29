@@ -1,6 +1,28 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { initialResourceView, resourceActions, peerResourceGroups, localResourceBindings, actionPresentation, createResourceNavigation, moveResourceNavigation, backResourceNavigation } from '../apps/desktop/src/lib/resource-navigation.ts';
+import { initialResourceView, resourceActions, peerResourceGroups, primaryHardwareResources, localResourceBindings, actionPresentation, createResourceNavigation, moveResourceNavigation, backResourceNavigation } from '../apps/desktop/src/lib/resource-navigation.ts';
+
+test('gamepad presentation groups its motion and vibrator without deleting independent nodes', () => {
+  const gamepad = { nodeId: 'phone', capabilityClass: 'gamepad', simulated: false, ports: [] };
+  const imu = { nodeId: 'phone', capabilityClass: 'imu', ports: [{ direction: 'source', profile: 'capyio.motion.imu-samples/1' }] };
+  const haptics = { nodeId: 'phone', capabilityClass: 'haptics', ports: [{ direction: 'sink', profile: 'capyio.haptics.feedback/1' }] };
+  const separate = { ...imu, nodeId: 'sensor-node' };
+  const input = [gamepad, imu, haptics, separate];
+  assert.deepEqual(primaryHardwareResources(input), [gamepad, separate]);
+  assert.equal(input.length, 4);
+  assert.deepEqual(primaryHardwareResources([imu, haptics]), [imu, haptics]);
+  const actions = ['gamepad', 'imu', 'haptics'].map(key => ({ id: `capyio.quick-action.android-${key}`, kind: 'capability_control', simulated: false }));
+  assert.deepEqual(resourceActions(actions, 'local').map(a => a.id), ['capyio.quick-action.android-gamepad']);
+});
+
+test('camera diagnostic entry is explicitly distinct from system projection', () => {
+  const diagnostic = actionPresentation({ id: 'capyio.quick-action.android-camera-receiver' });
+  assert.match(diagnostic.title, /诊断/);
+  assert.match(diagnostic.summary, /不要同时启动/);
+  const action = { id: 'capyio.quick-action.android-camera-receiver', kind: 'capability_control', simulated: false, status: 'idle' };
+  assert.deepEqual(resourceActions([action], 'remote'), []);
+  assert.equal(resourceActions([{ ...action, status: 'active' }], 'remote').length, 1);
+});
 
 test('home preferences and legacy Android entry never restore a hardware operation', () => {
   assert.equal(initialResourceView(null, null), 'remote');

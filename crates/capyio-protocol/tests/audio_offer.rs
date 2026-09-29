@@ -21,6 +21,7 @@ fn fixture() -> (Route, NativeAudioDataOffer) {
             port: 40211,
             stream_id: StreamId::new(),
             endpoint: NativeAudioEndpoint::Sink,
+            preset: NativeAudioPreset::PcmS16le48000Mono,
         },
     )
 }
@@ -49,6 +50,21 @@ fn audio_offer_roundtrips_both_endpoint_directions_without_touchpad_offer() {
             .native_audio_data
             .is_none()
     );
+}
+
+#[test]
+fn stereo_preset_roundtrips_without_becoming_mono() {
+    let (mut route, mut offer) = fixture();
+    route.selected_format = Some(capyio_core::FormatDescriptor::new("pcm-s16le-48000-stereo"));
+    offer.preset = NativeAudioPreset::PcmS16le48000Stereo;
+    let encoded = encode_route_status_with_native_audio_data(route.session_id, &route, offer).unwrap();
+    let decoded = decode_route_status(&encoded).unwrap();
+    assert_eq!(decoded.native_audio_data.as_deref(), Some(&offer));
+    assert_eq!(offer.preset.channels(), 2);
+    assert_eq!(NativeAudioPreset::PcmS16le48000Mono.channels(), 1);
+    let envelope = decode_envelope(&encoded).unwrap();
+    let Some(v1::envelope::Payload::RouteStatus(status)) = envelope.payload else { panic!("route status") };
+    assert_eq!(status.native_audio_data.unwrap().preset, 2);
 }
 
 #[test]

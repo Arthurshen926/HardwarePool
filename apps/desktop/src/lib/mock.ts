@@ -187,11 +187,37 @@ function initialSnapshot(): UiSnapshot {
 }
 
 export class BrowserMockCapyIOApi implements CapyIOApi {
+  async getGamepadMotionSettings() { return null; }
+  async getHapticsSettings() { return null; }
+  async setHapticsStrength(_percent: number): Promise<void> { throw new Error('模拟页面不配置真实振动器'); }
+  async setGamepadMotionEnabled(_enabled: boolean): Promise<void> { throw new Error('模拟页面不配置真实传感器'); }
+  async setAndroidControllerMode(_mode: 'touch' | 'motion' | 'stopped'): Promise<void> { throw new Error('模拟页面不启动真实硬件'); }
+  async getRemoteControllerSettings(_nodeId: string) { return null; }
+  async getControllerUse() { return null; }
+  async getCameraPeers() { return []; }
+  async getCameraUse() { return null; }
+  async startCameraUse(): Promise<void> { throw new Error('模拟页面不启动真实相机'); }
+  async stopCameraUse(): Promise<void> { throw new Error('模拟页面没有真实相机会话'); }
+  async getAudioPeers() { return []; }
+  async getAudioUses() { return []; }
+  async startAudioUse(): Promise<void> { throw new Error('模拟页面不启动真实音频'); }
+  async stopAudioUse(): Promise<void> { throw new Error('模拟页面没有真实音频会话'); }
+  async getControllerPeers() { return []; }
+  async startControllerUse(_peerNodeId: string, _mode: import('./types').ControllerUseMode): Promise<void> { throw new Error('模拟页面不启动跨设备手柄'); }
+  async stopControllerUse(): Promise<void> { throw new Error('模拟页面没有真实手柄会话'); }
+  async setRemoteControllerSettings(_nodeId: string, _expectedRevision: number, _motionEnabled: boolean, _hapticsStrength: number): Promise<void> { throw new Error('模拟页面不修改远端硬件设置'); }
+  async getGamepadLayout(): Promise<string | null> { return localStorage.getItem('capyio.gamepad-layout.v1'); }
+  async saveGamepadLayout(layout: string): Promise<void> { localStorage.setItem('capyio.gamepad-layout.v1', layout); }
+  async setGamepadImmersive(_active: boolean): Promise<void> {}
   async getBackgroundWaitingEnabled(): Promise<boolean> { return false; }
   async setBackgroundWaitingEnabled(): Promise<void> { throw new Error("模拟模式不提供后台节点等待。"); }
   async getResourceRequests() { return []; }
   async resolveResourceRequest(): Promise<void> { throw new Error("演示目录没有真实授权请求"); }
   async getPairedPeers() { return []; }
+  async getDisplayPeers() { return []; }
+  async getDisplayUse() { return null; }
+  async startDisplayUse(): Promise<void> { throw new Error('模拟界面不启动真实显示共享。'); }
+  async stopDisplayUse(): Promise<void> { throw new Error('模拟界面不控制真实显示共享。'); }
   async getDisplaySenderState(): Promise<import("./types").UiDisplaySenderState | null> { return null; }
   async startDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { throw new Error("模拟界面不启动真实显示共享。"); }
   async stopDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { throw new Error("模拟界面不控制真实显示共享。"); }
@@ -284,8 +310,17 @@ export class BrowserMockCapyIOApi implements CapyIOApi {
     return structuredClone(this.gamepad);
   }
 
-  async startWindowsGamepadProjection(_enableXinputCompanion: boolean): Promise<UiGamepadState> {
+  async startWindowsGamepadProjection(_controllerKind: "xbox360" | "dualshock4"): Promise<UiGamepadState> {
     throw new Error("Windows DS4 projection requires the Tauri desktop backend.");
+  }
+
+  async startControllerHost(_controllerKind: "xbox360" | "dualshock4", _port: number): Promise<UiGamepadState> {
+    throw new Error("Controller host requires the Tauri desktop backend; mock does not start hardware.");
+  }
+
+  async stopControllerHost(): Promise<UiGamepadState> {
+    await this.stopAndroidGamepad();
+    return this.stopWindowsGamepadProjection();
   }
 
   async stopWindowsGamepadProjection(): Promise<UiGamepadState> {

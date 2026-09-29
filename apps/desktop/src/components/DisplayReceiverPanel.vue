@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from "vue";
+import DisplayUsePanel from './DisplayUsePanel.vue';
 import type { CapyIOApi, UiDisplayReceiverState, UiDisplaySenderState } from "../lib/types";
-import { displaySenderCanStart, displaySenderCanStop } from "../lib/display-control";
+import { displaySenderCanStart, displaySenderCanStop, displayProblemHint } from "../lib/display-control";
 const props = defineProps<{ api: CapyIOApi }>();
 const state = ref<UiDisplayReceiverState | null>(null);
 const sender = ref<UiDisplaySenderState | null>(null);
@@ -9,18 +10,22 @@ const senderLabels = { unavailable: "服务未连接", stopped: "已停止", sta
 let refreshTimer: ReturnType<typeof setInterval> | undefined;
 const busy = ref(false);
 const error = ref("");
+const viewing = ref({ fullscreen: true, keepAwake: true, showStatistics: false });
 async function refresh() {
   if (busy.value) return;
   busy.value = true;
   error.value = "";
-  try { [state.value, sender.value] = await Promise.all([props.api.getDisplayReceiverState(), props.api.getDisplaySenderState()]); }
+  try {
+    [state.value, sender.value] = await Promise.all([props.api.getDisplayReceiverState(), props.api.getDisplaySenderState()]);
+    if (state.value?.viewingOptions) viewing.value = { ...state.value.viewingOptions };
+  }
   catch (failure) { state.value = null; sender.value = null; error.value = String(failure); }
   finally { busy.value = false; }
 }
 async function open() {
   busy.value = true;
   error.value = "";
-  try { await props.api.openDisplayReceiver(); }
+  try { await props.api.openDisplayReceiver(viewing.value); }
   catch (failure) { error.value = String(failure); }
   finally { busy.value = false; }
 }
@@ -55,6 +60,9 @@ onUnmounted(() => {
 <template>
   <section class="info-panel display-receiver" aria-labelledby="display-receiver-heading">
     <h2 id="display-receiver-heading">显示共享</h2>
+    <DisplayUsePanel :api="api" />
+    <details>
+    <summary>旧版显示连接与诊断（不用于节点一键共享）</summary>
     <template v-if="sender">
       <h3>共享到远端屏幕</h3>
       <p>Windows 后台服务负责显示运行，关闭本界面不会停止共享。此控制仅影响显示，不影响音频。</p>
@@ -65,7 +73,7 @@ onUnmounted(() => {
         <button type="button" :disabled="busy || !displaySenderCanStart(sender)" @click="controlSender(true)">启动显示共享</button>
         <button type="button" :disabled="busy || !displaySenderCanStop(sender)" @click="controlSender(false)">停止显示共享</button>
       </div>
-      <p v-if="sender.problemCode">{{ sender.problemCode }}</p>
+      <p v-if="sender.problemCode" role="alert">{{ displayProblemHint(sender.problemCode) }}<br>{{ sender.problemCode }}</p>
     </template>
     <template v-if="state">
       <h3>在本机接收画面</h3>
@@ -76,16 +84,24 @@ onUnmounted(() => {
         <dt>原生接收组件</dt><dd>{{ state.nativeClientAvailable ? "已加载" : "尚未打包或 ABI 不兼容" }}</dd>
       </dl>
       <p v-if="!state.canOpen">请先完成显示连接配置，并确保所选传输的组件已就绪。本状态仅检查启动前提，不代表已经连接或成功呈现画面。</p>
+      <fieldset :disabled="busy">
+        <legend>本机观看设置（下次打开生效）</legend>
+        <label><input v-model="viewing.fullscreen" type="checkbox"> 全屏显示，滑动屏幕边缘可唤出系统导航</label>
+        <label><input v-model="viewing.keepAwake" type="checkbox"> 接收画面时保持屏幕亮起</label>
+        <label><input v-model="viewing.showStatistics" type="checkbox"> 显示分辨率、呈现帧率及累计帧数</label>
+      </fieldset>
+      <p>画面保持原始比例。以上为本机观看选项，不改变远端分辨率、帧率或码率。退出接收页不会停止 Windows 扩展屏，请在发送端停止共享以恢复桌面。</p>
       <div class="display-actions">
         <button type="button" :disabled="busy" @click="importProvisioning">导入显示连接包</button>
         <button type="button" :disabled="busy || !state.canOpen" @click="open">打开显示画面</button>
       </div>
       <p class="gamepad-lab__note">连接包由可信 Windows 节点生成，通过系统文件选择器导入；证书和私钥不会进入网页表单。</p>
-      <p v-if="state.problemCode" class="gamepad-lab__note">{{ state.problemCode }}</p>
+      <p v-if="state.problemCode" class="gamepad-lab__note">{{ displayProblemHint(state.problemCode) }}<br>{{ state.problemCode }}</p>
     </template>
     <p v-else-if="!sender && !busy && !error">此后端未提供真实显示控制；模拟界面不会启动硬件共享。</p>
     <button type="button" class="ghost-button" :disabled="busy" @click="refresh">刷新显示状态</button>
     <p v-if="error" role="alert">{{ error }}</p>
+    </details>
   </section>
 </template>
 
@@ -95,4 +111,6 @@ dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.4rem 1rem
 dd { margin: 0; overflow-wrap: anywhere; }
 button { justify-self: start; }
 .display-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+fieldset { display: grid; gap: 0.75rem; min-width: 0; }
+label { display: flex; align-items: start; gap: 0.5rem; }
 </style>

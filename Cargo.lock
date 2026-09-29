@@ -455,6 +455,7 @@ dependencies = [
 name = "capyio-desktop"
 version = "0.1.0"
 dependencies = [
+ "capyio-audio",
  "capyio-audio-share-adapter",
  "capyio-control-credentials",
  "capyio-control-host",
@@ -520,6 +521,8 @@ dependencies = [
 name = "capyio-display-engine-host"
 version = "0.1.0"
 dependencies = [
+ "capyio-control-tls",
+ "capyio-core",
  "capyio-display-stream-adapter",
  "capyio-display-tls",
  "capyio-windows-display",
@@ -859,6 +862,7 @@ dependencies = [
 name = "capyio-windows-service"
 version = "0.1.0"
 dependencies = [
+ "capyio-audio",
  "capyio-audio-share-adapter",
  "capyio-core",
  "capyio-display",

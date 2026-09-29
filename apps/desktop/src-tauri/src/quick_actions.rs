@@ -804,7 +804,11 @@ mod tests {
             state: BrokerServiceState::Active,
             generation: 1,
             receiver_present: false,
+            produced_frames: None,
+            consumed_frames: None,
             problem_code: None,
+            local_endpoint: None,
+            peer_endpoint: None,
         };
         assert_eq!(
             service_receiver_presence(&snapshot),
@@ -832,7 +836,11 @@ mod tests {
                     state,
                     generation: 1,
                     receiver_present,
+                    produced_frames: None,
+                    consumed_frames: None,
                     problem_code: None,
+                    local_endpoint: None,
+                    peer_endpoint: None,
                 };
                 let expected = if matches!(
                     state,

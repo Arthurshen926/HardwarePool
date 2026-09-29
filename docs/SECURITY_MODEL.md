@@ -1,5 +1,21 @@
 # CapyIO Security Model
 
+ADR 1505's display workflow reuses paired control TLS for bounded launch/ACK
+material. This never goes through WebView or diagnostic logs. Local resource
+consent remains independent at both endpoints. The requester-SID Windows service
+owns the worker, accepts only typed parameters and keeps a finite renewable
+generation-bound deadline. No node private key is copied to LocalSystem. Ready
+means worker-start acknowledgement; Active requires receiver frame evidence.
+This does not broaden the existing GameStream adapter's media security claims.
+
+ADR 1503 binds the existing C23 camera lab worker to an authenticated control
+Route with resource consent, endpoint leases, expected Stream/epoch and finite
+child lifetime. The control owner stops capture/receiver/projection on revocation
+or disconnect; only published decoded frames mark Windows Active. The old fixed
+camera broker pipe, driver boundary and trusted-lab IP restrictions are unchanged.
+This does not authenticate or encrypt CAVC records; production network use remains
+out of scope. No new Android permission is added by this handoff.
+
 ADR 1484's Windows inbound listener is scoped to an explicitly selected active
 paired Node and local IP/port. It loads the current user's DPAPI credential,
 pins the exact peer leaf, checks the fresh Session binding and does not treat
@@ -317,6 +333,19 @@ deadlines. No request can change executable paths, bind addresses, ports or
 endpoint identity. Any interactive user can currently control the machine-wide
 Route, so multi-user authorization remains unresolved release work.
 
+ADR 1501 is an accepted, opt-in exception only on a separate SID-scoped native
+audio Route pipe, never on ADR 0034's all-interactive-user pipe. Administrator
+launch configuration chooses the principal and pinned native worker executables.
+That principal's Node Runtime is trusted to check authenticated Session, resource
+consent, catalog and leases; caller-supplied Route JSON is not cryptographic proof.
+The service checks direction, fixed PCM preset, binding, finite grant and endpoints,
+and bounds owner liveness with a 15-second renewable monotonic lease. Requests
+cannot change executables, SIDs, devices or persistent configuration. Dynamic
+endpoints belong only to one worker launch. Legacy operations cannot change a
+Route-owned worker. The desktop handoff is restricted to the explicitly approved
+Windows/Y700 lab endpoints; it does not encrypt native UDP or claim production
+security. Broader endpoint policy and real-device validation remain release work.
+
 ADR 1426 adds an opt-in display configuration path only to trusted service
 launch arguments, not to that interactive-user pipe. The existing bounded,
 closed display configuration loader and hash-verified worker boundary remain
@@ -347,8 +376,9 @@ does not authenticate the Android peer or encrypt MicYou traffic.
 
 ADR 0047 adds a separate native microphone mode to the same privileged Broker.
 Its executable and literal local/peer UDP endpoints remain administrator-set
-service configuration and cannot be supplied through the control pipe or
-WebView. The child accepts only one fixed common-packet binding and explicit
+service configuration and cannot be supplied through the legacy control pipe or
+WebView. ADR 1501's separate principal-bound handoff is the sole dynamic Route
+exception described above. The legacy child accepts one fixed common-packet binding and explicit
 peer, but ADR 0044 still provides no authentication, confidentiality, integrity,
 replay protection or downgrade binding. Explicit peer filtering is not peer
 identity. The capture ring is SPSC, so the native receiver and MicYou ingress

@@ -14,12 +14,21 @@ use capyio_native_audio_lan::{
 use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
+mod audio_route_control;
+#[cfg(windows)]
+pub use audio_route_control::{
+    AudioRouteDirection, AudioRouteKey, AudioRouteOperation, AudioRouteServiceClient,
+    AudioRouteSnapshot, AudioRouteStart, ControlledAudioRoutes,
+};
+
+#[cfg(windows)]
 mod camera_control;
 #[cfg(windows)]
 mod control;
 #[cfg(windows)]
 mod local_pipe;
 mod microphone;
+pub mod display_worker_failure;
 #[cfg(windows)]
 mod microphone_control;
 
@@ -38,6 +47,8 @@ pub use display_host::android_gamestream_properties_from_single_display_config;
 #[cfg(windows)]
 pub use display_runtime::{DisplayExecutionSnapshot, DisplayExecutionState, DisplayServiceRuntime};
 #[cfg(windows)]
+pub use display_runtime::{DisplayPeerLaunchRequest, DisplayPeerLaunchPrepared};
+#[cfg(windows)]
 mod display_route;
 #[cfg(windows)]
 mod display_session;
@@ -46,7 +57,7 @@ mod display_worker;
 
 #[cfg(windows)]
 pub use display_host::{
-    DisplayServiceHost, LoadedDisplayServiceConfig, LoadedSingleDisplayServiceConfig,
+    DisplayServiceHost, DisplaySessionSettings, LoadedDisplayServiceConfig, LoadedSingleDisplayServiceConfig,
     SingleDisplayServiceHost, SingleDisplaySnapshot, SingleDisplayState, SingleDisplayStatusHandle,
     load_display_service_config, load_single_display_service_config,
 };
@@ -117,6 +128,7 @@ pub struct ServiceConfig {
     pub console_run_for: Option<Duration>,
     pub single_display_config: Option<PathBuf>,
     pub display_control_user_sid: Option<String>,
+    pub audio_route_control_user_sid: Option<String>,
 }
 
 impl ServiceConfig {
@@ -142,9 +154,23 @@ impl ServiceConfig {
         let mut console_run_for = None;
         let mut single_display_config = None;
         let mut display_control_user_sid = None;
+        let mut audio_route_control_user_sid = None;
 
         while let Some(argument) = arguments.next() {
             match argument.as_str() {
+                "--audio-route-control-user-sid" => {
+                    let sid = next_value(&mut arguments, "--audio-route-control-user-sid")?;
+                    if audio_route_control_user_sid.is_some()
+                        || sid.len() > 184
+                        || !sid.starts_with("S-1-")
+                        || !sid
+                            .bytes()
+                            .all(|b| b == b'S' || b == b'-' || b.is_ascii_digit())
+                    {
+                        return Err(ConfigError::InvalidMode);
+                    }
+                    audio_route_control_user_sid = Some(sid);
+                }
                 "--display-control-user-sid" => {
                     let sid = next_value(&mut arguments, "--display-control-user-sid")?;
                     if display_control_user_sid.is_some()
@@ -340,6 +366,11 @@ impl ServiceConfig {
                 }
             }
         }
+        if audio_route_control_user_sid.is_some()
+            && (mode != ServiceBrokerMode::NativeSpeaker || native_microphone.is_none() || console)
+        {
+            return Err(ConfigError::InvalidMode);
+        }
         Ok(Self {
             mode,
             broker_executable,
@@ -351,6 +382,7 @@ impl ServiceConfig {
             console_run_for,
             single_display_config,
             display_control_user_sid,
+            audio_route_control_user_sid,
         })
     }
 
@@ -388,6 +420,11 @@ impl ServiceConfig {
                     Ok(ServiceBrokerProcess::NativeAudio(NativeAudioSupervisor {
                         speaker,
                         microphone,
+                        microphone_local: self.native_microphone.as_ref().unwrap().local,
+                        microphone_peer: self.native_microphone.as_ref().unwrap().peer,
+                        microphone_generation: 0,
+                        microphone_problem: None,
+                        route_owned: [false; 2],
                     }))
                 } else {
                     Ok(ServiceBrokerProcess::NativeSpeaker(speaker))
@@ -517,9 +554,20 @@ pub struct BrokerServiceSnapshot {
     pub generation: u64,
     pub receiver_present: bool,
     pub problem_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_endpoint: Option<SocketAddrV4>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_endpoint: Option<SocketAddrV4>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub produced_frames: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumed_frames: Option<u64>,
 }
 
 pub trait BrokerProcess {
+    fn native_microphone(&mut self, _start: Option<bool>) -> Result<BrokerServiceSnapshot, String> {
+        Err("CAPY.WINDOWS_SERVICE.NATIVE_MICROPHONE_UNAVAILABLE".to_owned())
+    }
     fn start(&mut self) -> Result<(), &'static str>;
     fn running(&mut self) -> Result<bool, String>;
     fn activation_ready(&mut self) -> Result<bool, String> {
@@ -571,15 +619,24 @@ pub enum ServiceBrokerProcess {
 pub struct NativeAudioSupervisor {
     speaker: NativeSpeakerSupervisor,
     microphone: NativeMicrophoneSupervisor,
+    microphone_local: SocketAddrV4,
+    microphone_peer: SocketAddrV4,
+    microphone_generation: u64,
+    microphone_problem: Option<String>,
+    // Mic, speaker. The old IU pipe cannot start/stop a SID-owned Route worker.
+    route_owned: [bool; 2],
 }
 
 trait NativeStartChild {
+    #[cfg(test)]
     fn start_child(&mut self) -> Result<(), NativeSpeakerSupervisorError>;
     fn running_child(&mut self) -> Result<bool, NativeSpeakerSupervisorError>;
+    #[cfg(test)]
     fn stop_child(&mut self) -> Result<(), NativeSpeakerSupervisorError>;
 }
 
 impl NativeStartChild for NativeSpeakerSupervisor {
+    #[cfg(test)]
     fn start_child(&mut self) -> Result<(), NativeSpeakerSupervisorError> {
         self.start().map(|_| ())
     }
@@ -589,12 +646,14 @@ impl NativeStartChild for NativeSpeakerSupervisor {
             .map(|status| matches!(status, NativeSpeakerSupervisorStatus::Running { .. }))
     }
 
+    #[cfg(test)]
     fn stop_child(&mut self) -> Result<(), NativeSpeakerSupervisorError> {
         self.stop()
     }
 }
 
 impl NativeStartChild for NativeMicrophoneSupervisor {
+    #[cfg(test)]
     fn start_child(&mut self) -> Result<(), NativeSpeakerSupervisorError> {
         self.start().map(|_| ())
     }
@@ -604,17 +663,20 @@ impl NativeStartChild for NativeMicrophoneSupervisor {
             .map(|status| matches!(status, NativeSpeakerSupervisorStatus::Running { .. }))
     }
 
+    #[cfg(test)]
     fn stop_child(&mut self) -> Result<(), NativeSpeakerSupervisorError> {
         self.stop()
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct NativePairHealth {
     speaker_running: bool,
     microphone_running: bool,
 }
 
+#[cfg(test)]
 impl NativePairHealth {
     fn any_running(self) -> bool {
         self.speaker_running || self.microphone_running
@@ -625,6 +687,7 @@ impl NativePairHealth {
     }
 }
 
+#[cfg(test)]
 fn native_pair_health(
     speaker: &mut impl NativeStartChild,
     microphone: &mut impl NativeStartChild,
@@ -637,6 +700,7 @@ fn native_pair_health(
     })
 }
 
+#[cfg(test)]
 fn start_native_pair(
     speaker: &mut impl NativeStartChild,
     microphone: &mut impl NativeStartChild,
@@ -651,28 +715,93 @@ fn start_native_pair(
 
 impl NativeAudioSupervisor {
     fn start(&mut self) -> Result<(), NativeSpeakerSupervisorError> {
-        start_native_pair(&mut self.speaker, &mut self.microphone)
+        self.speaker.start().map(|_| ())
     }
 
     fn running_any(&mut self) -> Result<bool, NativeSpeakerSupervisorError> {
-        native_pair_health(&mut self.speaker, &mut self.microphone)
-            .map(NativePairHealth::any_running)
+        self.speaker.running_child()
     }
 
     fn all_running(&mut self) -> Result<bool, NativeSpeakerSupervisorError> {
-        native_pair_health(&mut self.speaker, &mut self.microphone)
-            .map(NativePairHealth::all_running)
+        self.speaker.running_child()
     }
 
     fn stop(&mut self) -> Result<(), NativeSpeakerSupervisorError> {
-        let microphone = self.microphone.stop();
-        let speaker = self.speaker.stop();
-        microphone.and(speaker)
+        self.speaker.stop()
     }
 }
 
 impl BrokerProcess for ServiceBrokerProcess {
+    fn native_microphone(&mut self, start: Option<bool>) -> Result<BrokerServiceSnapshot, String> {
+        let Self::NativeAudio(process) = self else {
+            return Err("CAPY.WINDOWS_SERVICE.NATIVE_MICROPHONE_UNAVAILABLE".to_owned());
+        };
+        if start.is_some() && process.route_owned[0] {
+            return Err("CAPY.AUDIO_ROUTE.OWNED".into());
+        }
+        if let Some(start) = start {
+            if start {
+                if !process
+                    .microphone
+                    .running_child()
+                    .map_err(|error| error.to_string())?
+                {
+                    process.microphone_generation = process
+                        .microphone_generation
+                        .checked_add(1)
+                        .ok_or_else(|| "CAPY.WINDOWS_SERVICE.GENERATION_EXHAUSTED".to_owned())?;
+                    process.microphone_problem = None;
+                    if let Err(code) = map_native_start(process.microphone.start().map(|_| ())) {
+                        process.microphone_problem = Some(code.to_owned());
+                        return Err(code.to_owned());
+                    }
+                }
+            } else {
+                process
+                    .microphone
+                    .stop()
+                    .map_err(|error| error.to_string())?;
+                process.microphone_problem = None;
+            }
+        }
+        let status = process
+            .microphone
+            .status()
+            .map_err(|error| error.to_string())?;
+        if matches!(status, NativeSpeakerSupervisorStatus::Exited { .. })
+            && process.microphone_problem.is_none()
+        {
+            process.microphone_problem =
+                Some("CAPY.WINDOWS_SERVICE.NATIVE_MICROPHONE_EXITED".to_owned());
+        }
+        #[cfg(windows)]
+        let metrics = capyio_windows_capture_ring::CaptureRingObserver::attach()
+            .ok()
+            .map(|observer| observer.metrics());
+        #[cfg(not(windows))]
+        let metrics: Option<capyio_windows_capture_ring::CaptureRingMetrics> = None;
+        Ok(BrokerServiceSnapshot {
+            schema_version: 1,
+            state: match status {
+                NativeSpeakerSupervisorStatus::Running { .. } => BrokerServiceState::Active,
+                NativeSpeakerSupervisorStatus::Stopped if process.microphone_problem.is_none() => {
+                    BrokerServiceState::Stopped
+                }
+                _ => BrokerServiceState::Failed,
+            },
+            generation: process.microphone_generation,
+            receiver_present: false,
+            problem_code: process.microphone_problem.clone(),
+            local_endpoint: Some(process.microphone_local),
+            peer_endpoint: Some(process.microphone_peer),
+            produced_frames: metrics.as_ref().map(|value| value.produced_frames),
+            consumed_frames: metrics.as_ref().map(|value| value.consumed_frames),
+        })
+    }
     fn start(&mut self) -> Result<(), &'static str> {
+        if matches!(self, Self::NativeAudio(process) if process.route_owned[1]) {
+            return Err("CAPY.AUDIO_ROUTE.OWNED");
+        }
         match self {
             Self::AudioShareCompatibility(process) => BrokerProcess::start(process),
             Self::NativeSpeaker(process) => map_native_start(process.start().map(|_| ())),
@@ -714,6 +843,9 @@ impl BrokerProcess for ServiceBrokerProcess {
     }
 
     fn stop(&mut self) -> Result<(), String> {
+        if matches!(self, Self::NativeAudio(process) if process.route_owned[1]) {
+            return Err("CAPY.AUDIO_ROUTE.OWNED".into());
+        }
         match self {
             Self::AudioShareCompatibility(process) => BrokerProcess::stop(process),
             Self::NativeSpeaker(process) => process.stop().map_err(|error| error.to_string()),
@@ -895,6 +1027,10 @@ impl<P: BrokerProcess> BrokerServiceRuntime<P> {
             generation: self.generation,
             receiver_present: self.receiver_present,
             problem_code: self.problem_code.map(str::to_owned),
+            local_endpoint: None,
+            peer_endpoint: None,
+            produced_frames: None,
+            consumed_frames: None,
         }
     }
 

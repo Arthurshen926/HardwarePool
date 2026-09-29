@@ -83,6 +83,8 @@ final class MicrophoneSourceAdapter implements AudioPlatformAdapter {
     synchronized boolean configure(NativeLanMicrophoneSessionConfig next, Runnable persist) {
         if (worker != null || running.get()) return false;
         persist.run();
+        if (reservedRouteSocket != null) reservedRouteSocket.close();
+        reservedRouteSocket = null;
         if (routeGuard != null) routeGuard.revoke();
         config = next;
         routeGuard = null;
@@ -92,16 +94,32 @@ final class MicrophoneSourceAdapter implements AudioPlatformAdapter {
     /** Internal handoff only: caller owns current consent, Session and Port leases. */
     synchronized boolean configureRoute(NativeLanMicrophoneSessionConfig next,
             NativeLanRouteGuard guard) {
+        return configureRoute(next, guard, null);
+    }
+
+    private java.net.DatagramSocket reservedRouteSocket;
+
+    synchronized boolean configureRoute(NativeLanMicrophoneSessionConfig next,
+            NativeLanRouteGuard guard, java.net.DatagramSocket socket) {
         if (worker != null || running.get() || next == null || guard == null || guard == routeGuard
                 || !guard.isLive() || !next.binding.matches(guard.route.binding)) return false;
         if (routeGuard != null) routeGuard.revoke();
         config = next;
         routeGuard = guard;
+        reservedRouteSocket = socket;
         return true;
+    }
+
+    private synchronized java.net.DatagramSocket takeRouteSocket() {
+        java.net.DatagramSocket socket = reservedRouteSocket;
+        reservedRouteSocket = null;
+        return socket;
     }
 
     @Override
     public void stop(long generation) {
+        java.net.DatagramSocket reserved = takeRouteSocket();
+        if (reserved != null) reserved.close();
         completionGeneration.set(generation);
         running.set(false);
         NativeLanRouteGuard guard = routeGuard;
@@ -177,11 +195,12 @@ final class MicrophoneSourceAdapter implements AudioPlatformAdapter {
 
             NativeLanPacketQueue queue = new NativeLanPacketQueue(
                     config.binding, PACKET_QUEUE_CAPACITY, PACKET_QUEUE_BYTES);
-            NativeLanUdpEndpoint endpoint = NativeLanUdpEndpoint.bind(
+            java.net.DatagramSocket reserved = takeRouteSocket();
+            NativeLanUdpEndpoint endpoint = reserved == null ? NativeLanUdpEndpoint.bind(
                     config.localAddress,
                     config.peerAddress,
                     config.binding,
-                    SOCKET_TIMEOUT_MILLIS);
+                    SOCKET_TIMEOUT_MILLIS) : new NativeLanUdpEndpoint(reserved, config.peerAddress, config.binding, SOCKET_TIMEOUT_MILLIS);
             NativeLanPcmPacketizer packetizer = new NativeLanPcmPacketizer(
                     config.binding,
                     queue,

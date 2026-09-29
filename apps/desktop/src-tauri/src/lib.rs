@@ -51,10 +51,18 @@ mod control_exchange;
 mod desktop_identity;
 mod diagnostics;
 mod display_control;
+mod display_workflow;
 mod gamepad_lab;
+mod haptics_data;
+mod controller_settings;
+mod controller_workflow;
+mod controller_permission;
+mod controller_control;
 mod microphone_quick_action;
 pub mod micyou_runtime;
 mod native_audio_route;
+mod camera_route;
+mod remote_resource_contract;
 mod network_interfaces;
 mod paired_control_listener;
 mod pairing_enrollment;
@@ -166,12 +174,7 @@ pub fn verify_paired_control_endpoint_cli(
         .map_err(|error| error.to_string())?;
     link.send_heartbeat(1, false)
         .map_err(|error| error.to_string())?;
-    let heartbeat = link
-        .receive_heartbeat()
-        .map_err(|error| error.to_string())?;
-    if !heartbeat.acknowledgement || heartbeat.sequence != 1 {
-        return Err("peer heartbeat acknowledgement is invalid".to_owned());
-    }
+    receive_probe_heartbeat(|| link.receive_control_message().map_err(|error| error.to_string()))?;
     let count = node
         .runtime
         .snapshot()
@@ -364,6 +367,8 @@ fn verify_paired_route_endpoint(
             &node,
             capability_id,
             real_data.then_some(&plan),
+            None,
+            None,
         ) {
             Ok(Some(started)) => break started,
             Ok(None) => {
@@ -467,7 +472,7 @@ struct AppState {
     audio_share: Arc<Mutex<AudioShareQuickAction>>,
     microphone: Arc<Mutex<MicrophoneQuickAction>>,
     audio_worker: AudioQuickActionWorker,
-    android_receivers: Mutex<android_receivers::AndroidReceiverActions>,
+    android_receivers: Arc<Mutex<android_receivers::AndroidReceiverActions>>,
 }
 
 /// Process-owned Node state. `DemoLab` is only a deterministic bootstrap source;
@@ -768,7 +773,7 @@ impl Drop for AppState {
         {
             microphone.shutdown(&mut node.runtime);
         }
-        if let Ok(receivers) = self.android_receivers.get_mut() {
+        if let Ok(mut receivers) = self.android_receivers.lock() {
             receivers.shutdown();
         }
     }
@@ -792,6 +797,8 @@ struct PairedListenerController {
 }
 
 struct PairedListenerContext {
+    gamepad_lab: Arc<Mutex<GamepadLab>>,
+    android_receivers: Arc<Mutex<android_receivers::AndroidReceiverActions>>,
     node: Arc<Mutex<DesktopNodeState>>,
     control_plane: Arc<Mutex<DesktopControlPlaneState>>,
     links: Arc<Mutex<BTreeMap<NodeId, ControlLinkController>>>,
@@ -806,6 +813,11 @@ impl PairedListenerController {
 }
 
 enum ControlLinkCommand {
+    StartDisplay { selection: capyio_protocol::v1::DisplayStreamSelection, automatic: bool, reply: mpsc::Sender<Result<(), String>> },
+    StopDisplay { reply: mpsc::Sender<Result<(), String>> },
+    StartController { mode: controller_workflow::ControllerMode, reply: mpsc::Sender<Result<(), String>> },
+    StopController { reply: mpsc::Sender<Result<(), String>> },
+    ResolveController { route: RouteId, allow: bool, remember: bool, reply: mpsc::Sender<Result<(), String>> },
     Publish,
     StartRemoteCapability {
         capability_id: CapabilityId,
@@ -884,21 +896,58 @@ fn receive_route_status_details_for(
                 link.send_heartbeat(heartbeat.sequence, true)
                     .map_err(|error| error.to_string())?;
             }
+            ReceivedControlMessage::ControllerSettingsState(value) => {
+                controller_settings::received(&link.peer_node_id().to_string(), &link.session_id().to_string(), value);
+            }
+            ReceivedControlMessage::RouteStatus(status) => {
+                control_exchange::apply_intervening_route(link, node, &status)?;
+            }
+            ReceivedControlMessage::DisplaySessionControl(value) => {
+                display_workflow::defer_message(link.session_id(), value)?;
+            }
             _ => return Err("peer returned an unexpected Route control message".to_owned()),
         }
     }
     Err("peer Route response limit exceeded".to_owned())
 }
 
-type StartedRemoteRoute = (RouteId, PortRef, Option<touchpad_data::TouchpadDataWorker>);
+enum ResourceDataWorker {
+    Touchpad(touchpad_data::TouchpadDataWorker),
+    Haptics(haptics_data::HapticsDataWorker),
+}
+impl ResourceDataWorker {
+    fn is_finished(&self) -> bool { match self {
+        Self::Touchpad(worker) => worker.is_finished(), Self::Haptics(worker) => worker.is_finished(),
+    } }
+}
+type StartedRemoteRoute = (RouteId, PortRef, Option<ResourceDataWorker>);
 
 fn start_remote_capability_route_with_data(
     link: &mut CatalogControlLink,
     node: &Arc<Mutex<DesktopNodeState>>,
     capability_id: CapabilityId,
     dial: Option<&ResolvedControlDial>,
+    gamepad: Option<&Arc<Mutex<GamepadLab>>>,
+    selected: Option<&Arc<Mutex<BTreeSet<CapabilityId>>>>,
 ) -> Result<Option<StartedRemoteRoute>, String> {
     let request_time = unix_now_ms()?;
+    let reverse_haptics = node.lock().map_err(|_| "Node lock poisoned")?.runtime.snapshot().peers.iter()
+        .find(|peer| peer.id == link.peer_node_id()).and_then(|peer| peer.capabilities.get(&capability_id))
+        .is_some_and(|cap| cap.class == CapabilityClass::Haptics && cap.ports.values().any(|port|
+            port.direction == PortDirection::Sink && port.profile == capyio_core::ProfileId::haptics_feedback_v1()));
+    if reverse_haptics {
+        if gamepad.ok_or("振动需要桌面手柄宿主")?.lock().map_err(|_| "gamepad lock poisoned")?.feedback_motors().is_none() {
+            return Err("请先启动 DS4 或 Xbox 手柄，再申请游戏振动".into());
+        }
+        let outgoing = {
+            let mut node = node.lock().map_err(|_| "Node lock poisoned")?;
+            haptics_data::install_catalog(&mut node.runtime)?;
+            let mut selected = selected.ok_or("振动 Source 发布上下文缺失")?.lock().map_err(|_| "publication lock poisoned")?;
+            selected.insert(CapabilityId::from_str(haptics_data::CAPABILITY).map_err(|e| e.to_string())?);
+            link.prepare_catalog(&node.runtime, &selected).map_err(|e| e.to_string())?
+        };
+        link.send_catalog(outgoing).map_err(|e| e.to_string())?;
+    }
     let (route, remote_port) = {
         let mut node = node
             .lock()
@@ -916,7 +965,7 @@ fn start_remote_capability_route_with_data(
         let source = capability
             .ports
             .values()
-            .find(|port| port.direction == PortDirection::Source)
+            .find(|port| port.direction == if reverse_haptics { PortDirection::Sink } else { PortDirection::Source })
             .ok_or_else(|| "selected remote Capability has no Source Port".to_owned())?;
         native_audio_route::require_product_data_path(&source.profile)?;
         if source.profile == capyio_core::ProfileId::touchpad_frames_v1() && dial.is_some() {
@@ -938,7 +987,7 @@ fn start_remote_capability_route_with_data(
                     .map(move |port| (capability.id, port))
             })
             .find(|(_, port)| {
-                port.direction == PortDirection::Sink
+                port.direction == if reverse_haptics { PortDirection::Source } else { PortDirection::Sink }
                     && port.profile == source.profile
                     && port.interoperability_mode == source.interoperability_mode
                     && port
@@ -964,9 +1013,10 @@ fn start_remote_capability_route_with_data(
                     source.profile.name, source.profile.major
                 )
             })?;
+        let (route_source, route_sink) = if reverse_haptics { (local_port, remote_port) } else { (remote_port, local_port) };
         let mut last_error = None;
         let mut route_id = snapshot.routes.iter().find(|route| {
-            route.session_id == link.session_id() && route.source == remote_port && route.sink == local_port
+            route.session_id == link.session_id() && route.source == route_source && route.sink == route_sink
                 && route.state == RouteState::Draft
                 && matches!(route.authorization, AuthorizationState::Pending | AuthorizationState::Authorized { .. })
                 && !matches!(route.authorization, AuthorizationState::Authorized { expires_at_ms: Some(expiry) } if expiry <= request_time.saturating_add(1_000))
@@ -981,7 +1031,7 @@ fn start_remote_capability_route_with_data(
             }
             match node
                 .runtime
-                .create_route(link.session_id(), remote_port, local_port, backend)
+                .create_route(link.session_id(), route_source, route_sink, backend)
             {
                 Ok(created) => {
                     route_id = Some(created);
@@ -1035,18 +1085,26 @@ fn start_remote_capability_route_with_data(
         .map_err(|error| error.to_string())?;
     let status = receive_route_status_details_for(link, node, route.id)?;
     let remote = status.route;
+    if let Some(offer) = status.haptics_data {
+        let worker = haptics_data::start(node.clone(), gamepad.ok_or("gamepad host missing")?.clone(),
+            dial.ok_or("haptics data requires a paired endpoint")?, link.tls_binding(), remote, offer);
+        return match worker {
+            Ok(worker) => Ok(Some((route.id, remote_port, Some(ResourceDataWorker::Haptics(worker))))),
+            Err(error) => { let _ = stop_remote_capability_route(link, node, route.id, remote_port); Err(error) }
+        };
+    }
     if let Some(offer) = status.touchpad_data {
         let dial = dial.ok_or("触控板返回真实数据端口；当前诊断模式不会打开输入设备")?;
         let worker = touchpad_data::start(node.clone(), dial, link.tls_binding(), remote, offer);
         return match worker {
-            Ok(worker) => Ok(Some((route.id, remote_port, Some(worker)))),
+            Ok(worker) => Ok(Some((route.id, remote_port, Some(ResourceDataWorker::Touchpad(worker))))),
             Err(error) => {
                 let _ = stop_remote_capability_route(link, node, route.id, remote_port);
                 Err(error)
             }
         };
     }
-    if route.profile == capyio_core::ProfileId::touchpad_frames_v1() {
+    if route.profile == capyio_core::ProfileId::touchpad_frames_v1() || reverse_haptics {
         let _ = stop_remote_capability_route(link, node, route.id, remote_port);
         return Err(
             "对端没有返回加密触控数据端点，请更新两端软件；未将逻辑连接当作输入就绪。".into(),
@@ -1113,6 +1171,52 @@ fn cancel_pending_remote_route(
     Ok(())
 }
 
+#[tauri::command]
+fn get_controller_use(state: State<'_, AppState>) -> Result<Option<controller_workflow::UiControllerUse>, String> {
+    Ok(state.gamepad_lab.lock().map_err(|_| "gamepad lock poisoned")?.workflow.snapshot())
+}
+
+#[tauri::command]
+fn start_controller_use(state: State<'_, AppState>, peer_node_id: String, mode: controller_workflow::ControllerMode) -> Result<(), String> {
+    let peer = NodeId::from_str(&peer_node_id).map_err(|e| e.to_string())?;
+    let (reply, receive) = mpsc::channel();
+    {
+        let links = state.control_links.lock().map_err(|_| "control links lock poisoned")?;
+        let link = links.get(&peer).filter(|link| link.active.load(Ordering::Acquire)).ok_or("请先连接已信任节点")?;
+        link.commands.try_send(ControlLinkCommand::StartController { mode, reply }).map_err(|_| "控制连接正忙，请稍后重试")?;
+    }
+    receive.recv_timeout(Duration::from_secs(20)).map_err(|_| "手柄启动请求超时")?
+}
+
+#[tauri::command]
+fn stop_controller_use(state: State<'_, AppState>) -> Result<(), String> {
+    let peer = state.gamepad_lab.lock().map_err(|_| "gamepad lock poisoned")?.workflow.peer();
+    let Some(peer) = peer else { return Ok(()) };
+    let (reply, receive) = mpsc::channel();
+    {
+        let links = state.control_links.lock().map_err(|_| "control links lock poisoned")?;
+        let link = links.get(&peer).filter(|link| link.active.load(Ordering::Acquire)).ok_or("节点已断开，后台会清理手柄")?;
+        link.commands.try_send(ControlLinkCommand::StopController { reply }).map_err(|_| "控制连接正忙，请稍后重试")?;
+    }
+    receive.recv_timeout(Duration::from_secs(20)).map_err(|_| "手柄停止请求超时")?
+}
+
+#[tauri::command]
+fn get_resource_requests() -> Result<Vec<controller_control::ResourceRequest>, String> { controller_control::pending() }
+
+#[tauri::command]
+fn resolve_resource_request(state: State<'_, AppState>, route_id: String, allow: bool, remember: bool) -> Result<(), String> {
+    let route = RouteId::from_str(&route_id).map_err(|e| e.to_string())?;
+    let request = controller_control::pending()?.into_iter().find(|r| r.route_id == route).ok_or("资源请求已结束")?;
+    let (reply, receive) = mpsc::channel();
+    {
+        let links = state.control_links.lock().map_err(|_| "control links lock poisoned")?;
+        let link = links.get(&request.peer_node_id).ok_or("节点已断开")?;
+        link.commands.try_send(ControlLinkCommand::ResolveController { route, allow, remember, reply }).map_err(|_| "控制连接正忙，请稍后重试")?;
+    }
+    receive.recv_timeout(Duration::from_secs(20)).map_err(|_| "资源授权请求超时")?
+}
+
 fn unix_now_ms() -> Result<u64, String> {
     let value = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1128,6 +1232,8 @@ impl ControlLinkController {
         control_plane: Arc<Mutex<DesktopControlPlaneState>>,
         local_shared_capabilities: Arc<Mutex<BTreeSet<CapabilityId>>>,
         dial: ResolvedControlDial,
+        gamepad_lab: Arc<Mutex<GamepadLab>>,
+        android_receivers: Arc<Mutex<android_receivers::AndroidReceiverActions>>,
     ) -> Result<Self, String> {
         let active = Arc::new(AtomicBool::new(true));
         let worker_active = Arc::clone(&active);
@@ -1139,10 +1245,108 @@ impl ControlLinkController {
                 let mut outcome = Ok(());
                 let mut managed_routes = BTreeMap::<CapabilityId, (RouteId, PortRef)>::new();
                 let mut data_workers =
-                    BTreeMap::<CapabilityId, touchpad_data::TouchpadDataWorker>::new();
+                    BTreeMap::<CapabilityId, ResourceDataWorker>::new();
                 let mut pending_routes = BTreeMap::<CapabilityId, (RouteId, Instant)>::new();
                 let mut next_renewal = Instant::now() + touchpad_lease::RENEW_INTERVAL;
+                let mut advertised_controller = None;
+                let mut controller_endpoint_announced = false;
+                let mut controller = controller_control::Coordinator::default();
+                let mut audio = native_audio_route::Coordinator::default();
+                let mut camera = camera_route::Coordinator::default();
+                let mut display = display_workflow::Coordinator::default();
+                let mut controller_feedback = None::<CapabilityId>;
+                let settings_node = link.peer_node_id().to_string();
+                let settings_session = link.session_id().to_string();
+                controller_settings::connected(&settings_node, &settings_session);
                 loop {
+                    audio.tick(&mut link, &node, &dial);
+                    camera.tick(&mut link, &node, &android_receivers, &dial);
+                    display.tick(&mut link, &node, &dial);
+                    if controller_feedback.is_some() && gamepad_lab.lock().is_ok_and(|lab| lab.workflow.peer() != Some(link.peer_node_id()) || lab.workflow.snapshot().is_none_or(|s| matches!(s.status, "idle" | "failed" | "stopping"))) {
+                        if let Some(capability) = controller_feedback.take() {
+                            if let Some((route, _)) = pending_routes.remove(&capability) { let _ = cancel_pending_remote_route(&mut link, &node, route); }
+                            data_workers.remove(&capability);
+                            if let Some((route, port)) = managed_routes.remove(&capability) { let _ = stop_remote_capability_route(&mut link, &node, route, port); }
+                        }
+                    }
+                    if let Err(error) = controller.tick(&mut link, &node, &gamepad_lab, &dial) {
+                        let _ = controller.stop(&mut link, &node, &gamepad_lab);
+                        if let Ok(mut lab) = gamepad_lab.lock() { lab.workflow.fail(error); }
+                    }
+                    if !controller.feedback_requested && gamepad_lab.lock().is_ok_and(|lab| lab.workflow.peer() == Some(link.peer_node_id()) && lab.workflow.snapshot().is_some_and(|s| s.status == "active" && s.mode != controller_workflow::ControllerMode::Dsu)) {
+                        controller.feedback_requested = true;
+                        let capability = node.lock().ok().and_then(|state| {
+                            let snapshot = state.runtime.snapshot();
+                            let candidates: Vec<_> = snapshot.peers.iter().filter(|p| p.id == link.peer_node_id()).flat_map(|p| p.capabilities.values()).filter(|c| c.class == CapabilityClass::Haptics && c.ports.values().any(|p| p.direction == PortDirection::Sink && p.profile == capyio_core::ProfileId::haptics_feedback_v1())).map(|c| c.id).collect();
+                            (candidates.len() == 1).then(|| candidates[0])
+                        });
+                        if let Some(capability) = capability.filter(|capability| !managed_routes.contains_key(capability) && !pending_routes.contains_key(capability)) {
+                            match start_remote_capability_route_with_data(&mut link, &node, capability, Some(&dial), Some(&gamepad_lab), Some(&local_shared_capabilities)) {
+                                Ok(Some((route, port, worker))) => { controller_feedback = Some(capability); managed_routes.insert(capability, (route, port)); if let Some(worker) = worker { data_workers.insert(capability, worker); } }
+                                Ok(None) => {
+                                    if let Some(route) = node.lock().ok().and_then(|state| state.runtime.snapshot().routes.into_iter().find(|r| r.session_id == link.session_id() && r.sink.capability_id == capability && r.authorization == AuthorizationState::Pending && r.state == RouteState::Draft)) {
+                                        pending_routes.insert(capability, (route.id, Instant::now() + Duration::from_secs(60)));
+                                        controller_feedback = Some(capability);
+                                    }
+                                }
+                                Err(_) => {} // Optional feedback never grants itself or breaks working input.
+                            }
+                        }
+                    }
+                    let endpoint_result = (|| -> Result<(), String> {
+                        if let Some(request) = controller_settings::outgoing(&settings_node, &settings_session) {
+                            link.send_controller_settings_request(request).map_err(|error| error.to_string())?;
+                        }
+                        let controller_endpoint = {
+                            let lab = gamepad_lab.lock().map_err(|_| "gamepad state lock poisoned")?;
+                            if lab.workflow.peer().is_none_or(|peer| peer == link.peer_node_id()) { lab.controller_receiver_endpoint() } else { None }
+                        };
+                        if !controller_endpoint_announced
+                            || controller_endpoint != advertised_controller
+                        {
+                            let socket = std::net::UdpSocket::bind("0.0.0.0:0")
+                                .map_err(|error| error.to_string())?;
+                            socket
+                                .connect(dial.candidate.endpoint)
+                                .map_err(|error| error.to_string())?;
+                            let host = socket
+                                .local_addr()
+                                .map_err(|error| error.to_string())?
+                                .ip()
+                                .to_string();
+                            if !controller_endpoint_announced
+                                && let (Ok(bind), std::net::IpAddr::V4(peer)) =
+                                    (host.parse(), dial.candidate.endpoint.ip())
+                            {
+                                android_receivers
+                                    .lock()
+                                    .map_err(|_| "Android receiver lock poisoned")?
+                                    .configure_camera_peer(bind, peer)?;
+                            }
+                            let offer = if let Some((port, token)) = &controller_endpoint {
+                                capyio_protocol::v1::ControllerReceiverOffer {
+                                    host,
+                                    port: u32::from(*port),
+                                    token: token.clone(),
+                                }
+                            } else {
+                                capyio_protocol::v1::ControllerReceiverOffer {
+                                    host,
+                                    port: 0,
+                                    token: String::new(),
+                                }
+                            };
+                            link.send_controller_receiver_offer(offer)
+                                .map_err(|error| error.to_string())?;
+                            advertised_controller = controller_endpoint;
+                            controller_endpoint_announced = true;
+                        }
+                        Ok(())
+                    })();
+                    if let Err(error) = endpoint_result {
+                        outcome = Err(error);
+                        break;
+                    }
                     let finished: Vec<_> = data_workers
                         .iter()
                         .filter(|(_, worker)| worker.is_finished())
@@ -1193,7 +1397,16 @@ impl ControlLinkController {
                         .map(|(capability, value)| (*capability, *value))
                         .collect();
                     for (capability, (route, deadline)) in pending {
-                        if Instant::now() >= deadline {
+                        // Pending feedback belongs to the projection, not the WebView.
+                        // A late consent must not revive feedback after projection stop.
+                        let is_gamepad_feedback = node.lock().is_ok_and(|node| {
+                            node.runtime.route(route).is_ok_and(|route| {
+                                route.source.capability_id.to_string() == haptics_data::CAPABILITY
+                            })
+                        });
+                        let projection_stopped = is_gamepad_feedback
+                            && gamepad_lab.lock().map_or(true, |lab| lab.feedback_motors().is_none());
+                        if Instant::now() >= deadline || projection_stopped {
                             pending_routes.remove(&capability);
                             let _ = cancel_pending_remote_route(&mut link, &node, route);
                             continue;
@@ -1203,6 +1416,8 @@ impl ControlLinkController {
                             &node,
                             capability,
                             Some(&dial),
+                            Some(&gamepad_lab),
+                            Some(&local_shared_capabilities),
                         ) {
                             Ok(None) => {}
                             Ok(Some((route, port, worker))) => {
@@ -1218,7 +1433,37 @@ impl ControlLinkController {
                             }
                         }
                     }
-                    match receiver.recv_timeout(Duration::from_secs(2)) {
+                    match receiver.recv_timeout(Duration::from_millis(500)) {
+                        Ok(ControlLinkCommand::StartDisplay { selection, automatic, reply }) => {
+                            let result = (|| -> Result<(), String> {
+                                // This explicit local Start publishes only this additionally
+                                // selected resource for this connection; it does not overwrite
+                                // the user's persisted publication selection.
+                                let mut selected = local_shared_capabilities.lock().map_err(|_| "publication lock poisoned")?.clone();
+                                selected.insert(display_workflow::source().0);
+                                let prepared = link.prepare_catalog(&node.lock().map_err(|_| "node lock poisoned")?.runtime, &selected).map_err(|e|e.to_string())?;
+                                link.send_catalog(prepared).map_err(|e|e.to_string())?;
+                                display.begin(&mut link, &node, &dial, selection, automatic, None)
+                            })();
+                            let _ = reply.send(result); continue;
+                        }
+                        Ok(ControlLinkCommand::StopDisplay { reply }) => {
+                            let result = display.stop(&mut link, &node, true);
+                            let _ = reply.send(result); continue;
+                        }
+                        Ok(ControlLinkCommand::StartController { mode, reply }) => {
+                            let result = controller.begin(&mut link, &node, &gamepad_lab, mode);
+                            if let Err(error) = &result { let _ = controller.stop(&mut link, &node, &gamepad_lab); if let Ok(mut lab) = gamepad_lab.lock() { lab.workflow.fail(error.clone()); } }
+                            let _ = reply.send(result); continue;
+                        }
+                        Ok(ControlLinkCommand::StopController { reply }) => {
+                            let result = controller.stop(&mut link, &node, &gamepad_lab);
+                            let _ = reply.send(result); continue;
+                        }
+                        Ok(ControlLinkCommand::ResolveController { route, allow, remember, reply }) => {
+                            let result = if display.owns(route) { display.resolve(&node, &dial, route, allow, remember) } else if camera.owns(route) { camera.resolve(&node, &dial, route, allow, remember) } else if audio.owns(route) { audio.resolve(&node, &dial, route, allow, remember) } else { controller.resolve(&node, &gamepad_lab, &dial, route, allow, remember) };
+                            let _ = reply.send(result); continue;
+                        }
                         Ok(ControlLinkCommand::Publish) => {
                             let selected = match local_shared_capabilities.lock() {
                                 Ok(selected) => selected.clone(),
@@ -1247,6 +1492,15 @@ impl ControlLinkController {
                             capability_id,
                             reply,
                         }) => {
+                            if audio.handles(&node, link.peer_node_id(), capability_id) {
+                                let result = audio.begin(&mut link, &node, &dial, &local_shared_capabilities, capability_id);
+                                let _ = reply.send(result);
+                                continue;
+                            }
+                            if camera.handles(&node, link.peer_node_id(), capability_id) {
+                                let result = camera.begin(&mut link, &node, &dial, capability_id);
+                                let _ = reply.send(result); continue;
+                            }
                             let result =
                                 if let std::collections::btree_map::Entry::Vacant(pending_entry) =
                                     pending_routes.entry(capability_id)
@@ -1258,6 +1512,8 @@ impl ControlLinkController {
                                         &node,
                                         capability_id,
                                         Some(&dial),
+                                        Some(&gamepad_lab),
+                                        Some(&local_shared_capabilities),
                                     )
                                     .and_then(|started| {
                                         if let Some((route, port, worker)) = started {
@@ -1275,8 +1531,8 @@ impl ControlLinkController {
                                                 .into_iter()
                                                 .find(|route| {
                                                     route.session_id == link.session_id()
-                                                        && route.source.capability_id
-                                                            == capability_id
+                                                        && (route.source.capability_id == capability_id
+                                                            || route.sink.capability_id == capability_id)
                                                         && route.state == RouteState::Draft
                                                         && route.authorization
                                                             == AuthorizationState::Pending
@@ -1303,6 +1559,16 @@ impl ControlLinkController {
                             capability_id,
                             reply,
                         }) => {
+                            match audio.stop_capability(&mut link, &node, capability_id) {
+                                Ok(true) => { let _ = reply.send(Ok(())); continue; }
+                                Err(error) => { let _ = reply.send(Err(error)); continue; }
+                                Ok(false) => {},
+                            }
+                            match camera.stop_capability(&mut link, &node, &android_receivers, capability_id) {
+                                Ok(true) => { let _ = reply.send(Ok(())); continue; }
+                                Err(error) => { let _ = reply.send(Err(error)); continue; }
+                                Ok(false) => {},
+                            }
                             let result =
                                 if let Some((route, _)) = pending_routes.remove(&capability_id) {
                                     cancel_pending_remote_route(&mut link, &node, route)
@@ -1389,6 +1655,26 @@ impl ControlLinkController {
                                 }
                             }
                             Ok(ReceivedControlMessage::RouteStatus(status)) => {
+                                match display.receive_status(&mut link, &node, &status) {
+                                    Ok(true) => continue,
+                                    Ok(false) => {},
+                                    Err(error) => { display.fail(&mut link, &node, error); continue; }
+                                }
+                                match camera.receive(&mut link, &node, &android_receivers, &dial, &status) {
+                                    Ok(true) => continue,
+                                    Ok(false) => {},
+                                    Err(error) => { outcome = Err(error); break; }
+                                }
+                                match audio.receive(&mut link, &node, &dial, &status) {
+                                    Ok(true) => continue,
+                                    Ok(false) => {},
+                                    Err(error) => { outcome = Err(error); break; }
+                                }
+                                match controller.receive(&mut link, &node, &gamepad_lab, &dial, &status) {
+                                    Ok(true) => continue,
+                                    Ok(false) => {},
+                                    Err(error) => { outcome = Err(error); break; }
+                                }
                                 let applied = node
                                     .lock()
                                     .map_err(|_| "Node state lock poisoned".to_owned())
@@ -1403,6 +1689,15 @@ impl ControlLinkController {
                                 }
                             }
                             Ok(ReceivedControlMessage::RouteCommand(command)) => {
+                                if camera.owns(command.route_id) && command.action == RouteCommandAction::Stop {
+                                    let _ = camera.stop(&mut link, &node, &android_receivers, false);
+                                }
+                                if audio.owns(command.route_id) && command.action == RouteCommandAction::Stop {
+                                    let _ = audio.stop_id(&mut link, &node, command.route_id, false);
+                                }
+                                if controller.owns(command.route_id) && command.action == RouteCommandAction::Stop {
+                                    let _ = controller.local_stop(&node, &gamepad_lab);
+                                }
                                 let route = node
                                     .lock()
                                     .map_err(|_| "Node state lock poisoned".to_owned())
@@ -1435,6 +1730,20 @@ impl ControlLinkController {
                                         .to_owned());
                                 break;
                             }
+                            Ok(ReceivedControlMessage::ControllerReceiverOffer(_)) => {
+                                // This host has no Android controller Source to configure.
+                            }
+                            Ok(ReceivedControlMessage::DisplaySessionControl(value)) => {
+                                if let Err(error) = display.receive(&mut link, &node, &dial, value) {
+                                    display.fail(&mut link, &node, error);
+                                }
+                            }
+                            Ok(ReceivedControlMessage::ControllerSettingsState(value)) => {
+                                controller_settings::received(&settings_node, &settings_session, value);
+                            }
+                            Ok(ReceivedControlMessage::ControllerSettingsRequest(_)) => {
+                                // This node has no Android controller preferences to own.
+                            }
                             Err(error) => {
                                 outcome = Err(format!("control heartbeat receive failed: {error}"));
                                 break;
@@ -1445,6 +1754,19 @@ impl ControlLinkController {
                         break;
                     }
                     sequence = sequence.checked_add(1).unwrap_or(1);
+                }
+                controller_settings::disconnected(&settings_node, &settings_session);
+                audio.shutdown(&mut link, &node);
+                display.shutdown(&mut link, &node, &dial);
+                let _ = camera.stop(&mut link, &node, &android_receivers, true);
+                let interrupted_controller = gamepad_lab.lock().is_ok_and(|lab|
+                    lab.workflow.peer() == Some(link.peer_node_id())
+                    && lab.workflow.route().is_some());
+                let _ = controller.local_stop(&node, &gamepad_lab);
+                if interrupted_controller && let Err(error) = &outcome {
+                    if let Ok(mut lab) = gamepad_lab.lock() {
+                        lab.workflow.fail(format!("控制连接中断：{error}"));
+                    }
                 }
                 let cleanup = node
                     .lock()
@@ -1529,6 +1851,22 @@ struct GamepadProjectionWorker {
     worker: Option<JoinHandle<()>>,
 }
 
+fn receive_probe_heartbeat(
+    mut receive: impl FnMut() -> Result<ReceivedControlMessage, String>,
+) -> Result<(), String> {
+    // Settings may precede the heartbeat response, but a probe must remain
+    // bounded and must not silently consume unrelated commands or bad sequences.
+    for _ in 0..8 {
+        match receive()? {
+            ReceivedControlMessage::Heartbeat(value)
+                if value.acknowledgement && value.sequence == 1 => return Ok(()),
+            ReceivedControlMessage::ControllerSettingsState(_) => {}
+            _ => return Err("peer heartbeat acknowledgement is invalid".to_owned()),
+        }
+    }
+    Err("peer heartbeat acknowledgement did not arrive within probe message bound".to_owned())
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StartLiveImuRequest {
@@ -1558,7 +1896,14 @@ struct RefreshWindowsGamepadPreflightRequest {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StartWindowsGamepadProjectionRequest {
-    enable_xinput_companion: bool,
+    controller_kind: windows_gamepad_host::UiWindowsControllerKind,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StartControllerHostRequest {
+    controller_kind: windows_gamepad_host::UiWindowsControllerKind,
+    port: u16,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1739,6 +2084,7 @@ struct UiCapabilityPort {
 #[serde(rename_all = "camelCase")]
 struct UiRoute {
     id: String,
+    error: Option<String>,
     source_capability_id: Option<String>,
     sink_capability_id: Option<String>,
     title: String,
@@ -2094,6 +2440,8 @@ fn start_paired_listener(
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = Arc::clone(&stop);
     let context = PairedListenerContext {
+        gamepad_lab: Arc::clone(&state.gamepad_lab),
+        android_receivers: Arc::clone(&state.android_receivers),
         node: Arc::clone(&state.node),
         control_plane: Arc::clone(&state.control_plane),
         links: Arc::clone(&state.control_links),
@@ -2186,6 +2534,10 @@ fn attach_accepted_control_channel(
                 .lock()
                 .map_err(|_| "Node state lock poisoned".to_owned())?;
             touchpad_data::install_catalog(&mut node.runtime)?;
+            controller_workflow::install_catalog(&mut node.runtime)?;
+            native_audio_route::install_catalog(&mut node.runtime)?;
+            camera_route::install_catalog(&mut node.runtime)?;
+            display_workflow::install_catalog(&mut node.runtime)?;
             link.apply_catalog(&mut node.runtime, catalog)
                 .map_err(|error| error.to_string())?;
             link.prepare_catalog(&node.runtime, &selected)
@@ -2208,6 +2560,8 @@ fn attach_accepted_control_channel(
         Arc::clone(&context.control_plane),
         Arc::clone(&context.selected),
         plan,
+        Arc::clone(&context.gamepad_lab),
+        Arc::clone(&context.android_receivers),
     )?;
     links.insert(peer_id, controller);
     let count = links
@@ -2394,6 +2748,10 @@ fn connect_control_plan(
     {
         let mut node = state.node.lock().map_err(|_| "Node state lock poisoned")?;
         touchpad_data::install_catalog(&mut node.runtime)?;
+        controller_workflow::install_catalog(&mut node.runtime)?;
+        native_audio_route::install_catalog(&mut node.runtime)?;
+        camera_route::install_catalog(&mut node.runtime)?;
+        display_workflow::install_catalog(&mut node.runtime)?;
     }
     let selected = state
         .local_shared_capabilities
@@ -2448,6 +2806,8 @@ fn connect_control_plan(
         Arc::clone(&state.control_plane),
         Arc::clone(&state.local_shared_capabilities),
         plan,
+        Arc::clone(&state.gamepad_lab),
+        Arc::clone(&state.android_receivers),
     )?;
     links.insert(peer_id, controller);
     let connection_count = links
@@ -2693,12 +3053,7 @@ fn set_remote_capability_use(
             .find(|peer| peer.capabilities.contains_key(&capability_id))
             .ok_or("remote Capability is absent from the authenticated catalog")?;
         let capability = &peer.capabilities[&capability_id];
-        if request.active
-            && !(capability.class == CapabilityClass::Touchpad
-                && capability.ports.values().any(|port| {
-                    port.direction == PortDirection::Source
-                        && port.profile == capyio_core::ProfileId::touchpad_frames_v1()
-                }))
+        if request.active && remote_resource_contract::kind(capability).is_none()
         {
             return Err(
                 "此资源尚未接入自动使用流程，请通过对应的实验功能入口配置；未启动硬件。".into(),
@@ -2974,7 +3329,7 @@ fn start_windows_gamepad_projection(
         .gamepad_lab
         .lock()
         .map_err(|_| "gamepad lab state lock poisoned".to_owned())?
-        .start_windows_projection(&mut node.runtime, request.enable_xinput_companion)
+        .select_windows_projection(&mut node.runtime, request.controller_kind)
 }
 
 #[tauri::command]
@@ -2985,6 +3340,23 @@ fn stop_windows_gamepad_projection(state: State<'_, AppState>) -> Result<UiGamep
         .lock()
         .map_err(|_| "gamepad lab state lock poisoned".to_owned())?
         .stop_windows_projection(&mut node.runtime)
+}
+
+#[tauri::command]
+fn start_controller_host(
+    request: StartControllerHostRequest,
+    state: State<'_, AppState>,
+) -> Result<UiGamepadState, String> {
+    let mut node = state.node.lock().map_err(|_| "Node state lock poisoned")?;
+    state.gamepad_lab.lock().map_err(|_| "gamepad lab state lock poisoned")?
+        .start_controller_host(&mut node.runtime, request.port, request.controller_kind)
+}
+
+#[tauri::command]
+fn stop_controller_host(state: State<'_, AppState>) -> Result<UiGamepadState, String> {
+    let mut node = state.node.lock().map_err(|_| "Node state lock poisoned")?;
+    state.gamepad_lab.lock().map_err(|_| "gamepad lab state lock poisoned")?
+        .stop_controller_host(&mut node.runtime)
 }
 
 #[tauri::command]
@@ -3418,11 +3790,24 @@ pub fn run() {
                 stop: audio_stop,
                 worker: Some(audio_worker),
             },
-            android_receivers: Mutex::new(android_receivers::AndroidReceiverActions::new()),
+            android_receivers: Arc::new(Mutex::new(
+                android_receivers::AndroidReceiverActions::new(),
+            )),
         })
         .invoke_handler(tauri::generate_handler![
+            get_controller_use,
+            start_controller_use,
+            stop_controller_use,
+            get_resource_requests,
+            resolve_resource_request,
+            controller_settings::get_remote_controller_settings,
+            controller_settings::set_remote_controller_settings,
             diagnostics::get_diagnostics,
             display_control::get_display_sender_state,
+            display_workflow::get_display_peers,
+            display_workflow::get_display_use_state,
+            display_workflow::start_display_use,
+            display_workflow::stop_display_use,
             display_control::start_display_sender,
             display_control::stop_display_sender,
             get_snapshot,
@@ -3455,6 +3840,8 @@ pub fn run() {
             stop_android_gamepad,
             start_windows_gamepad_projection,
             stop_windows_gamepad_projection,
+            start_controller_host,
+            stop_controller_host,
             get_quick_actions,
             invoke_quick_action,
             get_audio_endpoints,
@@ -3572,8 +3959,15 @@ fn to_ui_snapshot(
     let routes = snapshot
         .routes
         .iter()
-        .filter(|route| node.demo_routes.all().contains(&route.id))
-        .map(|route| route_to_ui(route, &snapshot.local_node, &snapshot.peers))
+        // Real pending/starting Routes must be visible too: the resource UI
+        // derives waiting/Cancel/Stop from this authoritative runtime list.
+        .map(|route| {
+            let mut ui = route_to_ui(route, &snapshot.local_node, &snapshot.peers);
+            ui.error = snapshot.problems.iter().rev()
+                .find(|problem| route.diagnostic_ids.contains(&problem.id))
+                .map(|problem| format!("{}：{}", problem.human_message, problem.technical_detail.as_deref().unwrap_or(&problem.code)));
+            ui
+        })
         .collect();
     let events = snapshot
         .events
@@ -3754,6 +4148,7 @@ fn route_to_ui(route: &Route, local: &NodeDescriptor, peers: &[NodeDescriptor]) 
 
     UiRoute {
         id: route.id.to_string(),
+        error: None,
         source_capability_id: Some(route.source.capability_id.to_string()),
         sink_capability_id: Some(route.sink.capability_id.to_string()),
         title,
@@ -3917,6 +4312,23 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn probe_heartbeat_accepts_bounded_settings_interleave_only() {
+        let settings = || ReceivedControlMessage::ControllerSettingsState(capyio_protocol::v1::ControllerSettingsState {
+            revision: 1, motion_enabled: true, haptics_strength: 70, request_id: 0, error: String::new(),
+        });
+        let heartbeat = |sequence| ReceivedControlMessage::Heartbeat(capyio_protocol::ValidatedControlHeartbeat {
+            message_id: capyio_core::MessageId::new(), session_id: capyio_core::SessionId::new(), sequence, acknowledgement: true,
+        });
+        let mut messages = vec![settings(), heartbeat(1)].into_iter();
+        assert!(receive_probe_heartbeat(|| Ok(messages.next().unwrap())).is_ok());
+        assert!(receive_probe_heartbeat(|| Ok(settings())).is_err());
+        assert!(receive_probe_heartbeat(|| Ok(heartbeat(2))).is_err());
+        assert!(receive_probe_heartbeat(|| Ok(ReceivedControlMessage::ControllerSettingsRequest(capyio_protocol::v1::ControllerSettingsRequest {
+            request_id: 1, expected_revision: 1, motion_enabled: true, haptics_strength: 70,
+        }))).is_err());
+    }
+
     struct TemporaryDirectory(PathBuf);
 
     impl TemporaryDirectory {
@@ -4058,6 +4470,34 @@ mod tests {
             );
             assert_ne!(route.authorization, "unknown");
         }
+    }
+
+    #[test]
+    fn pending_non_demo_route_is_visible_for_resource_cancel() {
+        let mut node = DesktopNodeState::demo().unwrap();
+        let template = node.runtime.route(node.demo_routes.phone_microphone_to_windows).unwrap().clone();
+        let id = RouteId::new();
+        node.runtime.create_route_with_id(id, template.session_id, template.source, template.sink, template.backend).unwrap();
+        assert!(!node.demo_routes.all().contains(&id));
+        let control = DesktopControlPlaneState::new(node.runtime.snapshot().local_node.id).unwrap();
+        let dto = to_ui_snapshot(&node, &BTreeSet::new(), &control);
+        let pending = dto.routes.iter().find(|route| route.id == id.to_string()).expect("real pending Route must reach resource UI");
+        assert_eq!(pending.state, "draft");
+        assert_eq!(pending.authorization, "pending");
+        assert!(!pending.active);
+        assert_eq!(pending.source_capability_id.as_deref(), Some(template.source.capability_id.to_string()).as_deref());
+        assert_eq!(pending.sink_capability_id.as_deref(), Some(template.sink.capability_id.to_string()).as_deref());
+        node.runtime.report_route_offline(id, capyio_core::Problem {
+            id: capyio_core::ProblemId::new(), code: "CAPY.AUDIO_ROUTE.FAILED".into(),
+            category: capyio_core::ProblemCategory::Transport,
+            severity: capyio_core::ProblemSeverity::Warning, retryable: true,
+            related_node: None, related_adapter: None, related_route: Some(id),
+            human_message: "音频启动失败".into(), technical_detail: Some("phase=worker; exact failure".into()),
+        }).unwrap();
+        let dto = to_ui_snapshot(&node, &BTreeSet::new(), &control);
+        let failed = dto.routes.iter().find(|route| route.id == id.to_string()).unwrap();
+        assert_eq!(failed.state, "offline");
+        assert!(failed.error.as_deref().unwrap().contains("phase=worker; exact failure"));
     }
 
     #[test]

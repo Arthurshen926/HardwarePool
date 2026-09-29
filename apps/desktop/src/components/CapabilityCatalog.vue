@@ -28,6 +28,7 @@ function toggle(capability: UiCapability, event: Event): void {
 function usageLabel(capability: UiCapability): string {
   const directions = new Set(capability.ports.map((port) => port.direction));
   if (capability.local) {
+    if (capability.capabilityClass === 'speaker') return '可共享的本机播放设备';
     return directions.has("source") ? "可从本机共享" : "本机接收 / 投影目标";
   }
   return remoteResourceUseHint(capability)!.label;
@@ -88,7 +89,7 @@ function tone(capability: UiCapability): "success" | "warning" | "danger" {
             >
             <span>{{ capability.selectedForSharing ? "已选为共享资源" : "选择共享此资源" }}</span>
           </label>
-          <span v-else class="hardware-card__note">{{ capability.local ? '此资源当前不提供共享选择开关' : '远程资源的使用需要单独授权' }}</span>
+          <span v-else class="hardware-card__note">{{ capability.local ? '此资源当前不可选择共享；请检查设备是否可用及应用版本。' : '远程资源的使用需要单独授权' }}</span>
           <span v-if="capability.permissionRequirement !== 'none'" class="hardware-card__permission">{{ { user_confirmation: '启动时需用户授权', foreground_service: '使用时保留后台通知', privileged: '需要系统权限' }[capability.permissionRequirement] }}</span>
           <span v-if="capability.simulated" class="hardware-card__fixture">演示数据</span>
         </footer>

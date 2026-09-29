@@ -116,16 +116,16 @@ public final class AndroidCoreCatalogJson {
                     "standard_port");
             case "android.gamepad" -> new CatalogPolicy(
                     "dev.capyio.android.gamepad-local",
-                    "external_protocol",
+                    "adapter_managed",
                     "interactive",
                     "android.uptime_nanos",
-                    "standard_port");
+                    "adapter_managed");
             case "android.haptics" -> new CatalogPolicy(
-                    "dev.capyio.android.haptics-local",
-                    "local_pipeline",
+                    "dev.capyio.android.haptics-tls",
+                    "adapter_managed",
                     "interactive",
                     null,
-                    "standard_port");
+                    "adapter_managed");
             default -> throw new IllegalArgumentException(
                     "unsupported Android capability policy: " + capabilityKey);
         };

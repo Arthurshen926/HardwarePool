@@ -61,12 +61,33 @@ pub struct ReceivedCatalog {
 }
 
 pub enum ReceivedControlMessage {
+    DisplaySessionControl(v1::DisplaySessionControl),
+    ControllerSettingsRequest(v1::ControllerSettingsRequest),
+    ControllerSettingsState(v1::ControllerSettingsState),
+    ControllerReceiverOffer(v1::ControllerReceiverOffer),
     Catalog(ReceivedCatalog),
     Heartbeat(ValidatedControlHeartbeat),
     RouteCommand(ValidatedRouteCommand),
     RouteStatus(ValidatedRouteStatus),
     PortLeaseRequest(ReceivedPortLeaseRequest),
     PortLeaseResponse(ValidatedPortLeaseResponse),
+}
+
+fn valid_controller_offer(offer: &v1::ControllerReceiverOffer) -> bool {
+    if offer.port == 0 {
+        return offer
+            .host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| !ip.is_unspecified() && !ip.is_multicast())
+            && offer.token.is_empty();
+    }
+    offer.port <= u16::MAX as u32
+        && offer
+            .host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| !ip.is_unspecified() && !ip.is_multicast())
+        && (8..=64).contains(&offer.token.len())
+        && offer.token.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 mod native_audio;
@@ -325,6 +346,44 @@ impl CatalogControlLink {
         let envelope =
             decode_envelope(&bytes).map_err(|_| CatalogLinkError::InvalidPeerControlMessage)?;
         let message = match envelope.payload {
+            Some(v1::envelope::Payload::ControllerSettingsRequest(value)) => {
+                if envelope.session_id != self.binding.session_id.to_string()
+                    || value.request_id == 0
+                    || value.expected_revision == 0
+                    || value.haptics_strength > 100
+                {
+                    return Err(CatalogLinkError::InvalidPeerControlMessage);
+                }
+                return Ok(ReceivedControlMessage::ControllerSettingsRequest(value));
+            }
+            Some(v1::envelope::Payload::ControllerSettingsState(value)) => {
+                if envelope.session_id != self.binding.session_id.to_string()
+                    || value.revision == 0
+                    || value.haptics_strength > 100
+                    || value.error.len() > 128
+                {
+                    return Err(CatalogLinkError::InvalidPeerControlMessage);
+                }
+                return Ok(ReceivedControlMessage::ControllerSettingsState(value));
+            }
+            Some(v1::envelope::Payload::DisplaySessionControl(value)) => {
+                if envelope.session_id != self.binding.session_id.to_string()
+                    || capyio_protocol::validate_display_session_control(&value).is_err()
+                {
+                    self.close();
+                    return Err(CatalogLinkError::InvalidPeerControlMessage);
+                }
+                return Ok(ReceivedControlMessage::DisplaySessionControl(value));
+            }
+            Some(v1::envelope::Payload::ControllerReceiverOffer(offer)) => {
+                if envelope.session_id != self.binding.session_id.to_string()
+                    || !valid_controller_offer(&offer)
+                {
+                    self.close();
+                    return Err(CatalogLinkError::InvalidPeerControlMessage);
+                }
+                return Ok(ReceivedControlMessage::ControllerReceiverOffer(offer));
+            }
             Some(v1::envelope::Payload::ControlHeartbeat(_)) => {
                 ReceivedControlMessage::Heartbeat(decode_control_heartbeat(&bytes)?)
             }
@@ -366,6 +425,9 @@ impl CatalogControlLink {
                         return Err(CatalogLinkError::InvalidPeerRoute);
                     }
                 }
+                if status.camera_data.is_some() && (status.route.sink.node_id != self.peer_node_id || status.route.source.node_id != self.local_node_id) {
+                    return Err(CatalogLinkError::InvalidPeerRoute);
+                }
                 ReceivedControlMessage::RouteStatus(status)
             }
             Some(v1::envelope::Payload::PortLeaseRequest(_)) => {
@@ -399,6 +461,10 @@ impl CatalogControlLink {
             ReceivedControlMessage::Catalog(_) | ReceivedControlMessage::PortLeaseRequest(_) => {
                 unreachable!()
             }
+            ReceivedControlMessage::DisplaySessionControl(_)
+            | ReceivedControlMessage::ControllerReceiverOffer(_)
+            | ReceivedControlMessage::ControllerSettingsRequest(_)
+            | ReceivedControlMessage::ControllerSettingsState(_) => unreachable!(),
         };
         if session_id != self.binding.session_id {
             self.close();
@@ -434,6 +500,18 @@ impl CatalogControlLink {
         )?)
     }
 
+    pub fn send_haptics_data_offer(
+        &mut self,
+        route: &Route,
+        offer: capyio_protocol::HapticsDataOffer,
+    ) -> Result<(), CatalogLinkError> {
+        self.send_bytes(&capyio_protocol::encode_route_status_with_haptics_data(
+            self.binding.session_id,
+            route,
+            offer,
+        )?)
+    }
+
     /// Endpoint metadata for the explicitly insecure native audio lab backend.
     /// Caller must separately authorize that transport and hold current leases.
     pub fn send_native_audio_data_offer(
@@ -460,6 +538,12 @@ impl CatalogControlLink {
                 offer,
             )?,
         )
+    }
+
+    pub fn send_camera_data_offer(&mut self, route: &Route, offer: capyio_protocol::CameraDataOffer, now_ms: u64) -> Result<(), CatalogLinkError> {
+        if route.sink.node_id != self.local_node_id || route.source.node_id != self.peer_node_id
+            || !matches!(route.authorization, AuthorizationState::Authorized { expires_at_ms: Some(expiry) } if expiry > now_ms) { return Err(CatalogLinkError::InvalidPeerRoute); }
+        self.send_bytes(&capyio_protocol::encode_route_status_with_camera_data(self.binding.session_id, route, offer)?)
     }
 
     pub fn send_route_command(
@@ -674,6 +758,58 @@ impl CatalogControlLink {
             self.close();
         }
         result.map_err(Into::into)
+    }
+
+    pub fn send_controller_receiver_offer(
+        &mut self,
+        offer: v1::ControllerReceiverOffer,
+    ) -> Result<(), CatalogLinkError> {
+        if !valid_controller_offer(&offer) {
+            return Err(CatalogLinkError::InvalidPeerControlMessage);
+        }
+        let envelope = capyio_protocol::new_envelope(
+            Some(self.binding.session_id),
+            v1::envelope::Payload::ControllerReceiverOffer(offer),
+        );
+        let bytes = capyio_protocol::encode_envelope_checked(&envelope)?;
+        self.send_bytes(&bytes)
+    }
+
+    /// Bounded launch/ack metadata over the already pinned node connection.
+    /// Callers must never log the secret-bearing launch record or forward it
+    /// to the UI. Receiving it does not itself grant hardware authorization.
+    pub fn send_display_session_control(
+        &mut self,
+        value: v1::DisplaySessionControl,
+    ) -> Result<(), CatalogLinkError> {
+        capyio_protocol::validate_display_session_control(&value)?;
+        let envelope = capyio_protocol::new_envelope(
+            Some(self.binding.session_id),
+            v1::envelope::Payload::DisplaySessionControl(value),
+        );
+        self.send_bytes(&capyio_protocol::encode_envelope_checked(&envelope)?)
+    }
+
+    pub fn send_controller_settings_request(
+        &mut self,
+        value: v1::ControllerSettingsRequest,
+    ) -> Result<(), CatalogLinkError> {
+        let envelope = capyio_protocol::new_envelope(
+            Some(self.binding.session_id),
+            v1::envelope::Payload::ControllerSettingsRequest(value),
+        );
+        self.send_bytes(&capyio_protocol::encode_envelope_checked(&envelope)?)
+    }
+
+    pub fn send_controller_settings_state(
+        &mut self,
+        value: v1::ControllerSettingsState,
+    ) -> Result<(), CatalogLinkError> {
+        let envelope = capyio_protocol::new_envelope(
+            Some(self.binding.session_id),
+            v1::envelope::Payload::ControllerSettingsState(value),
+        );
+        self.send_bytes(&capyio_protocol::encode_envelope_checked(&envelope)?)
     }
 
     pub fn receive_heartbeat(&mut self) -> Result<ValidatedControlHeartbeat, CatalogLinkError> {

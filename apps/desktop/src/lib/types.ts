@@ -47,6 +47,7 @@ export interface UiRoute {
   formatSummary: string | null;
   qosModes: string[];
   projectionNote: string;
+  error?: string | null;
   metrics: UiMetricSet;
 }
 
@@ -249,6 +250,9 @@ export interface UiWindowsGamepadProjection {
   inputPackets: number;
   nonNeutralPackets: number;
   ds4RejectedPackets: number;
+  feedbackPackets?: number;
+  feedbackSmallMotor?: number;
+  feedbackLargeMotor?: number;
   xinputPackets: number;
   inputOfflineEvents: number;
   lastRemoteSequence: number | null;
@@ -299,7 +303,7 @@ export interface UiQuickAction {
   routeState: RouteState | null;
   routeEpoch: number | null;
   availableOperations: QuickActionOperation[];
-  evidenceLevel: "not_started" | "process_and_route_state" | "stable_tcp_receiver_presence" | "stable_phone_tcp_presence";
+  evidenceLevel: "not_started" | "process_and_route_state" | "stable_tcp_receiver_presence" | "stable_phone_tcp_presence" | "native_receiver_process_ready_only";
   connectionHint: string | null;
   problemCode: string | null;
   problem: string | null;
@@ -355,6 +359,11 @@ export interface UiAndroidCameraSettings {
   schemaVersion: 1;
   state: "stopped" | "starting" | "active" | "failed";
   generation: number;
+  transportStatus?: string;
+  capturedFrames?: number;
+  encodedAccessUnits?: number;
+  sentAccessUnits?: number;
+  exportDroppedAccessUnits?: number;
   permissionReady: boolean;
   selectedSourceKey: string | null;
   quality: "economy" | "balanced" | "clear";
@@ -409,14 +418,36 @@ export interface UiDiagnostics {
   checks: { label: string; detail: string }[];
 }
 
+export interface UiDisplayViewingOptions {
+  fullscreen: boolean;
+  keepAwake: boolean;
+  showStatistics: boolean;
+}
+
 export interface UiDisplayReceiverState {
   schemaVersion: 1;
+  viewingOptions?: UiDisplayViewingOptions;
   transport: "unconfigured" | "cpd1" | "gamestream";
   configurationPresent: boolean;
   nativeClientAvailable: boolean;
   canOpen: boolean;
   problemCode: string;
 }
+
+export interface UiDisplaySelection {
+  automatic?: boolean;
+  width: number;
+  height: number;
+  refreshMillihertz: number;
+  bitrateKbps: number;
+}
+export interface UiDisplayUse extends UiDisplaySelection {
+  peerNodeId: string;
+  status: 'awaiting_consent' | 'starting' | 'active' | 'stopping' | 'failed';
+  error?: string | null;
+  presentedFrames?: number;
+}
+export interface UiDisplayPeer { nodeId: string; displayName: string; displayAvailable?: boolean; }
 
 export interface UiDisplaySenderState {
   schemaVersion: 1;
@@ -426,7 +457,53 @@ export interface UiDisplaySenderState {
   problemCode: string | null;
 }
 
+export type ControllerUseMode = 'dualshock4' | 'xbox360' | 'dsu';
+export interface UiControllerPeer { nodeId: string; displayName: string; }
+export interface UiCameraUse {
+  peerNodeId: string;
+  status: 'idle' | 'awaiting_consent' | 'starting' | 'active' | 'stopping' | 'failed';
+  error?: string | null;
+}
+export type AudioUseDirection = 'microphone' | 'speaker';
+export interface UiAudioPeer { nodeId: string; displayName: string; directions: AudioUseDirection[]; }
+export interface UiAudioUse {
+  peerNodeId: string;
+  direction: AudioUseDirection;
+  status: 'idle' | 'awaiting_consent' | 'starting' | 'active' | 'stopping' | 'failed';
+  waitingMedia?: boolean;
+  message?: string;
+  error?: string | null;
+}
+export interface UiControllerUse {
+  peerNodeId: string;
+  mode: ControllerUseMode;
+  status: 'idle' | 'awaiting_consent' | 'starting' | 'active' | 'stopping' | 'failed';
+  error?: string | null;
+}
+
 export interface CapyIOApi {
+  getCameraPeers(): Promise<UiControllerPeer[]>;
+  getCameraUse(): Promise<UiCameraUse | null>;
+  startCameraUse(peerNodeId: string): Promise<void>;
+  stopCameraUse(): Promise<void>;
+  getAudioPeers(): Promise<UiAudioPeer[]>;
+  getAudioUses(): Promise<UiAudioUse[]>;
+  startAudioUse(peerNodeId: string, direction: AudioUseDirection): Promise<void>;
+  stopAudioUse(direction: AudioUseDirection): Promise<void>;
+  getControllerPeers(): Promise<UiControllerPeer[]>;
+  getControllerUse(): Promise<UiControllerUse | null>;
+  startControllerUse(peerNodeId: string, mode: ControllerUseMode): Promise<void>;
+  stopControllerUse(): Promise<void>;
+  getGamepadMotionSettings(): Promise<{ enabled: boolean; available: boolean; independentActive: boolean } | null>;
+  setGamepadMotionEnabled(enabled: boolean): Promise<void>;
+  setAndroidControllerMode(mode: 'touch' | 'motion' | 'stopped'): Promise<void>;
+  getRemoteControllerSettings(nodeId: string): Promise<{nodeId: string; revision: number; motionEnabled: boolean; hapticsStrength: number; pending: boolean; error?: string | null} | null>;
+  setRemoteControllerSettings(nodeId: string, expectedRevision: number, motionEnabled: boolean, hapticsStrength: number): Promise<void>;
+  getHapticsSettings(): Promise<{ strength: number; available: boolean; executedFrames?: number; networkActive?: boolean } | null>;
+  setHapticsStrength(percent: number): Promise<void>;
+  setGamepadImmersive(active: boolean): Promise<void>;
+  getGamepadLayout(): Promise<string | null>;
+  saveGamepadLayout(layout: string): Promise<void>;
   getResourceRequests(): Promise<UiResourceRequest[]>;
   resolveResourceRequest(routeId: string, allow: boolean, remember?: boolean): Promise<void>;
   clearRememberedResourcePermissions?(): Promise<void>;
@@ -443,12 +520,16 @@ export interface CapyIOApi {
   disconnectPeer(nodeId: string): Promise<void>;
   createPairingInvitation(nodeId: string, displayName: string, renewExisting?: boolean): Promise<string>;
   importPairingInvitation(): Promise<void>;
+  getDisplayPeers(): Promise<UiDisplayPeer[]>;
+  getDisplayUse(): Promise<UiDisplayUse | null>;
+  startDisplayUse(peerNodeId: string, selection: UiDisplaySelection): Promise<void>;
+  stopDisplayUse(): Promise<void>;
   getDisplaySenderState(): Promise<UiDisplaySenderState | null>;
   startDisplaySender(): Promise<UiDisplaySenderState | null>;
   stopDisplaySender(): Promise<UiDisplaySenderState | null>;
   getDisplayReceiverState(): Promise<UiDisplayReceiverState | null>;
   importDisplayProvisioning(): Promise<void>;
-  openDisplayReceiver(): Promise<void>;
+  openDisplayReceiver(options?: UiDisplayViewingOptions): Promise<void>;
   getDiagnostics(): Promise<UiDiagnostics>;
   getSnapshot(): Promise<UiSnapshot>;
   startDiscovery(interfaceIpv4: string): Promise<UiSnapshot>;
@@ -464,7 +545,9 @@ export interface CapyIOApi {
   stopLiveImu(): Promise<UiLiveImu>;
   getGamepadState(): Promise<UiGamepadState | null>;
   refreshWindowsGamepadPreflight(controllerKind: WindowsControllerKind): Promise<UiGamepadState>;
-  startWindowsGamepadProjection(enableXinputCompanion: boolean): Promise<UiGamepadState>;
+  startWindowsGamepadProjection(controllerKind: WindowsControllerKind): Promise<UiGamepadState>;
+  startControllerHost(controllerKind: WindowsControllerKind, port: number): Promise<UiGamepadState>;
+  stopControllerHost(): Promise<UiGamepadState>;
   stopWindowsGamepadProjection(): Promise<UiGamepadState>;
   updateGamepadState(update: GamepadControlUpdate): Promise<UiGamepadState>;
   getTouchpadState(): Promise<UiTouchpadState | null>;
@@ -502,6 +585,8 @@ export interface UiPairedPeer {
 }
 
 export interface UiResourceRequest {
+  capabilityId?: string;
+  resourceKind?: "touchpad" | "haptics" | "gamepad" | "microphone" | "speaker" | "camera" | "display";
   routeId: string;
   peerNodeId: string;
   peerName: string;

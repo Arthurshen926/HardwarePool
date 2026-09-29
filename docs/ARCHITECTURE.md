@@ -435,6 +435,10 @@ attempt for a fresh actively paired candidate resolves the referenced handle.
 
 Before a local catalog is encoded for an admitted Session, the shared control
 host applies that publication intent as a complete-Capability projection.
+ADR 1504 adds Android speaker publication intent at the host projection boundary:
+an unselected speaker is omitted before entering this shared encoder. The local
+UI inventory retains it, and a one-time migration preserves prior publication.
+This does not change haptics publication, route authorization or active playback.
 Capabilities containing any Source Port are retained only when selected;
 Sink/Control-only Capabilities remain visible because the Source checkbox does
 not control them. Unknown, non-Source or Offline selections fail closed, and
@@ -1010,13 +1014,24 @@ network settings remain administrator configuration. Closing the UI does not
 stop a service-owned Route; the legacy direct process path is a development
 fallback when the service boundary is absent.
 
+ADR 1501 adds a separate opt-in SID-scoped native audio Route handoff to the SCM
+host. Unlike the unchanged legacy pipe, this accepts a bounded directional
+Route/Session/media binding and literal endpoints from the configured principal's
+Node Runtime. It reuses the fixed native children without altering their legacy
+configuration. Microphone and speaker have independent ownership; finite grant
+and 15-second renewal deadlines terminate abandoned workers. The Runtime owns
+consent and leases and must stop on revocation/disconnect. This service-boundary
+slice now has desktop per-Route ownership and mono/stereo offer negotiation;
+paired Android deployment and physical media validation remain separate gates.
+
 The microphone projection now has two mutually exclusive producer modes. In
 compatibility mode, privileged `CapyIOBroker` owns only the fixed global
 capture ring while an ordinary-user `capyio-microphone-host` owns the MicYou
 process and ADR 0039 configuration. In native mode, the Broker owns that ring
 and supervises `capyio-native-virtual-microphone` beside the native speaker
-child. The service configuration, not the WebView, fixes both explicit peer
-endpoints. The ring remains single-producer/single-consumer: compatibility and
+child. The service configuration, not the WebView, fixes both legacy explicit peer
+endpoints; ADR 1501 permits per-launch endpoints only through its separate trusted
+principal handoff. The ring remains single-producer/single-consumer: compatibility and
 native capture producers must never run concurrently. Independent native
 microphone Route control and per-user compatibility-host installation remain
 future work.
@@ -1135,6 +1150,8 @@ existing system permission flow remains platform-owned; Stop uses the existing
 Service commands. This slice changes no Manifest declaration and retains the
 native audio controls as a rollback fallback pending physical UI parity.
 
+The following Source-only Android baseline is extended for speaker publication
+by ADR 1504; other pure Sinks retain the baseline behavior.
 ANDROID-A01D5 makes the shared local-capability checkbox mutable on Android,
 but keeps its meaning narrow: it is session-local publication intent owned by
 the Node Service. Eligibility is derived from the current hardware-backed

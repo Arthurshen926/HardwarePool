@@ -49,6 +49,17 @@ public final class AndroidCapabilityModulesContractTest {
         parsesAndProjectsClosedTouchpadUiFrames();
         reconstructsTouchpadPointerLifecycle();
         encodesControllerLabDatagram();
+        sharesImuSamplingWithoutStoppingAnotherUser();
+        check(HapticsStrength.amplitude(1000, 0) == 0);
+        check(HapticsStrength.amplitude(1000, 100) == 255);
+        check(HapticsStrength.amplitude(1000, 50) == 128);
+        check(HapticsStrength.amplitude(0, 100) == 0);
+        check(HapticsStrength.amplitude(1, 1) == 1);
+        check(ResourceConsentMemory.allows("touchpad", 100, -1, 100));
+        check(!ResourceConsentMemory.allows("haptics", 100, -1, 100));
+        check(ResourceConsentMemory.allows("haptics", 100, 100, -1));
+        check(!ResourceConsentMemory.allows("haptics", 101, 100, 100));
+        check(!ResourceConsentMemory.allows("touchpad", -1, -1, -1));
         projectsAndAdmitsClosedAudioQuickActions();
         attachesAndAdmitsClosedCameraQuickAction();
         attachesAndAdmitsHapticsSink();
@@ -382,8 +393,8 @@ public final class AndroidCapabilityModulesContractTest {
         check(json.contains("\"capabilityClass\":\"microphone\""));
         check(json.contains("\"direction\":\"source\""));
         check(json.contains("\"direction\":\"sink\""));
-        check(occurrences(json, "\"selectableForSharing\":true") == 4);
-        check(occurrences(json, "\"selectableForSharing\":false") == 3);
+        check(occurrences(json, "\"selectableForSharing\":true") == 5);
+        check(occurrences(json, "\"selectableForSharing\":false") == 2);
         check(occurrences(json, "\"selectedForSharing\":false") == 7);
         check(json.endsWith("\"imuFixture\":null}"));
         String pairingReady = AndroidUiSnapshotJson.encode(
@@ -428,7 +439,9 @@ public final class AndroidCapabilityModulesContractTest {
         check(selection.update(catalog, "test-node:android.imu", true));
         check(selection.update(catalog, "test-node:android.gamepad", true));
         check(selection.update(catalog, "test-node:android.touchpad", true));
-        check(!selection.update(catalog, "test-node:android.speaker", true));
+        check(selection.update(catalog, "test-node:android.speaker", true));
+        check(selection.update(catalog, "test-node:android.speaker", false));
+        check(selection.publicationCatalog(catalog).capabilities().stream().noneMatch(c -> c.capabilityKey().equals("android.speaker")));
         check(!selection.update(catalog, "test-node:android.haptics", true));
         check(!selection.update(catalog, "test-node:android.camera", true));
         check(!selection.update(catalog, "other-node:android.imu", true));
@@ -463,6 +476,7 @@ public final class AndroidCapabilityModulesContractTest {
                 HardwarePresence.PRESENT).snapshot("test-node");
         AndroidSharingSelection selection = new AndroidSharingSelection();
         check(selection.update(catalog, "test-node:android.microphone", true));
+        check(selection.update(catalog, "test-node:android.speaker", true));
         var published = selection.publicationCatalog(catalog);
 
         check(published.nodeId().equals(catalog.nodeId()));
@@ -501,6 +515,9 @@ public final class AndroidCapabilityModulesContractTest {
         AndroidSharingSelection selection = new AndroidSharingSelection();
         check(selection.update(
                 catalog,
+                "00000000-0000-4000-8000-00000000a001:android.speaker", true));
+        check(selection.update(
+                catalog,
                 "00000000-0000-4000-8000-00000000a001:android.microphone",
                 true));
 
@@ -513,8 +530,8 @@ public final class AndroidCapabilityModulesContractTest {
         check(json.contains("\"key\":\"android.haptics\""));
         check(!json.contains("\"key\":\"android.imu\""));
         check(json.contains("\"supported_route_modes\":[\"adapter_managed\"]"));
-        check(json.contains("\"supported_route_modes\":[\"local_pipeline\"]"));
-        check(json.contains("\"interoperability\":\"standard_port\""));
+        check(json.contains("\"adapter_type\":\"dev.capyio.android.haptics-tls\""));
+        check(json.contains("\"interoperability\":\"adapter_managed\""));
         check(json.contains("\"clock_domain\":null"));
         String fixturePath = System.getProperty("capyio.android.catalogFixture");
         check(fixturePath != null);
@@ -996,12 +1013,29 @@ public final class AndroidCapabilityModulesContractTest {
                 "c0decafe", "session-1", 7, 99, controls,
                 90, 0.0f, 1.0f, 9.7f,
                 95, 0.1f, 0.2f, 0.3f);
-        check(packet.startsWith("{\"version\":1,\"token\":\"c0decafe\""));
+        check(packet.startsWith("{\"version\":2,"));
+        check(packet.contains("\"motionAvailable\":true,\"gamepadMotionEnabled\":true"));
         check(packet.contains("\"sequence\":7,\"timestampNanos\":99"));
         check(packet.contains("\"buttons\":1,\"dpadX\":-1,\"dpadY\":1"));
         check(packet.contains("\"leftX\":-12000,\"leftY\":9000"));
         check(packet.contains("\"acceleration\":[0.0,1.0,9.7]"));
         check(packet.endsWith("\"angularVelocityTimestampNanos\":95}"));
+        String absent = ControllerPacketJson.encode("c0decafe", "session-1", 8, 100,
+                controls, 0, 0, 0, 0, 0, 0, 0, 0, false);
+        check(absent.contains("\"motionAvailable\":false,\"gamepadMotionEnabled\":false"));
+        check(absent.contains("\"accelerationTimestampNanos\":0"));
+        check(absent.endsWith("\"angularVelocityTimestampNanos\":0}"));
+    }
+
+    private static void sharesImuSamplingWithoutStoppingAnotherUser() {
+        ImuSamplingUsers users = new ImuSamplingUsers();
+        check(!users.inUse());
+        users.acquireGamepad(); users.acquireIndependent();
+        users.releaseGamepad(); check(users.inUse());
+        users.releaseIndependent(); check(!users.inUse());
+        users.acquireIndependent(); users.acquireGamepad();
+        users.releaseIndependent(); check(users.inUse());
+        users.acquireGamepad(); users.releaseGamepad(); check(!users.inUse());
     }
 
     private static CapabilitySnapshot capability(

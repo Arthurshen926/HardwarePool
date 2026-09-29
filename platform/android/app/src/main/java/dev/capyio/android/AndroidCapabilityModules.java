@@ -228,9 +228,9 @@ final class AndroidCapabilityModules {
         return new CapabilitySnapshot(
                 "android.haptics",
                 "Phone Vibration",
-                CapabilityKind.HAPTICS,
-                availability,
-                CapabilityPermissionRequirement.NONE,
+                  CapabilityKind.HAPTICS,
+                  availability,
+                  CapabilityPermissionRequirement.USER_CONFIRMATION,
                 hardwarePresence,
                 true,
                 List.of(new CapabilityPortSnapshot(

@@ -553,7 +553,9 @@ public final class AndroidUiSnapshotJson {
             appendStringField(json, "problemCode", lifecycle.problemCode());
             appendStringField(json, "problem", touchpad
                     ? "上一次触控链路失败。可清除错误，再从 Windows 重新申请；本机屏幕仍可共享。"
-                    : "Android Adapter reported a bounded failure.");
+                    : "CAPY.ANDROID.CONTROLLER_QUEUE_FULL".equals(lifecycle.problemCode())
+                            ? "手柄输入发送队列已满，已停止输入。请重新启动手柄；如再次出现，请保留此错误码。"
+                            : "Android Adapter reported a bounded failure.");
             json.append('}');
         }
     }

@@ -4,6 +4,9 @@
 //! Credential enrollment and persistence are deliberately caller-owned.
 
 pub mod touchpad;
+pub mod haptics;
+pub mod display;
+mod route_tls;
 
 use std::{
     io::{Read, Write},

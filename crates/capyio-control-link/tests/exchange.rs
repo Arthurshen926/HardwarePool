@@ -47,6 +47,12 @@ fn connected_pair() -> (
 
 #[test]
 fn native_audio_worker_preparation_requires_current_matching_offers_and_local_lease() {
+    for preset in [capyio_protocol::NativeAudioPreset::PcmS16le48000Mono, capyio_protocol::NativeAudioPreset::PcmS16le48000Stereo] {
+        check_native_audio_worker_preparation(preset);
+    }
+}
+
+fn check_native_audio_worker_preparation(preset: capyio_protocol::NativeAudioPreset) {
     use capyio_core::{FormatDescriptor, InteroperabilityMode, StreamId};
     use capyio_protocol::{NativeAudioDataOffer, NativeAudioEndpoint};
     use capyio_runtime::PortLeasePolicy;
@@ -61,6 +67,7 @@ fn native_audio_worker_preparation_requires_current_matching_offers_and_local_le
             for port in capability.ports.values_mut() {
                 if port.profile == capyio_core::ProfileId::audio_frames_v1() {
                     port.interoperability_mode = InteroperabilityMode::AdapterManaged;
+                    port.formats = vec![FormatDescriptor::new(preset.format_name())];
                 }
             }
         }
@@ -68,7 +75,7 @@ fn native_audio_worker_preparation_requires_current_matching_offers_and_local_le
     };
     let windows = convert(windows_node());
     let android = convert(android_node());
-    let mono = FormatDescriptor::new("pcm-s16le-48000-mono");
+    let mono = FormatDescriptor::new(preset.format_name());
     let find = |node: &NodeDescriptor, direction| {
         node.capabilities
             .values()
@@ -115,11 +122,13 @@ fn native_audio_worker_preparation_requires_current_matching_offers_and_local_le
         port: 40211,
         stream_id: StreamId::new(),
         endpoint: NativeAudioEndpoint::Sink,
+        preset,
     };
     let peer = NativeAudioDataOffer {
         port: 40210,
         stream_id: local.stream_id,
         endpoint: NativeAudioEndpoint::Source,
+        preset,
     };
     android_link
         .send_native_audio_data_offer(runtime.route(id).unwrap(), peer, 1)
@@ -134,6 +143,7 @@ fn native_audio_worker_preparation_requires_current_matching_offers_and_local_le
     };
     let result = prepare(&runtime, &received, 1).unwrap();
     assert_eq!(result.stream_id, local.stream_id);
+    assert_eq!(result.preset, preset);
     assert_eq!((result.local_port, result.peer_port), (40211, 40210));
     assert_eq!(result.authorization_expires_at_ms, 5000);
     assert_eq!(result.local_lease_expires_at_ms, 3000);
@@ -143,7 +153,7 @@ fn native_audio_worker_preparation_requires_current_matching_offers_and_local_le
             .prepare_native_audio_worker(&runtime, id, local, &received, false, 1)
             .is_err()
     );
-    for case in 0..7 {
+    for case in 0..8 {
         let mut bad = received.clone();
         match case {
             0 => bad.native_audio_data.as_mut().unwrap().stream_id = StreamId::new(),
@@ -156,7 +166,11 @@ fn native_audio_worker_preparation_requires_current_matching_offers_and_local_le
                     expires_at_ms: Some(4000),
                 }
             }
-            _ => bad.route.id = capyio_core::RouteId::new(),
+            6 => bad.route.id = capyio_core::RouteId::new(),
+            _ => bad.native_audio_data.as_mut().unwrap().preset = match preset {
+                capyio_protocol::NativeAudioPreset::PcmS16le48000Mono => capyio_protocol::NativeAudioPreset::PcmS16le48000Stereo,
+                capyio_protocol::NativeAudioPreset::PcmS16le48000Stereo => capyio_protocol::NativeAudioPreset::PcmS16le48000Mono,
+            },
         }
         assert!(prepare(&runtime, &bad, 1).is_err(), "case {case}");
     }
@@ -198,6 +212,7 @@ fn native_audio_endpoints_exchange_on_tls_only_for_their_own_route_side() {
         port: 40211,
         stream_id: StreamId::new(),
         endpoint: NativeAudioEndpoint::Sink,
+        preset: capyio_protocol::NativeAudioPreset::PcmS16le48000Mono,
     };
     windows_link
         .send_native_audio_data_offer(&route, offer, 1)
@@ -256,6 +271,7 @@ fn peer_cannot_advertise_the_other_nodes_audio_endpoint() {
         port: 40211,
         stream_id: StreamId::new(),
         endpoint: NativeAudioEndpoint::Sink,
+        preset: capyio_protocol::NativeAudioPreset::PcmS16le48000Mono,
     };
     sender
         .send_envelope(
@@ -280,6 +296,34 @@ fn heartbeat_request_and_acknowledgement_share_the_authenticated_session() {
     let acknowledgement = client.receive_heartbeat().unwrap();
     assert_eq!(acknowledgement.sequence, 1);
     assert!(acknowledgement.acknowledgement);
+}
+
+#[test]
+fn display_start_and_stop_use_the_existing_paired_node_connection() {
+    use capyio_protocol::v1::{DisplaySessionAction, DisplaySessionControl, DisplayStreamMode, DisplayStreamSelection};
+    let (mut server, mut client, _, _) = connected_pair();
+    let request = DisplaySessionControl {
+        operation_id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc".into(),
+        action: DisplaySessionAction::Start as i32,
+        selection: Some(DisplayStreamSelection {
+            mode: Some(DisplayStreamMode { width: 1920, height: 1080, refresh_millihertz: 60000 }),
+            bitrate_kbps: 15000,
+        }),
+        ..Default::default()
+    };
+    client.send_display_session_control(request.clone()).unwrap();
+    match server.receive_control_message().unwrap() {
+        ReceivedControlMessage::DisplaySessionControl(received) => assert_eq!(received, request),
+        _ => panic!("expected display request"),
+    }
+    let stopped = DisplaySessionControl { action: DisplaySessionAction::Stop as i32, ..request };
+    server.send_display_session_control(stopped.clone()).unwrap();
+    match client.receive_control_message().unwrap() {
+        ReceivedControlMessage::DisplaySessionControl(received) => assert_eq!(received, stopped),
+        _ => panic!("expected display stop"),
+    }
+    client.send_heartbeat(1, false).unwrap();
+    assert_eq!(server.receive_heartbeat().unwrap().sequence, 1);
 }
 
 #[test]

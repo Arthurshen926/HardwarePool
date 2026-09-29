@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory = $true)] [string]$DisplayControlUserSid,
     [Parameter(Mandatory = $true)] [string]$ExpectedOriginalImagePath,
     [Parameter(Mandatory = $true)] [string]$EvidenceRoot,
+    [string]$AudioRouteControlUserSid = '',
     [string]$LocalIpv4 = '100.66.231.100',
     [string]$AndroidIpv4 = '100.110.59.35'
 )
@@ -20,6 +21,9 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 }
 if ($DisplayControlUserSid -notmatch '^S-1-(?:\d+-)+\d+$') {
     throw 'Display control SID is invalid.'
+}
+if ($AudioRouteControlUserSid -and $AudioRouteControlUserSid -notmatch '^S-1-(?:\d+-)+\d+$') {
+    throw 'Audio Route control SID is invalid.'
 }
 $serviceExe = (Resolve-Path -LiteralPath $ServiceExecutable -ErrorAction Stop).Path
 $speakerExe = (Resolve-Path -LiteralPath $SpeakerBroker -ErrorAction Stop).Path
@@ -64,6 +68,9 @@ $newArguments = @(
     '--single-display-config', $displayConfigPath,
     '--display-control-user-sid', $DisplayControlUserSid
 )
+if ($AudioRouteControlUserSid) {
+    $newArguments += @('--audio-route-control-user-sid', $AudioRouteControlUserSid)
+}
 $quote = { param([string]$Value) '"' + $Value.Replace('"', '\"') + '"' }
 $newImagePath = (& $quote $serviceExe) + ' ' + (($newArguments | ForEach-Object { & $quote $_ }) -join ' ')
 
@@ -100,6 +107,7 @@ try {
         serviceSha256 = (Get-FileHash -LiteralPath $serviceExe -Algorithm SHA256).Hash
         displayConfigSha256 = (Get-FileHash -LiteralPath $displayConfigPath -Algorithm SHA256).Hash
         displayControlUserSid = $DisplayControlUserSid
+        audioRouteControlUserSid = $AudioRouteControlUserSid
         localIpv4 = $LocalIpv4
         androidIpv4 = $AndroidIpv4
     }

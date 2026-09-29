@@ -61,13 +61,35 @@ pub struct ValidatedRouteStatus {
     pub session_id: SessionId,
     pub route: capyio_core::Route,
     pub touchpad_data: Option<TouchpadDataOffer>,
+    pub haptics_data: Option<HapticsDataOffer>,
     pub native_audio_data: Option<Box<crate::NativeAudioDataOffer>>,
+    pub camera_data: Option<crate::CameraDataOffer>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TouchpadDataOffer {
     pub port: u16,
     pub stream_id: capyio_core::StreamId,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HapticsDataOffer {
+    pub port: u16,
+    pub stream_id: capyio_core::StreamId,
+}
+
+impl HapticsDataOffer {
+    fn validate(self, route: &capyio_core::Route) -> Result<(), ProtocolError> {
+        use capyio_core::{AuthorizationState, RouteBackend, RouteState};
+        if self.port == 0 || self.stream_id.as_uuid().is_nil() || route.epoch == 0
+            || route.profile != capyio_core::ProfileId::haptics_feedback_v1()
+            || route.backend != RouteBackend::AdapterManaged
+            || !matches!(route.state, RouteState::Starting | RouteState::Active)
+            || !matches!(route.authorization, AuthorizationState::Authorized { expires_at_ms: Some(expiry) } if expiry > 0) {
+            return Err(ProtocolError::InvalidRouteControl("invalid haptics data offer"));
+        }
+        Ok(())
+    }
 }
 
 impl TouchpadDataOffer {
@@ -342,7 +364,13 @@ pub fn encode_route_status_with_touchpad_data(
     route: &capyio_core::Route,
     touchpad_data: Option<TouchpadDataOffer>,
 ) -> Result<Vec<u8>, ProtocolError> {
-    encode_route_status_data(session_id, route, touchpad_data, None)
+    encode_route_status_data(session_id, route, touchpad_data, None, None, None)
+}
+
+pub fn encode_route_status_with_haptics_data(
+    session_id: SessionId, route: &capyio_core::Route, offer: HapticsDataOffer,
+) -> Result<Vec<u8>, ProtocolError> {
+    encode_route_status_data(session_id, route, None, None, Some(offer), None)
 }
 
 pub fn encode_route_status_with_native_audio_data(
@@ -350,7 +378,11 @@ pub fn encode_route_status_with_native_audio_data(
     route: &capyio_core::Route,
     offer: crate::NativeAudioDataOffer,
 ) -> Result<Vec<u8>, ProtocolError> {
-    encode_route_status_data(session_id, route, None, Some(offer))
+    encode_route_status_data(session_id, route, None, Some(offer), None, None)
+}
+
+pub fn encode_route_status_with_camera_data(session_id: SessionId, route: &capyio_core::Route, offer: crate::CameraDataOffer) -> Result<Vec<u8>, ProtocolError> {
+    encode_route_status_data(session_id, route, None, None, None, Some(offer))
 }
 
 fn encode_route_status_data(
@@ -358,6 +390,8 @@ fn encode_route_status_data(
     route: &capyio_core::Route,
     touchpad_data: Option<TouchpadDataOffer>,
     native_audio_data: Option<crate::NativeAudioDataOffer>,
+    haptics_data: Option<HapticsDataOffer>,
+    camera_data: Option<crate::CameraDataOffer>,
 ) -> Result<Vec<u8>, ProtocolError> {
     if route.session_id != session_id {
         return Err(ProtocolError::InvalidRouteControl(
@@ -370,6 +404,8 @@ fn encode_route_status_data(
     if let Some(offer) = native_audio_data {
         offer.validate(route)?;
     }
+    if let Some(offer) = haptics_data { offer.validate(route)?; }
+    if let Some(offer) = camera_data { offer.validate(route)?; }
     let envelope = new_envelope(
         Some(session_id),
         v1::envelope::Payload::RouteStatus(Box::new(v1::RouteStatus {
@@ -379,6 +415,10 @@ fn encode_route_status_data(
                 stream_id: offer.stream_id.to_string(),
             }),
             native_audio_data: native_audio_data.map(crate::NativeAudioDataOffer::to_wire),
+            camera_data: camera_data.map(|offer| v1::CameraDataOffer { port: u32::from(offer.port), stream_id: offer.stream_id.to_string() }),
+            haptics_data: haptics_data.map(|offer| v1::HapticsDataOffer {
+                port: u32::from(offer.port), stream_id: offer.stream_id.to_string(),
+            }),
         })),
     );
     encode_envelope_checked(&envelope)
@@ -404,7 +444,8 @@ pub fn decode_route_status(bytes: &[u8]) -> Result<ValidatedRouteStatus, Protoco
             "Route belongs to another Session",
         ));
     }
-    if status.touchpad_data.is_some() && status.native_audio_data.is_some() {
+    if [status.touchpad_data.is_some(), status.native_audio_data.is_some(), status.haptics_data.is_some(), status.camera_data.is_some()]
+        .into_iter().filter(|present| *present).count() > 1 {
         return Err(ProtocolError::InvalidRouteControl(
             "conflicting data offers",
         ));
@@ -413,6 +454,20 @@ pub fn decode_route_status(bytes: &[u8]) -> Result<ValidatedRouteStatus, Protoco
         .native_audio_data
         .map(|offer| crate::NativeAudioDataOffer::from_wire(offer, &route))
         .transpose()?;
+    let camera_data = status.camera_data.map(|wire| {
+        let offer = crate::CameraDataOffer { port: wire.port.try_into().map_err(|_| ProtocolError::InvalidRouteControl("invalid camera port"))?, stream_id: wire.stream_id.parse().map_err(|_| ProtocolError::InvalidRouteControl("invalid camera Stream ID"))? };
+        offer.validate(&route)?;
+        Ok::<_, ProtocolError>(offer)
+    }).transpose()?;
+    let haptics_data = status.haptics_data.map(|offer| {
+        let offer = HapticsDataOffer {
+            port: u16::try_from(offer.port).map_err(|_| ProtocolError::InvalidRouteControl("invalid haptics port"))?,
+            stream_id: capyio_core::StreamId::from_str(&offer.stream_id)
+                .map_err(|_| ProtocolError::InvalidRouteControl("invalid haptics Stream ID"))?,
+        };
+        offer.validate(&route)?;
+        Ok::<_, ProtocolError>(offer)
+    }).transpose()?;
     let touchpad_data = status
         .touchpad_data
         .map(|offer| {
@@ -433,7 +488,9 @@ pub fn decode_route_status(bytes: &[u8]) -> Result<ValidatedRouteStatus, Protoco
         session_id,
         route,
         touchpad_data,
+        haptics_data,
         native_audio_data: native_audio_data.map(Box::new),
+        camera_data,
     })
 }
 
@@ -760,6 +817,12 @@ pub fn validate_envelope(envelope: &v1::Envelope) -> Result<(), ProtocolError> {
     }
     if envelope.payload.is_none() {
         return Err(ProtocolError::MissingField("envelope.payload"));
+    }
+    if let Some(v1::envelope::Payload::DisplaySessionControl(value)) = &envelope.payload {
+        if envelope.session_id.is_empty() {
+            return Err(ProtocolError::MissingField("envelope.session_id"));
+        }
+        crate::validate_display_session_control(value)?;
     }
     if let Some(v1::envelope::Payload::CatalogSnapshot(snapshot)) = &envelope.payload
         && let Some(node) = &snapshot.node

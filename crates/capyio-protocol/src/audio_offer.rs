@@ -10,6 +10,25 @@ pub enum NativeAudioEndpoint {
     Sink,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeAudioPreset {
+    PcmS16le48000Mono,
+    PcmS16le48000Stereo,
+}
+
+impl NativeAudioPreset {
+    pub const fn format_name(self) -> &'static str {
+        match self {
+            Self::PcmS16le48000Mono => "pcm-s16le-48000-mono",
+            Self::PcmS16le48000Stereo => "pcm-s16le-48000-stereo",
+        }
+    }
+
+    pub const fn channels(self) -> u8 {
+        match self { Self::PcmS16le48000Mono => 1, Self::PcmS16le48000Stereo => 2 }
+    }
+}
+
 /// Only the current explicitly insecure laboratory PCM contract is supported.
 /// Receiving this value grants neither permission nor transport security.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -17,6 +36,7 @@ pub struct NativeAudioDataOffer {
     pub port: u16,
     pub stream_id: StreamId,
     pub endpoint: NativeAudioEndpoint,
+    pub preset: NativeAudioPreset,
 }
 
 impl NativeAudioDataOffer {
@@ -54,7 +74,10 @@ impl NativeAudioDataOffer {
                 NativeAudioEndpoint::Source => 1,
                 NativeAudioEndpoint::Sink => 2,
             },
-            preset: 1,
+            preset: match self.preset {
+                NativeAudioPreset::PcmS16le48000Mono => 1,
+                NativeAudioPreset::PcmS16le48000Stereo => 2,
+            },
             transport: 1,
         }
     }
@@ -63,12 +86,17 @@ impl NativeAudioDataOffer {
         value: v1::NativeAudioDataOffer,
         route: &Route,
     ) -> Result<Self, ProtocolError> {
-        if value.preset != 1 || value.transport != 1 {
+        if value.transport != 1 {
             return Err(ProtocolError::InvalidRouteControl(
                 "unsupported native audio preset or transport",
             ));
         }
         let offer = Self {
+            preset: match value.preset {
+                1 => NativeAudioPreset::PcmS16le48000Mono,
+                2 => NativeAudioPreset::PcmS16le48000Stereo,
+                _ => return Err(ProtocolError::InvalidRouteControl("unsupported native audio preset")),
+            },
             port: value
                 .port
                 .try_into()

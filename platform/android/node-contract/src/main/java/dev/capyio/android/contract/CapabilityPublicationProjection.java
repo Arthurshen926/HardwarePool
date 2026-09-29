@@ -8,6 +8,14 @@ import java.util.Set;
 public final class CapabilityPublicationProjection {
     private CapabilityPublicationProjection() {}
 
+    public static CapabilityCatalogSnapshot projectWithSpeakerSelection(
+            CapabilityCatalogSnapshot catalog, Set<String> selectedSources, boolean speakerSelected) {
+        CapabilityCatalogSnapshot publication = project(catalog, selectedSources);
+        return new CapabilityCatalogSnapshot(publication.nodeId(), publication.moduleCount(),
+                publication.capabilities().stream().filter(capability ->
+                        capability.kind() != CapabilityKind.SPEAKER || speakerSelected).toList());
+    }
+
     public static CapabilityCatalogSnapshot project(
             CapabilityCatalogSnapshot catalog,
             Set<String> selectedSourceCapabilityIds) {

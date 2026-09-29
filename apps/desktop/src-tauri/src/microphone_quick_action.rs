@@ -198,6 +198,13 @@ impl MicrophoneQuickAction {
     }
 
     pub fn is_configured(&self) -> bool {
+        #[cfg(windows)]
+        if capyio_windows_service::BrokerServiceClient::default()
+            .native_microphone_status()
+            .is_ok()
+        {
+            return true;
+        }
         self.controller.is_some()
     }
 
@@ -228,6 +235,19 @@ impl MicrophoneQuickAction {
         if request.action_id != MICYOU_ACTION_ID {
             return Err("unknown Quick Action".to_owned());
         }
+        #[cfg(windows)]
+        {
+            let client = capyio_windows_service::BrokerServiceClient::default();
+            if client.native_microphone_status().is_ok() {
+                let snapshot = match request.operation {
+                    QuickActionOperation::Start | QuickActionOperation::Retry => {
+                        client.native_microphone_start()
+                    }
+                    QuickActionOperation::Stop => client.native_microphone_stop(),
+                }?;
+                return Ok(native_microphone_dto(snapshot));
+            }
+        }
         let controller = self
             .controller
             .as_mut()
@@ -243,6 +263,12 @@ impl MicrophoneQuickAction {
     }
 
     pub fn dto(&self, runtime: &NodeRuntime) -> Result<UiQuickAction, String> {
+        #[cfg(windows)]
+        if let Ok(snapshot) =
+            capyio_windows_service::BrokerServiceClient::default().native_microphone_status()
+        {
+            return Ok(native_microphone_dto(snapshot));
+        }
         let Some(controller) = self.controller.as_ref() else {
             return Ok(UiQuickAction {
                 schema_version: QUICK_ACTION_SCHEMA_VERSION,
@@ -305,6 +331,51 @@ impl MicrophoneQuickAction {
         if let Some(controller) = self.controller.as_mut() {
             let _ = controller.stop(runtime);
         }
+    }
+}
+
+#[cfg(windows)]
+fn native_microphone_dto(snapshot: capyio_windows_service::BrokerServiceSnapshot) -> UiQuickAction {
+    use capyio_windows_service::BrokerServiceState;
+    let running = snapshot.state == BrokerServiceState::Active;
+    UiQuickAction {
+        schema_version: QUICK_ACTION_SCHEMA_VERSION,
+        id: MICYOU_ACTION_ID,
+        kind: "route_control",
+        title: "将手机麦克风用作电脑麦克风",
+        summary: "Android 麦克风 → CapyIO Microphone · 原生音频后台（独立启停）",
+        status: if running {
+            "active"
+        } else if snapshot.state == BrokerServiceState::Failed {
+            "failed"
+        } else {
+            "idle"
+        },
+        simulated: false,
+        route_id: None,
+        route_state: None,
+        route_epoch: None,
+        available_operations: if running { vec!["stop"] } else { vec!["start"] },
+        evidence_level: "native_receiver_process_ready_only",
+        connection_hint: Some(format!(
+            "原生麦克风接收端 {}，平板发送端 {}。后台就绪不代表已收到音频；本操作不启动扬声器。{}",
+            snapshot
+                .local_endpoint
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            snapshot
+                .peer_endpoint
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            match (snapshot.produced_frames, snapshot.consumed_frames) {
+                (Some(produced), Some(consumed)) => format!(
+                    " Windows 音频环累计写入 {produced} 帧、读取 {consumed} 帧（服务生命周期累计值，不代表当前正在接收）。"
+                ),
+                _ => " Windows 音频环计数暂不可读。".to_owned(),
+            },
+        )),
+        problem_code: snapshot.problem_code,
+        problem: None,
     }
 }
 

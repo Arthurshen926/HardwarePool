@@ -17,6 +17,7 @@ serde_json.workspace = true
 sha2.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+capyio-audio = { path = "../../../crates/capyio-audio" }
 capyio-display-stream-adapter = { path = "../../../adapters/sunshine-moonlight" }
 capyio-display-engine-host = { path = "../capyio-display-engine-host" }
 capyio-core = { path = "../../../crates/capyio-core" }

@@ -37,7 +37,27 @@ export function initialResourceView(requested: string | null, saved: string | nu
 
 export function resourceActions(actions: UiQuickAction[], view: HomeView): UiQuickAction[] {
   if (view === "settings") return [];
-  return actions.filter((action) => !action.simulated && action.kind === (view === "local" ? "capability_control" : "route_control"));
+  return actions.filter((action) => {
+    // Keep an already running diagnostic reachable for Stop; ordinary use belongs
+    // to the system-camera action. The full action remains in the diagnostic view.
+    if (action.id === 'capyio.quick-action.android-camera-receiver'
+      && ['idle', 'stopped', 'blocked'].includes(action.status)) return false;
+    if (actions.some(item => item.id === 'capyio.quick-action.android-gamepad' && !item.simulated)
+      && ['capyio.quick-action.android-imu', 'capyio.quick-action.android-haptics'].includes(action.id)) return false;
+    const remote = action.kind === "route_control" || [
+      "capyio.quick-action.android-system-camera",
+      "capyio.quick-action.android-camera-receiver",
+    ].includes(action.id);
+    return !action.simulated && (view === "remote" ? remote : !remote);
+  });
+}
+
+// Presentation grouping only: underlying capabilities, grants and routes remain intact.
+export function primaryHardwareResources(capabilities: UiCapability[]): UiCapability[] {
+  const gamepadNodes = new Set(capabilities.filter(c => c.capabilityClass === 'gamepad' && !c.simulated).map(c => c.nodeId));
+  return capabilities.filter(c => !gamepadNodes.has(c.nodeId) || !(
+    (c.capabilityClass === 'imu' && c.ports.some(p => p.profile === 'capyio.motion.imu-samples/1'))
+    || (c.capabilityClass === 'haptics' && c.ports.some(p => p.direction === 'sink' && p.profile === 'capyio.haptics.feedback/1'))));
 }
 
 export function peerResourceGroups(nodes: UiNode[], capabilities: UiCapability[]) {
@@ -53,8 +73,8 @@ const androidResources = [
   ["microphone", "麦克风", "采集本机声音，供电脑使用"],
   ["speaker", "扬声器", "在本机播放电脑发送的声音"],
   ["camera", "摄像头", "选择摄像头和画质，向电脑提供视频"],
-  ["imu", "独立 IMU", "共享加速度计与陀螺仪数据"],
-  ["gamepad", "体感手柄", "触控按键、摇杆与体感输入"],
+  ["imu", "运动传感器（独立 IMU）", "单独共享加速度和陀螺仪；不需要打开触控手柄"],
+  ["gamepad", "手柄与体感", "触控手柄、仅体感模式和游戏振动设置"],
   ["touchpad", "触控板", "将本机触摸屏作为多点触控板"],
   ["haptics", "振动反馈", "管理本机振动并执行短时测试"],
 ] as const;
@@ -74,6 +94,9 @@ export function localResourceBindings(localNodeId: string | null, capabilities: 
 }
 
 export function actionPresentation(action: UiQuickAction): { title: string; summary: string } {
+  if (action.id === 'capyio.quick-action.android-camera-receiver') {
+    return { title: '摄像头传输诊断（不提供系统摄像头）', summary: '仅接收和解码手机视频，用于排障；Windows 相机、会议软件请使用“手机作为系统摄像头”。不要同时启动两个入口。' };
+  }
   const entry = androidResources.find(([key]) => action.id === `capyio.quick-action.android-${key}`);
   return entry ? { title: entry[1], summary: entry[2] } : { title: action.title, summary: action.summary };
 }

@@ -24,13 +24,30 @@ declare global {
       clearRememberedResourcePermissions?(): boolean;
       getQuickActionsJson(): string;
       getGamepadStateJson(): string;
+      getControllerUseJson?(): string;
+      getControllerPeersJson?(): string;
+      getAudioPeersJson?(): string;
+      getAudioUsesJson?(): string;
+      getCameraPeersJson?(): string;
+      getCameraUseJson?(): string;
+      startCameraUse?(peerNodeId: string): boolean;
+      stopCameraUse?(): boolean;
+      startAudioUse?(peerNodeId: string, direction: string): boolean;
+      stopAudioUse?(direction: string): boolean;
+      startControllerUse?(peerNodeId: string, mode: string): boolean;
+      stopControllerUse?(): boolean;
       getTouchpadStateJson(): string;
       getAudioStateJson(): string;
       getAudioPeerSettingsJson?(direction: string): string;
       getDisplayStateJson?(): string;
+      getDisplayPeersJson?(): string;
+      getDisplayUseJson?(): string;
+      startDisplayUse?(peerNodeId: string, width: number, height: number, refreshMillihertz: number, bitrateKbps: number, automatic: boolean): boolean;
+      stopDisplayUse?(): boolean;
       importDisplayProvisioning?(): boolean;
       importPairingInvitation?(): boolean;
       openDisplayReceiver?(): boolean;
+      configureDisplayViewing?(fullscreen: boolean, keepAwake: boolean, showStatistics: boolean): boolean;
       configureAudioPeer?(direction: string, host: string, localPort: number, peerPort: number, trustedLabConfirmed: boolean): boolean;
       getCameraSettingsJson(): string;
       setLocalCapabilityShared(capabilityId: string, selected: boolean): boolean;
@@ -41,6 +58,13 @@ declare global {
       configureControllerRoute(host: string, port: number, token: string): boolean;
       updateTouchpad(encodedContacts: string): boolean;
       setTouchpadImmersive?(active: boolean): boolean;
+      getGamepadLayout?(): string;
+      getGamepadMotionSettings?(): string;
+      setGamepadMotionEnabled?(enabled: boolean): boolean;
+      setControllerMode?(mode: 'touch' | 'motion' | 'stopped'): boolean;
+      getHapticsSettings?(): string;
+      setHapticsStrength?(percent: number): boolean;
+      saveGamepadLayout?(layout: string): boolean;
       performTouchpadHaptic?(effect: "tap" | "drag"): boolean;
       getTouchpadHapticStrength?(): number;
       setTouchpadHapticStrength?(strength: number): boolean;
@@ -52,6 +76,61 @@ declare global {
 }
 
 class AndroidNodeCapyIOApi implements CapyIOApi {
+  async getCameraPeers(): ReturnType<CapyIOApi['getCameraPeers']> { return JSON.parse(window.CapyIOAndroid?.getCameraPeersJson?.() ?? '[]'); }
+  async getCameraUse(): ReturnType<CapyIOApi['getCameraUse']> { return JSON.parse(window.CapyIOAndroid?.getCameraUseJson?.() ?? 'null'); }
+  async startCameraUse(peerNodeId: string): Promise<void> {
+    if (window.CapyIOAndroid?.startCameraUse?.(peerNodeId) !== true) throw new Error('相机申请未被接受，请检查节点连接和相机资源。');
+  }
+  async stopCameraUse(): Promise<void> {
+    if (window.CapyIOAndroid?.stopCameraUse?.() !== true) throw new Error('未能提交相机停止请求。');
+  }
+  async getAudioPeers(): ReturnType<CapyIOApi['getAudioPeers']> { return JSON.parse(window.CapyIOAndroid?.getAudioPeersJson?.() ?? '[]'); }
+  async getAudioUses(): ReturnType<CapyIOApi['getAudioUses']> { return JSON.parse(window.CapyIOAndroid?.getAudioUsesJson?.() ?? '[]'); }
+  async startAudioUse(peerNodeId: string, direction: import('./types').AudioUseDirection): Promise<void> {
+    if (window.CapyIOAndroid?.startAudioUse?.(peerNodeId, direction) !== true) throw new Error('音频申请未被接受，请检查节点连接、资源发布和应用版本。');
+  }
+  async stopAudioUse(direction: import('./types').AudioUseDirection): Promise<void> {
+    if (window.CapyIOAndroid?.stopAudioUse?.(direction) !== true) throw new Error('未能提交音频停止请求。');
+  }
+  async getControllerPeers(): ReturnType<CapyIOApi['getControllerPeers']> { return JSON.parse(window.CapyIOAndroid?.getControllerPeersJson?.() ?? '[]'); }
+  async getControllerUse(): ReturnType<CapyIOApi['getControllerUse']> { return JSON.parse(window.CapyIOAndroid?.getControllerUseJson?.() ?? 'null'); }
+  async startControllerUse(peerNodeId: string, mode: import('./types').ControllerUseMode): Promise<void> {
+    if (window.CapyIOAndroid?.startControllerUse?.(peerNodeId, mode) !== true) throw new Error('手柄启动请求未被接受，请检查节点连接和应用版本。');
+  }
+  async stopControllerUse(): Promise<void> {
+    if (window.CapyIOAndroid?.stopControllerUse?.() !== true) throw new Error('手柄停止请求未被接受。');
+  }
+  async getRemoteControllerSettings(_nodeId: string) { return null; }
+  async setRemoteControllerSettings(_nodeId: string, _expectedRevision: number, _motionEnabled: boolean, _hapticsStrength: number): Promise<void> { throw new Error('当前节点拥有本地手柄设置，请使用本地设置'); }
+  async getHapticsSettings() {
+    const value = JSON.parse(window.CapyIOAndroid?.getHapticsSettings?.() ?? 'null');
+    if (value === null) return null;
+    if (!Number.isInteger(value.strength) || value.strength < 0 || value.strength > 100 || typeof value.available !== 'boolean') throw new Error('振动设置无效');
+    return { strength: value.strength as number, available: value.available as boolean };
+  }
+  async setHapticsStrength(percent: number): Promise<void> {
+    if (window.CapyIOAndroid?.setHapticsStrength?.(percent) !== true) throw new Error('无法保存振动强度');
+  }
+  async getGamepadMotionSettings() {
+    const value = JSON.parse(window.CapyIOAndroid?.getGamepadMotionSettings?.() ?? 'null');
+    if (value === null) return null;
+    if (typeof value.enabled !== 'boolean' || typeof value.available !== 'boolean' || typeof value.independentActive !== 'boolean') throw new Error('手柄体感状态无效');
+    return { enabled: value.enabled as boolean, available: value.available as boolean, independentActive: value.independentActive as boolean };
+  }
+  async setGamepadMotionEnabled(enabled: boolean): Promise<void> {
+    if (window.CapyIOAndroid?.setGamepadMotionEnabled?.(enabled) !== true) throw new Error('无法启用体感，请检查加速度计和陀螺仪是否可用。');
+  }
+  async setAndroidControllerMode(mode: 'touch' | 'motion' | 'stopped'): Promise<void> {
+    if (window.CapyIOAndroid?.setControllerMode?.(mode) !== true) throw new Error('手柄模式切换未被 Android 接受，请检查应用版本和运行状态。');
+  }
+  async getGamepadLayout(): Promise<string | null> { return window.CapyIOAndroid?.getGamepadLayout?.() ?? null; }
+  async saveGamepadLayout(layout: string): Promise<void> {
+    if (window.CapyIOAndroid?.saveGamepadLayout?.(layout) !== true) throw new Error('无法保存手柄布局');
+  }
+  async setGamepadImmersive(active: boolean): Promise<void> {
+    // Reuse the host's input-surface system-bars/keep-awake presentation only.
+    window.CapyIOAndroid?.setTouchpadImmersive?.(active);
+  }
   async getBackgroundWaitingEnabled(): Promise<boolean> {
     return window.CapyIOAndroid?.getBackgroundWaitingEnabled?.() === true;
   }
@@ -108,6 +187,20 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
       throw new Error("当前 APK 不支持导入配对邀请。");
     }
   }
+  async getDisplayPeers(): Promise<import("./types").UiDisplayPeer[]> {
+    return JSON.parse(window.CapyIOAndroid?.getDisplayPeersJson?.() ?? '[]');
+  }
+  async getDisplayUse(): Promise<import("./types").UiDisplayUse | null> {
+    return JSON.parse(window.CapyIOAndroid?.getDisplayUseJson?.() ?? 'null');
+  }
+  async startDisplayUse(peerNodeId: string, selection: import("./types").UiDisplaySelection): Promise<void> {
+    if (!window.CapyIOAndroid?.startDisplayUse?.(peerNodeId, selection.width, selection.height, selection.refreshMillihertz, selection.bitrateKbps, selection.automatic ?? false)) {
+      throw new Error('无法发起显示共享，请确认节点已连接且两端均为配套新版。');
+    }
+  }
+  async stopDisplayUse(): Promise<void> {
+    if (!window.CapyIOAndroid?.stopDisplayUse?.()) throw new Error('无法提交停止显示共享，请检查节点运行状态。');
+  }
   async getDisplaySenderState(): Promise<import("./types").UiDisplaySenderState | null> { return null; }
   async startDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { throw new Error("本机不提供 Windows 显示发送控制。"); }
   async stopDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { throw new Error("本机不提供 Windows 显示发送控制。"); }
@@ -123,7 +216,10 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
     }
     return state;
   }
-  async openDisplayReceiver(): Promise<void> {
+  async openDisplayReceiver(options?: import("./types").UiDisplayViewingOptions): Promise<void> {
+    if (options && !window.CapyIOAndroid?.configureDisplayViewing?.(options.fullscreen, options.keepAwake, options.showStatistics)) {
+      throw new Error("请更新配套 APK 后使用显示接收设置。");
+    }
     if (!window.CapyIOAndroid?.openDisplayReceiver?.()) throw new Error("显示接收配置或原生组件尚未就绪，请刷新检查。");
   }
   async importDisplayProvisioning(): Promise<void> {
@@ -200,6 +296,8 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
   }
   refreshWindowsGamepadPreflight(): Promise<UiGamepadState> { return this.readOnly(); }
   startWindowsGamepadProjection(): Promise<UiGamepadState> { return this.readOnly(); }
+  startControllerHost(): Promise<UiGamepadState> { return this.readOnly(); }
+  stopControllerHost(): Promise<UiGamepadState> { return this.readOnly(); }
   stopWindowsGamepadProjection(): Promise<UiGamepadState> { return this.readOnly(); }
   async updateGamepadState(update: GamepadControlUpdate): Promise<UiGamepadState> {
     const bridge = window.CapyIOAndroid;
@@ -354,6 +452,16 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
 }
 
 class TauriCapyIOApi implements CapyIOApi {
+  getRemoteControllerSettings(nodeId: string): ReturnType<CapyIOApi['getRemoteControllerSettings']> { return invoke('get_remote_controller_settings', { nodeId }); }
+  setRemoteControllerSettings(nodeId: string, expectedRevision: number, motionEnabled: boolean, hapticsStrength: number): Promise<void> { return invoke('set_remote_controller_settings', { nodeId, expectedRevision, motionEnabled, hapticsStrength }); }
+  async getGamepadMotionSettings() { return null; }
+  async getHapticsSettings() { return null; }
+  async setHapticsStrength(_percent: number): Promise<void> { throw new Error('请在振动设备所在节点设置强度'); }
+  async setGamepadMotionEnabled(_enabled: boolean): Promise<void> { throw new Error('请在手柄所在节点设置体感'); }
+  async setAndroidControllerMode(_mode: 'touch' | 'motion' | 'stopped'): Promise<void> { throw new Error('请在 Android 手柄页选择发送模式'); }
+  async getGamepadLayout(): Promise<string | null> { return localStorage.getItem('capyio.gamepad-layout.v1'); }
+  async saveGamepadLayout(layout: string): Promise<void> { localStorage.setItem('capyio.gamepad-layout.v1', layout); }
+  async setGamepadImmersive(_active: boolean): Promise<void> {}
   async getControlConnectionFailure(): Promise<string | null> { return null; }
   startPairedListener(nodeId: string, bindHost: string, port: number): Promise<number> {
     return invoke<number>("start_paired_listener", { request: { nodeId, bindHost, port } });
@@ -364,8 +472,20 @@ class TauriCapyIOApi implements CapyIOApi {
   }
   async getBackgroundWaitingEnabled(): Promise<boolean> { return false; }
   async setBackgroundWaitingEnabled(): Promise<void> { throw new Error("Windows 后台节点等待尚未开放。"); }
-  async getResourceRequests() { return []; }
-  async resolveResourceRequest(): Promise<void> { throw new Error("本机尚未提供资源授权请求入口"); }
+  getControllerUse(): ReturnType<CapyIOApi['getControllerUse']> { return invoke('get_controller_use'); }
+  async getCameraPeers(): ReturnType<CapyIOApi['getCameraPeers']> { return []; }
+  async getCameraUse(): ReturnType<CapyIOApi['getCameraUse']> { return null; }
+  async startCameraUse(): Promise<void> { throw new Error('Windows 请在远程资源中选择具体相机。'); }
+  async stopCameraUse(): Promise<void> { throw new Error('Windows 请在远程资源中停止具体相机。'); }
+  async getAudioPeers(): ReturnType<CapyIOApi['getAudioPeers']> { return []; }
+  async getAudioUses(): ReturnType<CapyIOApi['getAudioUses']> { return []; }
+  async startAudioUse(): Promise<void> { throw new Error('Windows 请在远程资源中选择具体麦克风或扬声器。'); }
+  async stopAudioUse(): Promise<void> { throw new Error('Windows 请在远程资源中停止具体音频资源。'); }
+  async getControllerPeers(): ReturnType<CapyIOApi['getControllerPeers']> { return []; } // Windows uses its complete Runtime snapshot.
+  startControllerUse(peerNodeId: string, mode: import('./types').ControllerUseMode): Promise<void> { return invoke('start_controller_use', { peerNodeId, mode }); }
+  stopControllerUse(): Promise<void> { return invoke('stop_controller_use'); }
+  async getResourceRequests() { return parseResourceRequests(await invoke('get_resource_requests')); }
+  async resolveResourceRequest(routeId: string, allow: boolean, remember = false): Promise<void> { return invoke('resolve_resource_request', { routeId, allow, remember }); }
   async getPairedPeers() { return parsePairedPeers(await invoke("get_paired_peers")); }
   checkPairedCredential(nodeId: string): Promise<void> {
     return invoke("check_paired_credential", { request: { nodeId } });
@@ -381,6 +501,12 @@ class TauriCapyIOApi implements CapyIOApi {
   }
   importPairingInvitation(): Promise<void> { return Promise.reject(new Error("请在 Android 端导入配对邀请。")); }
   disconnectPeer(nodeId: string): Promise<void> { return invoke("disconnect_peer", { request: { nodeId } }); }
+  getDisplayPeers(): Promise<import("./types").UiDisplayPeer[]> { return invoke('get_display_peers'); }
+  getDisplayUse(): Promise<import("./types").UiDisplayUse | null> { return invoke('get_display_use_state'); }
+  startDisplayUse(peerNodeId: string, selection: import("./types").UiDisplaySelection): Promise<void> {
+    return invoke('start_display_use', { peerNodeId, ...selection });
+  }
+  stopDisplayUse(): Promise<void> { return invoke('stop_display_use'); }
   async getDisplaySenderState(): Promise<import("./types").UiDisplaySenderState | null> { return parseDisplaySenderState(await invoke("get_display_sender_state")); }
   async startDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { return parseDisplaySenderState(await invoke("start_display_sender")); }
   async stopDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { return parseDisplaySenderState(await invoke("stop_display_sender")); }
@@ -439,8 +565,16 @@ class TauriCapyIOApi implements CapyIOApi {
     return invoke<UiGamepadState>("refresh_windows_gamepad_preflight", { request: { controllerKind } });
   }
 
-  startWindowsGamepadProjection(enableXinputCompanion: boolean): Promise<UiGamepadState> {
-    return invoke<UiGamepadState>("start_windows_gamepad_projection", { request: { enableXinputCompanion } });
+  startWindowsGamepadProjection(controllerKind: WindowsControllerKind): Promise<UiGamepadState> {
+    return invoke<UiGamepadState>("start_windows_gamepad_projection", { request: { controllerKind } });
+  }
+
+  startControllerHost(controllerKind: WindowsControllerKind, port: number): Promise<UiGamepadState> {
+    return invoke<UiGamepadState>("start_controller_host", { request: { controllerKind, port } });
+  }
+
+  stopControllerHost(): Promise<UiGamepadState> {
+    return invoke<UiGamepadState>("stop_controller_host");
   }
 
   stopWindowsGamepadProjection(): Promise<UiGamepadState> {

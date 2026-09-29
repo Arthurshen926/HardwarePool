@@ -6,7 +6,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     error::Error,
     fmt,
     net::{Ipv4Addr, SocketAddr, TcpListener},
@@ -40,6 +40,7 @@ use capyio_runtime::{NodeRuntime, RuntimeError, RuntimeSnapshot};
 #[cfg(target_os = "android")]
 mod android_ffi;
 mod control_exchange;
+mod display_catalog;
 mod touchpad_consent;
 pub use control_exchange::{
     authenticate_android_control_dial, exchange_accepted_android_catalog,
@@ -294,6 +295,20 @@ impl AndroidControlListenerV1 {
         .map_err(|e| e.to_string())
     }
 
+    pub fn haptics_listener(
+        &self,
+        binding: capyio_control_tls::haptics::HapticsTlsBinding,
+    ) -> Result<capyio_control_tls::haptics::HapticsTlsListener, String> {
+        let socket = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(|e| e.to_string())?;
+        capyio_control_tls::haptics::HapticsTlsListener::from_listener(
+            socket,
+            self.touchpad_identity.clone(),
+            binding,
+            Duration::from_secs(2),
+        )
+        .map_err(|e| e.to_string())
+    }
+
     pub fn accept_and_exchange(
         &self,
         runtime: &mut AndroidCatalogRuntimeV1,
@@ -401,7 +416,43 @@ impl From<CatalogLinkError> for AndroidCatalogRuntimeError {
 }
 
 #[derive(Clone, Debug)]
+struct AndroidAudioUse {
+    peer_route: capyio_core::Route,
+    offer: capyio_protocol::NativeAudioDataOffer,
+    peer_address: String,
+    local_port: Option<u16>,
+    offer_pending: bool,
+    observed_state: capyio_core::RouteState,
+}
+
+#[derive(Clone, Debug)]
+struct AndroidCameraUse {
+    route_id: capyio_core::RouteId,
+    offer: Option<(capyio_protocol::CameraDataOffer, String, u64)>,
+    local_intent: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct AndroidCatalogRuntimeV1 {
+    display_use: display_catalog::DisplayUse,
+    audio_uses: BTreeMap<capyio_core::RouteId, AndroidAudioUse>,
+    camera_use: Option<AndroidCameraUse>,
+    audio_local_intent: BTreeSet<capyio_core::RouteId>,
+    audio_status_pending: BTreeSet<capyio_core::RouteId>,
+    controller_use: Option<capyio_core::RouteId>,
+    controller_local_intent: Option<capyio_core::RouteId>,
+    controller_status_pending: Option<capyio_core::RouteId>,
+    controller_observed_state: Option<(capyio_core::RouteId, capyio_core::RouteState)>,
+    controller_settings: Option<capyio_protocol::v1::ControllerSettingsState>,
+    controller_settings_request_origin: Option<(capyio_core::SessionId, u64)>,
+    controller_settings_request: Option<(
+        capyio_core::SessionId,
+        capyio_protocol::v1::ControllerSettingsRequest,
+    )>,
+    controller_receiver: Option<(
+        capyio_core::SessionId,
+        capyio_protocol::v1::ControllerReceiverOffer,
+    )>,
     runtime: NodeRuntime,
     touchpad_consent: touchpad_consent::TouchpadConsentGate,
     publication_revision: u64,
@@ -411,6 +462,19 @@ pub struct AndroidCatalogRuntimeV1 {
 mod connected_catalog_tests {
     use super::*;
     const FIXTURE: &str = include_str!("../../fixtures/android-core-catalog-v1.json");
+
+    #[test]
+    fn controller_status_publication_does_not_select_pure_sinks() {
+        let host = AndroidCatalogRuntimeV1::new(FIXTURE).unwrap();
+        let selected = host.published_source_capabilities();
+        let local = host.snapshot().local_node;
+        assert!(!selected.is_empty());
+        assert!(selected.len() < local.capabilities.len());
+        for capability in local.capabilities.values() {
+            assert_eq!(selected.contains(&capability.id), capability.ports.values().any(|port|
+                port.direction == capyio_core::PortDirection::Source));
+        }
+    }
 
     #[test]
     fn android_catalog_update_retains_an_existing_peer_and_session() {
@@ -480,6 +544,10 @@ impl AndroidCatalogRuntimeV1 {
     }
 
     pub fn touchpad_requires_confirmation(&self, route: &capyio_core::Route) -> bool {
+        touchpad_consent::is_local_touchpad(&self.runtime, route)
+    }
+
+    pub fn resource_requires_confirmation(&self, route: &capyio_core::Route) -> bool {
         touchpad_consent::TouchpadConsentGate::requires_confirmation(&self.runtime, route)
     }
 
@@ -507,16 +575,38 @@ impl AndroidCatalogRuntimeV1 {
         allow: bool,
         now_ms: u64,
     ) -> Result<(), String> {
-        self.touchpad_consent
-            .resolve(&mut self.runtime, route_id, allow, now_ms)
+        if self.display_use.route == route_id.to_string() {
+            self.touchpad_consent.resolve_bounded(&mut self.runtime,route_id,allow,now_ms,
+                Some(self.display_use.peer_deadline.unwrap_or(now_ms.saturating_add(600_000))))?;
+        } else {
+            self.touchpad_consent.resolve(&mut self.runtime, route_id, allow, now_ms)?;
+        }
+        // Consent may be resolved asynchronously by UI or remembered permission,
+        // before any media offer/job exists. Publish the grant independently.
+        self.audio_status_pending.insert(route_id);
+        Ok(())
     }
 
     pub fn new(json: &str) -> Result<Self, AndroidCatalogRuntimeError> {
-        let node = decode_android_catalog_json(json)?;
+        let mut node = decode_android_catalog_json(json)?;
+        display_catalog::install(&mut node);
         Ok(Self {
+            display_use: display_catalog::DisplayUse::default(),
             runtime: NodeRuntime::new(node)?,
+            audio_uses: BTreeMap::new(),
+            camera_use: None,
+            audio_local_intent: BTreeSet::new(),
+            audio_status_pending: BTreeSet::new(),
             touchpad_consent: touchpad_consent::TouchpadConsentGate::default(),
             publication_revision: 0,
+            controller_receiver: None,
+            controller_use: None,
+            controller_local_intent: None,
+            controller_status_pending: None,
+            controller_observed_state: None,
+            controller_settings: None,
+            controller_settings_request_origin: None,
+            controller_settings_request: None,
         })
     }
 
@@ -524,7 +614,8 @@ impl AndroidCatalogRuntimeV1 {
         &mut self,
         json: &str,
     ) -> Result<(), AndroidCatalogRuntimeError> {
-        let node = decode_android_catalog_json(json)?;
+        let mut node = decode_android_catalog_json(json)?;
+        display_catalog::install(&mut node);
         let current = self.runtime.snapshot();
         if node.id != current.local_node.id {
             return Err(AndroidCatalogRuntimeError::NodeIdentityChanged);
@@ -541,7 +632,8 @@ impl AndroidCatalogRuntimeV1 {
     /// Host-owned inventory updates remain valid while authenticated peers and
     /// Routes exist; Runtime reconciles only affected local endpoints.
     pub fn replace_catalog(&mut self, json: &str) -> Result<(), AndroidCatalogRuntimeError> {
-        let node = decode_android_catalog_json(json)?;
+        let mut node = decode_android_catalog_json(json)?;
+        display_catalog::install(&mut node);
         if node.id != self.runtime.snapshot().local_node.id {
             return Err(AndroidCatalogRuntimeError::NodeIdentityChanged);
         }
@@ -559,6 +651,15 @@ impl AndroidCatalogRuntimeV1 {
 
     pub fn publication_revision(&self) -> u64 {
         self.publication_revision
+    }
+
+    /// The publication selector names Sources only; compatible Sinks are
+    /// automatically retained by the catalog encoder and must not be selected.
+    pub fn published_source_capabilities(&self) -> BTreeSet<CapabilityId> {
+        self.runtime.snapshot().local_node.capabilities.iter()
+            .filter(|(_, capability)| capability.ports.values().any(|port|
+                port.direction == capyio_core::PortDirection::Source))
+            .map(|(id, _)| *id).collect()
     }
 
     /// Completes the first catalog exchange for an already mutually

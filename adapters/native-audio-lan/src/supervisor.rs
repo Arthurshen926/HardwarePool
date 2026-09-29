@@ -72,6 +72,35 @@ pub struct NativeSpeakerSupervisor {
 }
 
 impl NativeSpeakerSupervisor {
+    pub fn start_route(
+        &mut self,
+        binding: &crate::NativeLanRouteBinding,
+        route: &capyio_core::Route,
+        session: &capyio_core::Session,
+        now_ms: u64,
+    ) -> Result<u32, NativeSpeakerSupervisorError> {
+        self.start_route_at(self.local, self.peer, binding, route, session, now_ms)
+    }
+
+    /// Per-Route endpoints do not mutate the administrator's legacy configuration.
+    pub fn start_route_at(
+        &mut self,
+        local: SocketAddrV4,
+        peer: SocketAddrV4,
+        binding: &crate::NativeLanRouteBinding,
+        route: &capyio_core::Route,
+        session: &capyio_core::Session,
+        now_ms: u64,
+    ) -> Result<u32, NativeSpeakerSupervisorError> {
+        binding
+            .require_live_context(route, session, now_ms)
+            .map_err(|_| NativeSpeakerSupervisorError::InvalidRouteBinding)?;
+        let args = crate::NativeMicrophoneLaunch::speaker_route_arguments(local, peer, binding)
+            .map_err(|_| NativeSpeakerSupervisorError::InvalidRouteBinding)?;
+        crate::NativeMicrophoneLaunch::parse_speaker(&args, now_ms)
+            .map_err(|_| NativeSpeakerSupervisorError::InvalidRouteBinding)?;
+        self.start_with_arguments(&args, b"native_virtual_speaker_route_v1=true ")
+    }
     pub fn new(
         executable: impl Into<PathBuf>,
         local: SocketAddrV4,
@@ -308,12 +337,23 @@ impl NativeMicrophoneSupervisor {
         session: &capyio_core::Session,
         now_ms: u64,
     ) -> Result<u32, NativeSpeakerSupervisorError> {
+        self.start_route_at(self.0.local, self.0.peer, binding, route, session, now_ms)
+    }
+
+    pub fn start_route_at(
+        &mut self,
+        local: SocketAddrV4,
+        peer: SocketAddrV4,
+        binding: &crate::NativeLanRouteBinding,
+        route: &capyio_core::Route,
+        session: &capyio_core::Session,
+        now_ms: u64,
+    ) -> Result<u32, NativeSpeakerSupervisorError> {
         binding
             .require_live_context(route, session, now_ms)
             .map_err(|_| NativeSpeakerSupervisorError::InvalidRouteBinding)?;
-        let args =
-            crate::NativeMicrophoneLaunch::route_arguments(self.0.local, self.0.peer, binding)
-                .map_err(|_| NativeSpeakerSupervisorError::InvalidRouteBinding)?;
+        let args = crate::NativeMicrophoneLaunch::route_arguments(local, peer, binding)
+            .map_err(|_| NativeSpeakerSupervisorError::InvalidRouteBinding)?;
         crate::NativeMicrophoneLaunch::parse(&args, now_ms)
             .map_err(|_| NativeSpeakerSupervisorError::InvalidRouteBinding)?;
         self.0

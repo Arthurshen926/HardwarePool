@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -158,6 +159,23 @@ public final class MainActivity extends Activity {
         showSharedUi();
     }
 
+    @Override
+    public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        // Keep the existing WebView, input surface and service binding on rotation.
+        // Release controls whose pointer coordinates belonged to the previous size.
+        AudioNodeService.NodeBinder current = binder;
+        if (current != null) current.releaseUiInputs();
+        sharedUi.post(() -> {
+            if (isDestroyed() || isFinishing()) return;
+            if (touchpadImmersive) {
+                sharedUi.setSystemGestureExclusionRects(List.of(
+                        new Rect(0, 0, sharedUi.getWidth(), sharedUi.getHeight())));
+            }
+            findViewById(R.id.activity_root).requestApplyInsets();
+        });
+    }
+
     @SuppressWarnings("deprecation")
     private void configureSystemBarInsets() {
         View root = findViewById(R.id.activity_root);
@@ -218,6 +236,7 @@ public final class MainActivity extends Activity {
     private void hideSharedUi() {
         sharedUi.setVisibility(View.GONE);
         nativeControls.setVisibility(View.VISIBLE);
+        scheduleRefresh(0);
     }
 
     @Override
@@ -524,6 +543,12 @@ public final class MainActivity extends Activity {
         if (binder == null) {
             return;
         }
+        // The WebView owns its visible-panel polling. Do not render the hidden
+        // legacy audio page or sustain a second 250 ms metrics loop behind it.
+        if (nativeControls.getVisibility() != View.VISIBLE) {
+            dispatchSharedUiState();
+            return;
+        }
         AudioNodeSnapshot snapshot = binder.snapshot();
         nodeIdView.setText(getString(R.string.node_id_format, snapshot.nodeId()));
         renderCapability(microphoneViews, snapshot.microphone());
@@ -614,7 +639,7 @@ public final class MainActivity extends Activity {
         if (isDestroyed() || isFinishing()) {
             return;
         }
-        if (sharedUiLoaded) {
+        if (sharedUiLoaded && sharedUi.getVisibility() == View.VISIBLE) {
             sharedUi.evaluateJavascript(
                     "window.dispatchEvent(new Event('capyio-native-state'))",
                     null);
@@ -742,8 +767,117 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String getGamepadLayout() {
+            return getSharedPreferences("capyio-gamepad-layout", MODE_PRIVATE)
+                    .getString("v1", "null");
+        }
+
+        @JavascriptInterface
+        public String getGamepadMotionSettings() {
+            AudioNodeService.NodeBinder current = binder;
+            if (current == null) return "null";
+            return "{\"enabled\":" + current.gamepadMotionEnabled()
+                    + ",\"available\":" + current.gamepadMotionAvailable()
+                    + ",\"independentActive\":"
+                    + (current.imuLifecycle().state() == dev.capyio.android.contract.CapabilityLifecycleState.ACTIVE)
+                    + "}";
+        }
+
+        @JavascriptInterface
+        public boolean setGamepadMotionEnabled(boolean enabled) {
+            AudioNodeService.NodeBinder current = binder;
+            return current != null && current.setGamepadMotionEnabled(enabled);
+        }
+
+        @JavascriptInterface
+        public boolean setControllerMode(String mode) {
+            AudioNodeService.NodeBinder current = binder;
+            return current != null && current.setControllerMode(mode);
+        }
+
+        @JavascriptInterface
+        public String getControllerUseJson() {
+            AudioNodeService.NodeBinder current = binder;
+            return current == null ? "null" : current.getControllerUseJson();
+        }
+
+        @JavascriptInterface
+        public String getControllerPeersJson() {
+            AudioNodeService.NodeBinder current = binder;
+            return current == null ? "[]" : current.getControllerPeersJson();
+        }
+
+        @JavascriptInterface
+        public String getAudioPeersJson() { AudioNodeService.NodeBinder current=binder;return current==null?"[]":current.getAudioPeersJson(); }
+        @JavascriptInterface
+        public String getCameraPeersJson() { AudioNodeService.NodeBinder current=binder;return current==null?"[]":current.getCameraPeersJson(); }
+        @JavascriptInterface
+        public String getCameraUseJson() { AudioNodeService.NodeBinder current=binder;return current==null?"{\"status\":\"idle\"}":current.getCameraUseJson(); }
+        @JavascriptInterface
+        public String getDisplayPeersJson() {AudioNodeService.NodeBinder current=binder;return current==null?"[]":current.getDisplayPeersJson();}
+        @JavascriptInterface
+        public String getDisplayUseJson() {AudioNodeService.NodeBinder current=binder;return current==null?"null":current.getDisplayUseJson();}
+        @JavascriptInterface
+        public boolean startDisplayUse(String peer,int width,int height,int refreshMillihertz,int bitrateKbps,boolean automatic) {AudioNodeService.NodeBinder current=binder;return current!=null&&current.startDisplayUse(peer,width,height,refreshMillihertz,bitrateKbps,automatic);}
+        @JavascriptInterface
+        public boolean stopDisplayUse() {AudioNodeService.NodeBinder current=binder;return current!=null&&current.stopDisplayUse();}
+        @JavascriptInterface
+        public boolean startCameraUse(String peer) {AudioNodeService.NodeBinder current=binder;return current!=null&&current.startCameraUse(peer);}
+        @JavascriptInterface
+        public boolean stopCameraUse() {AudioNodeService.NodeBinder current=binder;return current!=null&&current.stopCameraUse();}
+        @JavascriptInterface
+        public String getAudioUsesJson() { AudioNodeService.NodeBinder current=binder;return current==null?"[]":current.getAudioUsesJson(); }
+        @JavascriptInterface
+        public boolean startAudioUse(String peer,String direction) { AudioNodeService.NodeBinder current=binder;return current!=null&&current.startAudioUse(peer,direction); }
+        @JavascriptInterface
+        public boolean stopAudioUse(String direction) { AudioNodeService.NodeBinder current=binder;return current!=null&&current.stopAudioUse(direction); }
+
+        @JavascriptInterface
+        public boolean startControllerUse(String peerNodeId, String mode) {
+            AudioNodeService.NodeBinder current = binder;
+            return current != null && current.startControllerUse(peerNodeId, mode);
+        }
+
+        @JavascriptInterface
+        public boolean stopControllerUse() {
+            AudioNodeService.NodeBinder current = binder;
+            return current != null && current.stopControllerUse();
+        }
+
+        @JavascriptInterface
+        public String getHapticsSettings() {
+            AudioNodeService.NodeBinder current = binder;
+            if (current == null) return "null";
+            return "{\"strength\":" + current.hapticsStrength()
+                    + ",\"available\":" + current.hapticsAvailable()
+                    + ",\"executedFrames\":" + current.hapticsExecutedFrames()
+                    + ",\"networkActive\":" + current.hapticsNetworkActive() + "}";
+        }
+
+        @JavascriptInterface
+        public boolean setHapticsStrength(int percent) {
+            AudioNodeService.NodeBinder current = binder;
+            return current != null && current.setHapticsStrength(percent);
+        }
+
+        @JavascriptInterface
+        public boolean saveGamepadLayout(String layout) {
+            if (layout == null || layout.length() > 2048) return false;
+            // A single private presentation preference, never a path or command.
+            return getSharedPreferences("capyio-gamepad-layout", MODE_PRIVATE)
+                    .edit().putString("v1", layout).commit();
+        }
+
+        @JavascriptInterface
         public String getDisplayStateJson() {
             return dev.capyio.display.app.DisplayNodeFacade.stateJson(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean configureDisplayViewing(boolean fullscreen, boolean keepAwake, boolean showStatistics) {
+            return getSharedPreferences("capyio-display-viewing", MODE_PRIVATE).edit()
+                    .putBoolean("fullscreen", fullscreen).putBoolean("keepAwake", keepAwake)
+                    .putBoolean("showStatistics", showStatistics).commit();
         }
 
         @JavascriptInterface
@@ -1004,7 +1138,9 @@ public final class MainActivity extends Activity {
             }
             CapabilityLifecycleSnapshot lifecycle = current.gamepadLifecycle();
             if (lifecycle.state() != CapabilityLifecycleState.ACTIVE) {
-                return false;
+                // Stopping the Route already neutralized controls. A view-unmount
+                // reset is idempotent, not a failed attempt to send new input.
+                return "reset".equals(kind);
             }
             GamepadControlsSnapshot next = AndroidGamepadUiCommand.apply(
                     kind, target, x, y, pressed, current.gamepadControls());

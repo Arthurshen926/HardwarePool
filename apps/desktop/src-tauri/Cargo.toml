@@ -18,6 +18,7 @@ path = "src/main.rs"
 tauri-build = { version = "2.6.2", features = [] }
 
 [dependencies]
+capyio-audio = { path = "../../../crates/capyio-audio" }
 capyio-audio-share-adapter = { path = "../../../adapters/audio-share" }
 capyio-control-host = { path = "../../../crates/capyio-control-host" }
 capyio-control-credentials = { path = "../../../crates/capyio-control-credentials" }

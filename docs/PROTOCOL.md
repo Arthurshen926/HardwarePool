@@ -1,5 +1,61 @@
 # CapyIO Protocol v1
 
+Minor 7 adds Start-only `DisplaySessionControl.automatic` (field 11, default
+false). When true, the request selection is a placeholder; the receiver returns
+its screen-fitting, decoder-probed final selection with Capabilities. The host
+checks its adapter policy and exact capability intersection before Launch;
+Launch confirms that exact selection. Missing final selection fails automatic
+startup rather than silently treating it as manual. Manual requests keep exact
+selection semantics. This is startup selection, not dynamic network adaptation.
+Both nodes must be updated to use automatic mode.
+
+The staged display launch adapter also has dedicated `capyio-display-launch/1`
+ALPN with `CPYDSP01` route binding. It reuses paired-node TLS certificate pins,
+finite grants, Session/Route/Stream/epoch and Source/Sink binding. It carries
+bounded 176-byte GameStream launch material and its acknowledgement, not video.
+It is not yet advertised by node catalogs or connected to the product workflow.
+
+ADR 1505 adds `DisplayStreamCapabilities`, `DisplayStreamMode` and
+`DisplayStreamSelection` for exact H.264 SDR mode/bitrate negotiation. Envelope
+64 (`DisplaySessionControl`) carries a fresh operation UUID and, once assigned,
+the authorized Route ID/epoch. Start, Capabilities, Launch, Ack, Presented, Stop
+and Failed are distinct operations; Ready (8) follows the service's worker-start
+acknowledgement and permits the receiver to begin media negotiation. The shared `negotiate_display_settings`
+rejects unsupported explicit selections without fallback. Launch carries one
+176-byte secret-bearing adapter record; Ack carries exactly 64 bytes. Neither
+record may be logged, persisted, included in diagnostics or exposed to WebView.
+These are bounded session setup messages over the existing authenticated node
+TLS connection, not video. Video remains on the GameStream adapter transport.
+Pairing authenticates the peer but does not authorize capture or reception;
+the runtime checks local resource consent, Route binding and finite leases.
+Presented requires positive receiver frame evidence; a listener or successful
+launch acknowledgement must not be represented as delivered video. Both peers
+need the coordinated display-workflow update. Legacy display provisioning is a
+separate compatibility path, not an automatic fallback for this workflow.
+
+ADR 1503 adds optional `RouteStatus.camera_data` (tag 5): fixed TCP port 38173
+and nonzero Stream UUID. Only the Route Sink sends it to its authenticated Source.
+The enclosing AdapterManaged `capyio.video.frames/1` Route must be Starting or
+Active, select `cavc-avc-access-unit-v1`, and carry a positive bounded epoch and
+finite grant. It is mutually exclusive with other data offers. Absent fields
+retain existing audio/touchpad behavior. This configures the controlled-lab CAVC
+worker, not a production encrypted video transport or proof of frame delivery.
+
+Android's local management consent DTO recognizes `resourceKind: gamepad` with
+an exact Capability ID (ADR 1500). This is not a new wire envelope or a data-path
+readiness claim. Gamepad Route Start without its admitted data worker reports
+Offline with `CAPY.GAMEPAD.DATA_WORKER_UNAVAILABLE`; it never dispatches to the
+touchpad/haptics worker or becomes Active from consent alone.
+
+ADR 1499 adds Envelope fields 62/63 for controller settings requests and applied
+state. An authenticated peer may request motion-enabled and strength (0..100)
+preferences using a nonzero request ID and expected owner revision. Android
+returns its persisted applied values/revision and the matching request ID, or a
+bounded error and unchanged current values on conflict/failure. These messages
+never authorize/start hardware or create a haptics Route. Requests are scoped to
+the Ready TLS Session. Both applications require the coordinated 0.5.22 update;
+older workers reject these new payloads. Sensor data remains outside control RPC.
+
 ADR 1472 refines touchpad control policy without changing wire fields: an owner
 may return a Draft/Pending Route while local consent is outstanding. A caller
 must not treat Pending as Authorized or acquire a lease; it may retransmit the
@@ -16,16 +72,44 @@ compiled with vendored `protoc`.
 
 ## Versioning
 
+ADR 1497 versions the private Android controller UDP payload independently:
+Android 0.5.19 sends version 2 with mandatory `motionAvailable` and
+`gamepadMotionEnabled` booleans. Unavailable motion has zero component timestamps;
+available samples retain original positive source timestamps, no more than
+350 ms older than the packet timestamp. Controls remain usable without motion.
+The updated Windows decoder accepts v1 controls but marks sentinel/stale motion
+unavailable. It gates DS4 motion separately from independent sensor availability
+and stops DSU export on motion loss. This requires paired app updates; older
+Windows rejects v2, with no automatic data-version negotiation or v1 downgrade.
+It does not change the authentication, authorization or trusted-network scope.
+
 Each Envelope has protocol major/minor, typed message ID, optional Session ID
 and one payload. Major mismatch is rejected without an explicit compatibility
 implementation. Minor evolution appends optional fields. Removed field numbers
 are reserved forever within v1. Profile and Adapter-control versions negotiate
 independently.
 
-Envelope constants are now `1.4`. Minor 4 appends optional
+Envelope constants are now `1.7`. Minor 6 adds `DisplaySessionControl` at field
+64; reserved fields are unchanged. Minor 5 adds `ControllerReceiverOffer` at
+Envelope field 61 (the reserved 48–60 range is unchanged). An authenticated
+Session transports the adapter-managed receiver host, UDP port and random token.
+Port zero with an empty token withdraws controller reception while retaining
+the peer address for the camera compatibility adapter. Android replaces the
+offered host with the actual authenticated socket peer IP; neither discovery nor the
+public catalog contains the token. Windows explicitly starts its receiver;
+Android only configures its destination and still requires local hardware Start.
+Session closure clears that destination. This is compatibility configuration,
+not Route authorization/lease negotiation or encrypted UDP; use is limited to
+the existing trusted-lab/Tailscale path and requires updated apps on both peers.
+
+Minor 4 appends optional
 `RouteStatus.native_audio_data` at field 3 (ADR 1494). This metadata names a
 nonzero port, Stream UUID and Source/Sink endpoint, with explicit mono
-48 kHz S16LE/10 ms preset and **trusted-lab UDP v1** transport enums. Zero or
+48 kHz S16LE/10 ms preset (value 1) and **trusted-lab UDP v1** transport enums.
+ADR 1502 adds stereo 48 kHz S16LE/10 ms preset value 2 without changing mono.
+Reciprocal offers must agree on preset and the selected format must exactly
+match `pcm-s16le-48000-mono` or `pcm-s16le-48000-stereo`. Older peers reject the
+new stereo value; there is no implicit mono fallback or channel conversion. Zero or
 unknown enum values fail closed; audio and touchpad offers cannot coexist.
 The offer requires a finitely authorized Starting/Active AdapterManaged audio
 Route and an Android-compatible epoch. The authenticated sender must own the
@@ -274,3 +358,60 @@ Unknown-field compatibility fixtures and golden wire fixtures remain required
 before external protocol consumption.
 
 Diagnostic/UI JSON snapshots are not automatically public protocol schemas.
+
+### Resource consent UI scope (ADR 1498)
+
+Android resource-confirmation JSON adds `capabilityId` and `resourceKind`
+(`touchpad`, `gamepad` or `haptics`) to the existing Route/peer/name/expiry fields. These are
+native-host-authored scope metadata, not new control Envelope fields. Both must
+be present together. The UI still parses the earlier touchpad-only shape;
+remembered permissions on the updated host require exact resource identity and
+pair generation. Legacy touchpad permission never authorizes a haptics Sink.
+
+### AdapterManaged haptics data offer (ADR 1498)
+
+RouteStatus optional field 4 is `HapticsDataOffer { port, stream_id }`.
+It is mutually exclusive with other data offers and only valid for a finite,
+authorized, Starting/Active AdapterManaged `capyio.haptics.feedback/1` Route.
+The port is 1–65535; no alternate IP or credentials can be supplied by the offer.
+An old peer may ignore this appended optional field, but the new initiator must
+not claim data readiness without the offer and execution acknowledgement.
+
+The private TLS channel uses ALPN `capyio-haptics/1`, binding magic `CPYHAP01`,
+and the existing exact Session/Route/Source/Sink/Stream/epoch/expiry binding.
+This framing is not a StandardPort interoperability claim. Each application
+record is exactly 24 bytes, big-endian: bytes 0–3 `CPHF`, byte 4 version 1,
+byte 5 kind (0 Stop, 1 Rumble, 2 Ack), bytes 6–7 duration milliseconds,
+bytes 8–15 sequence, bytes 16–17 low-frequency motor, bytes 18–19 high-frequency
+motor, bytes 20–23 reserved zero. Motors use 0–65535; Rumble requires a nonzero
+motor and duration 1–160 ms. Stop/Ack require zero duration and motor fields.
+Sequence begins with Stop 0, then increases exactly by one; Sink returns Ack
+only after command execution. There is one outstanding command, no replay or
+resend after timeout, and channel loss cancels the owned actuator. Control
+envelopes never carry these continuous feedback records.
+
+### Controller single initiation (ADR 1500)
+
+The one-click controller operation reuses RouteStatus, RouteCommand and Port
+leases on the authenticated Session. Android publishes one Gamepad Source whose
+private AdapterManaged packet contains controls and optional motion. Windows
+publishes distinct DS4, Xbox 360 and motion-only DSU Sinks. Selecting DSU does
+not create a virtual controller; it projects motion to the local emulator port.
+No independent IMU Route is implied by the combined gamepad input grant.
+
+Either endpoint may propose the Route. A proposal is not permission to start
+hardware. The owner of the receiving resource obtains finite resource consent;
+the exact source and sink leases must be acquired before startup. A locally
+initiated Android proposal is consent only for that exact operation, not future
+requests from every paired peer. Pairing alone remains insufficient.
+
+ControllerReceiverOffer is endpoint configuration, not a start command. It is
+scoped to the selected authenticated peer and current operation. Android starts
+the sender only for the admitted Route with a matching Session offer, valid
+authorization and live Source lease. Starting and Active are distinct: the
+sender must send input and the receiver must observe live input before the UI
+reports usable. Stop and Session invalidation end the owned operation.
+
+The existing token-bearing controller UDP packet remains an adapter-private
+transport; this work does not claim a new StandardPort or application-layer
+encrypted input protocol. Deployment currently uses the user's Tailscale path.

@@ -21,6 +21,14 @@ impl NativeMicrophoneLaunch {
     /// Parse before opening the socket or capture ring. Dynamic mode never falls
     /// back to lab identities on malformed, incomplete or expired arguments.
     pub fn parse(args: &[String], now_ms: u64) -> Result<Self, String> {
+        Self::parse_preset(args, now_ms, false)
+    }
+
+    pub fn parse_speaker(args: &[String], now_ms: u64) -> Result<Self, String> {
+        Self::parse_preset(args, now_ms, true)
+    }
+
+    fn parse_preset(args: &[String], now_ms: u64, speaker: bool) -> Result<Self, String> {
         if args.len() < 2 || args.len() > 8 || args.iter().any(|arg| arg.len() > 64) {
             return Err("invalid bounded microphone worker arguments".into());
         }
@@ -30,7 +38,15 @@ impl NativeMicrophoneLaunch {
             return Err("microphone endpoints must differ".into());
         }
         let (binding, expires_at_ms, lab_duration) = match &args[2..] {
-            [] => (microphone_lab_binding(), None, None),
+            [] => (
+                if speaker {
+                    crate::speaker_lab_binding()
+                } else {
+                    microphone_lab_binding()
+                },
+                None,
+                None,
+            ),
             [seconds] if seconds != "--route-v1" => {
                 let seconds = seconds
                     .parse::<u64>()
@@ -38,7 +54,11 @@ impl NativeMicrophoneLaunch {
                     .filter(|n| (1..=300).contains(n))
                     .ok_or("lab seconds must be between 1 and 300")?;
                 (
-                    microphone_lab_binding(),
+                    if speaker {
+                        crate::speaker_lab_binding()
+                    } else {
+                        microphone_lab_binding()
+                    },
                     None,
                     Some(Duration::from_secs(seconds)),
                 )
@@ -49,7 +69,11 @@ impl NativeMicrophoneLaunch {
                     route_id: route.parse().map_err(|_| "invalid Route ID")?,
                     stream_id: stream.parse().map_err(|_| "invalid Stream ID")?,
                     stream_epoch: epoch.parse().map_err(|_| "invalid audio epoch")?,
-                    selected_spec: AudioStreamSpec::voice_interactive(),
+                    selected_spec: if speaker {
+                        AudioStreamSpec::media_balanced()
+                    } else {
+                        AudioStreamSpec::voice_interactive()
+                    },
                 };
                 binding
                     .validate()
@@ -79,8 +103,31 @@ impl NativeMicrophoneLaunch {
         peer: SocketAddrV4,
         route: &NativeLanRouteBinding,
     ) -> Result<Vec<String>, String> {
-        if route.media().selected_spec != AudioStreamSpec::voice_interactive() {
-            return Err("microphone worker requires exact mono PCM baseline".into());
+        Self::preset_arguments(local, peer, route, false)
+    }
+
+    pub fn speaker_route_arguments(
+        local: SocketAddrV4,
+        peer: SocketAddrV4,
+        route: &NativeLanRouteBinding,
+    ) -> Result<Vec<String>, String> {
+        Self::preset_arguments(local, peer, route, true)
+    }
+
+    fn preset_arguments(
+        local: SocketAddrV4,
+        peer: SocketAddrV4,
+        route: &NativeLanRouteBinding,
+        speaker: bool,
+    ) -> Result<Vec<String>, String> {
+        if route.media().selected_spec
+            != if speaker {
+                AudioStreamSpec::media_balanced()
+            } else {
+                AudioStreamSpec::voice_interactive()
+            }
+        {
+            return Err("audio worker requires its exact directional PCM preset".into());
         }
         Ok(vec![
             local.to_string(),

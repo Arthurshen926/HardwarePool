@@ -3,6 +3,12 @@
 //! CapyIO v1 Protobuf control-plane types and explicit Core conversions.
 
 mod audio_offer;
+mod camera_offer;
+mod display_settings;
+pub use display_settings::negotiate_display_settings;
+pub use display_settings::validate_display_session_control;
+pub use camera_offer::CameraDataOffer;
+pub use codec::encode_route_status_with_camera_data;
 mod codec;
 mod conversion;
 mod error;
@@ -12,7 +18,7 @@ pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/capyio.v1.rs"));
 }
 
-pub use audio_offer::{NativeAudioDataOffer, NativeAudioEndpoint};
+pub use audio_offer::{NativeAudioDataOffer, NativeAudioEndpoint, NativeAudioPreset};
 pub use codec::encode_route_status_with_native_audio_data;
 pub use codec::{
     MAX_CATALOG_ADAPTERS, MAX_CATALOG_CAPABILITIES, MAX_CATALOG_FORMATS_PER_PORT,
@@ -28,7 +34,8 @@ pub use codec::{
     validate_envelope, validate_envelope_version,
 };
 pub use codec::{TouchpadDataOffer, encode_route_status_with_touchpad_data};
+pub use codec::{HapticsDataOffer, encode_route_status_with_haptics_data};
 pub use error::ProtocolError;
 
 pub const PROTOCOL_MAJOR: u32 = 1;
-pub const PROTOCOL_MINOR: u32 = 4;
+pub const PROTOCOL_MINOR: u32 = 7;

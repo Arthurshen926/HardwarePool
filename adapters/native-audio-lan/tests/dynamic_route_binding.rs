@@ -39,6 +39,35 @@ fn context() -> (AudioMediaStreamBinding, Route, Session) {
 }
 
 #[test]
+fn speaker_dynamic_worker_uses_stereo_and_retains_finite_deadline() {
+    let (mut media, route, session) = context();
+    media.selected_spec = AudioStreamSpec::media_balanced();
+    let binding =
+        NativeLanRouteBinding::from_live_context(media.clone(), &route, &session, 1).unwrap();
+    assert!(
+        NativeMicrophoneLaunch::route_arguments(
+            "127.0.0.1:1".parse().unwrap(),
+            "127.0.0.1:2".parse().unwrap(),
+            &binding
+        )
+        .is_err()
+    );
+    let args = NativeMicrophoneLaunch::speaker_route_arguments(
+        "127.0.0.1:1".parse().unwrap(),
+        "127.0.0.1:2".parse().unwrap(),
+        &binding,
+    )
+    .unwrap();
+    let launch = NativeMicrophoneLaunch::parse_speaker(&args, 1).unwrap();
+    assert_eq!(launch.binding, media);
+    assert_eq!(launch.expires_at_ms, Some(2000));
+    assert!(NativeMicrophoneLaunch::parse_speaker(&args, 2000).is_err());
+    let now = std::time::Instant::now();
+    let deadline = launch.deadline(1, now).unwrap();
+    assert!(!launch.is_live(deadline, 1, now + Duration::from_millis(2000)));
+}
+
+#[test]
 fn handoff_rejects_changed_grants_epochs_and_unsupported_contracts() {
     let (media, mut route, session) = context();
     let handoff =

@@ -71,6 +71,11 @@ Route states are `Draft`, `Prepared`, `Starting`, `Active`, `Stopping`,
 `Stopped`, `Failed`, and `Offline`. State transitions are deterministic and
 independent per Route.
 
+An owner may renew an unexpired finite authorization on a Starting or Active
+Route (ADR 1505). Renewal strictly extends its expiry without changing its epoch,
+does not renew Port leases, and cannot revive a stopped, denied or expired Route.
+An authenticated peer request is not itself local authorization to renew.
+
 Route creation validates both endpoint Adapters as well as the Ports. Each
 endpoint Adapter must own its Capability and advertise the selected backend.
 The foundation applies these minimum backend/interoperability rules:

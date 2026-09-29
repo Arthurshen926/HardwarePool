@@ -105,6 +105,7 @@ final class AndroidNativeControlListener implements AutoCloseable {
     private void acceptLoop() {
         try {
             long nextAnnouncementAt = 0;
+            String lastFailure = null;
             while (!closing) {
                 long now = android.os.SystemClock.elapsedRealtime();
                 if (now >= nextAnnouncementAt) {
@@ -112,6 +113,11 @@ final class AndroidNativeControlListener implements AutoCloseable {
                     nextAnnouncementAt = now + 5_000;
                 }
                 cycle.step();
+                String currentFailure = cycle.failure();
+                if (currentFailure != null && !currentFailure.equals(lastFailure)) {
+                    android.util.Log.w("CapyIOControl", currentFailure);
+                }
+                lastFailure = currentFailure;
                 Thread.sleep(250);
             }
         } catch (InterruptedException interrupted) {

@@ -89,8 +89,8 @@ android {
         applicationId = 'dev.capyio.android'
         minSdk = 29
         targetSdk = 36
-        versionCode = 25
-        versionName = '0.5.13-dev'
+        versionCode = 35
+        versionName = '0.5.23-dev'
         testInstrumentationRunner 'dev.capyio.android.AndroidCredentialStoreInstrumentation'
         buildConfigField 'String', 'SOURCE_REVISION', groovy.json.JsonOutput.toJson(
                 System.getenv('CAPYIO_BUILD_REVISION') ?: 'unrecorded')
@@ -259,6 +259,9 @@ tasks.register('compileCapabilityCompositionTest', JavaCompile) {
     source file('src/main/java/dev/capyio/android/TouchpadMotionFrame.java')
     source file('src/main/java/dev/capyio/android/TouchpadTransportGeneration.java')
     source file('src/main/java/dev/capyio/android/ControllerPacketJson.java')
+    source file('src/main/java/dev/capyio/android/ImuSamplingUsers.java')
+    source file('src/main/java/dev/capyio/android/HapticsStrength.java')
+    source file('src/main/java/dev/capyio/android/ResourceConsentMemory.java')
     source file('src/main/java/dev/capyio/android/GenerationBoundSourceDelivery.java')
     source file('src/main/java/dev/capyio/android/AndroidUiSnapshotJson.java')
     source file('src/main/java/dev/capyio/android/AndroidCoreCatalogJson.java')
