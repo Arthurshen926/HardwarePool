@@ -27,6 +27,7 @@
     }
   },
   "bundle": {
+    "publisher": "Arthurshen926",
     "active": true,
     "targets": ["nsis"],
     "shortDescription": "Cross-device I/O capability fabric",

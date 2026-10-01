@@ -13,7 +13,7 @@ $resourcePattern = '^(tools/sunshine_wgc_capture\.exe|assets/apps\.json|assets/s
 foreach ($entry in $manifest.artifacts) {
     $name=[string]$entry.file
     if (($name -notmatch '^[A-Za-z0-9_+.-]+$' -and $name -cne 'android/CapyIO-debug.apk' -and $name -notmatch $resourcePattern) -or $name -in @('.','..','manifest.json') -or $seen.ContainsKey($name)) { throw "Invalid package path: $name" }
-    if ($required -cnotcontains $name -and $name -notmatch $resourcePattern -and $name -notmatch '^[A-Za-z0-9_+.-]+\.dll$') { throw "Unexpected artifact: $name" }
+    if ($required -cnotcontains $name -and $name -cnotin @('check_local_prerequisites.ps1','install_local_debug_bundle.ps1','remove_local_debug_bundle.ps1') -and $name -notmatch $resourcePattern -and $name -notmatch '^[A-Za-z0-9_+.-]+\.dll$') { throw "Unexpected artifact: $name" }
     if ($entry.sha256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'Missing SHA256.' }
     $path=$root.FullName
     foreach ($part in $name.Split('/')) {
@@ -28,10 +28,10 @@ foreach ($name in $required) { if (-not $seen.ContainsKey($name)) { throw "Incom
 foreach ($item in Get-ChildItem -LiteralPath $root.FullName -Force -Recurse) {
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Package contains a link.' }
     if ($item.PSIsContainer) {
-        $relative = [IO.Path]::GetRelativePath($root.FullName, $item.FullName).Replace('\','/')
+        $relative = $item.FullName.Substring($root.FullName.TrimEnd('\','/').Length + 1).Replace('\','/')
         if ($relative -cnotin @('android','tools','include','assets','assets/shaders','assets/shaders/directx')) { throw 'Unexpected package directory.' }
     } else {
-        $relative = [IO.Path]::GetRelativePath($root.FullName, $item.FullName).Replace('\','/')
+        $relative = $item.FullName.Substring($root.FullName.TrimEnd('\','/').Length + 1).Replace('\','/')
         if ($relative -cne 'manifest.json' -and -not $seen.ContainsKey($relative)) { throw "Unlisted file: $relative" }
     }
 }

@@ -75,6 +75,9 @@ try {
     $sources['LICENSE'] = Join-Path $repo 'LICENSE'
     $sources['verify_local_debug_bundle.ps1'] = Join-Path $PSScriptRoot 'verify_local_debug_bundle.ps1'
     $sources['update_local_debug_bundle.ps1'] = Join-Path $PSScriptRoot 'update_local_debug_bundle.ps1'
+    $sources['check_local_prerequisites.ps1'] = Join-Path $PSScriptRoot 'check_local_prerequisites.ps1'
+    $sources['install_local_debug_bundle.ps1'] = Join-Path $PSScriptRoot 'install_local_debug_bundle.ps1'
+    $sources['remove_local_debug_bundle.ps1'] = Join-Path $PSScriptRoot 'remove_local_debug_bundle.ps1'
     foreach ($path in $sources.Values) { if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required companion missing: $path" } }
     foreach ($path in $sources.Values | Where-Object { $_ -match '\.(exe|dll)$' }) {
         $stream = [IO.File]::OpenRead($path)
