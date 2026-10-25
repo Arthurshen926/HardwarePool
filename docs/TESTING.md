@@ -1619,9 +1619,43 @@ and any parallel fixture race qualifications from B1.
 ## Explicit bilateral stereo launcher candidate
 
 ADR 1571 adds `cargo test -p capyio-node --features paired-store --test
-linux_secure_stereo_entry -- --test-threads=1`. Its private synthetic Secret
+linux_secure_stereo_entry node_stereo_ -- --test-threads=1`. Its private synthetic Secret
 Service and actual Node/FIFO/TLS checks establish executable consent/claim/Start
 ordering, not media capture or AudioTrack playback. Retain host/console units,
 B1/B2 aggregates and all mono/Stage A regressions. Report actual PTY/private
 PipeWire, Android-target and physical-device results independently, including
 missing dependency blockers; never count ignored graph tests as passed.
+
+
+## Explicit bilateral entry media graph
+
+The separately ignored `hosted_bilateral_stereo_entry_media` test extends ADR 1571
+coverage beyond the five pre-capture consent tests. Build it with paired-store:
+`cargo test --locked -p capyio-node --features paired-store --test linux_secure_stereo_entry --no-run`.
+Run its exact integration executable through `scripts/run_pipewire_stereo_entry.py`
+with `--hosted-pipewire-stereo-entry --fixture <executable> --scenario <case>` in
+hosted CI. An explicitly selected `--disposable-cloud` allows the same isolated
+synthetic test on a disposable cloud machine; it does not authorize physical
+capture or use of a user's PipeWire server or credentials. Missing tools fail.
+
+Four profiles are mandatory: `waveform`, `partial_ack`, `stop`, `backpressure`.
+They run the actual `capyio-node linux-capture` binary, private synthetic paired
+store, FIFO intents, independent approvals, pinned control/media TLS and the
+Android shared Runtime's actual `StereoReceiveJob`. The independent graph oracle
+verifies the exact Node and capture-helper processes, no graph before either
+approval, only the two selected channel links and preservation of unrelated
+graph objects. Waveform profiles require bit-exact left/right tone, silence and
+changed-tone windows, not just counters. Partial ACK distinguishes bytes copied,
+written and worker-confirmed. Backpressure deliberately withholds one permit's
+ACK without writing; it requires failure observed within 500 ms of the read
+before authority expiry (not a measurement or change of the original 250 ms
+worker record budget) and no acceptance of those bytes, not a guessed hidden failure reason.
+
+The sink is an in-memory software writer using the existing copy/write/ACK
+contract. It is not AudioTrack, JNI application dispatch, physical playback or
+audibility evidence. Route remains Starting; no synthetic Active is injected.
+One attempt per Android Runtime remains unchanged. The five ordinary consent
+tests still run separately with the `node_stereo_` filter, requiring exactly five
+passes and no ignored cases. New graph cases must execute individually; merely
+listing or ignoring them is not acceptance. Retain prior reusable-owner and
+receive-job graph gates; they do not substitute for this actual entry gate.

@@ -3,7 +3,7 @@ name: Linux IPC validation
 # Experimental, hardware-free validation only. No default-branch or PR trigger.
 on:
   push:
-    branches: [codex/linux-ipc-validation-20261019]
+    branches: [codex/linux-ipc-validation-20261019, codex/bilateral-entry-media-20261025]
 
 permissions:
   contents: read
@@ -65,7 +65,7 @@ jobs:
           while IFS= read -r name; do
             grep -Fx "$name: test" "$RUNNER_TEMP/stereo-entry-tests.txt"
           done < "$RUNNER_TEMP/stereo-entry-required.txt"
-          timeout --signal=TERM --kill-after=10s 240s cargo test --locked -p capyio-node --features paired-store --test linux_secure_stereo_entry -- --test-threads=1 --color never | tee "$RUNNER_TEMP/stereo-entry-results.txt"
+          timeout --signal=TERM --kill-after=10s 240s cargo test --locked -p capyio-node --features paired-store --test linux_secure_stereo_entry node_stereo_ -- --test-threads=1 --color never | tee "$RUNNER_TEMP/stereo-entry-results.txt"
           while IFS= read -r name; do
             grep -Fx "test $name ... ok" "$RUNNER_TEMP/stereo-entry-results.txt"
           done < "$RUNNER_TEMP/stereo-entry-required.txt"
@@ -1025,6 +1025,30 @@ jobs:
             count=$((count + 1))
           done
           test "$count" -eq 2
+      - name: Require actual paired bilateral stereo entry through PCM write and ACK
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts -p test_pipewire_stereo_entry.py -v
+          cargo test --locked -p capyio-node --features paired-store --test linux_secure_stereo_entry --no-run --message-format=json > "$RUNNER_TEMP/stereo-entry-media-build.jsonl"
+          fixture="$(python3 - "$RUNNER_TEMP/stereo-entry-media-build.jsonl" <<'PYFIXTURE'
+          import json, sys
+          items = [json.loads(line) for line in open(sys.argv[1])]
+          matches = [item['executable'] for item in items if item.get('reason') == 'compiler-artifact' and item.get('target', {}).get('name') == 'linux_secure_stereo_entry' and item.get('executable')]
+          assert len(matches) == 1
+          print(matches[0])
+          PYFIXTURE
+          )"
+          "$fixture" --list | tee "$RUNNER_TEMP/stereo-entry-media-tests.txt"
+          grep -Fx 'hosted_bilateral_stereo_entry_media: test' "$RUNNER_TEMP/stereo-entry-media-tests.txt"
+          count=0
+          for scenario in waveform partial_ack stop backpressure; do
+            timeout --signal=TERM --kill-after=15s 75s python3 scripts/run_pipewire_stereo_entry.py \
+              --hosted-pipewire-stereo-entry --fixture "$fixture" --scenario "$scenario" \
+              2>&1 | tee "$RUNNER_TEMP/stereo-entry-media-$scenario.txt"
+            grep -Fx "capyio_pipewire_stereo_entry=passed scenario=$scenario actual_node=true paired_store=true bilateral_consent=true pinned_tls=true shared_runtime=true actual_ack=true simulated_sink=true route_starting=true cleanup=true" "$RUNNER_TEMP/stereo-entry-media-$scenario.txt"
+            count=$((count + 1))
+          done
+          test "$count" -eq 4
       - name: Require actual secure playback terminal Node and private PipeWire proof
         run: |
           set -euo pipefail
@@ -1083,6 +1107,15 @@ jobs:
         with:
           name: finite-secure-stereo-api-evidence
           path: ${{ runner.temp }}/secure-stereo-*.txt
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: explicit-bilateral-stereo-entry-media-evidence
+          path: |
+            ${{ runner.temp }}/stereo-entry-media-*.txt
+            ${{ runner.temp }}/stereo-entry-media-build.jsonl
           if-no-files-found: ignore
 
   linux-native-camera:
