@@ -1,10 +1,11 @@
+#[cfg(test)]
+use std::net::UdpSocket;
 use std::{
     io,
-    net::{Ipv4Addr, SocketAddrV4, UdpSocket},
+    net::{Ipv4Addr, SocketAddrV4},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc::{SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -33,7 +34,6 @@ pub(crate) struct AndroidAcceptedState {
     pub(crate) motion: DataEnvelope<ImuSampleV1>,
     pub(crate) remote_sequence: u64,
     pub(crate) motion_available: bool,
-    pub(crate) gamepad_motion_enabled: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -49,19 +49,32 @@ pub(crate) struct AndroidReceiverSnapshot {
     pub(crate) last_event: &'static str,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) enum AndroidProjectionEvent {
-    State(Box<AndroidAcceptedState>),
-    UpstreamOffline,
+#[cfg(windows)]
+struct NativePad {
+    target: capyio_windows_input::vigem::Target<capyio_windows_input::vigem::WindowsBus>,
+    motors: Arc<std::sync::atomic::AtomicU32>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+#[cfg(windows)]
+impl Drop for NativePad {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = self.target.stop();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
 }
 
 #[derive(Clone)]
 enum ProjectionSenders {
+    #[cfg(windows)]
+    Native(Arc<Mutex<Option<NativePad>>>),
     Dsu {
         motion: DsuImuWorkerSender,
         controls: Option<DsuGamepadWorkerSender>,
     },
-    PairedState(SyncSender<AndroidProjectionEvent>),
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,7 +106,6 @@ struct AndroidControllerPacket {
 
 struct ValidatedPacket {
     motion_available: bool,
-    gamepad_motion_enabled: bool,
     session: String,
     remote_sequence: u64,
     timestamp_nanos: u64,
@@ -113,7 +125,53 @@ struct MotionFrame {
     angular_velocity_timestamp_nanos: u64,
 }
 
+#[derive(Clone, Default)]
+pub(super) struct MotionInput(Arc<Mutex<Option<(Instant, MotionFrame)>>>);
+impl MotionInput {
+    pub(super) fn accept(&self, bytes: &[u8], last: Option<u64>) -> Option<u64> {
+        if bytes.len() != 48 {
+            return None;
+        }
+        let u64_at = |i| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+        let sequence = u64_at(0);
+        let acceleration_timestamp_nanos = u64_at(8);
+        let angular_velocity_timestamp_nanos = u64_at(16);
+        if last.is_some_and(|n| sequence <= n)
+            || acceleration_timestamp_nanos == 0
+            || angular_velocity_timestamp_nanos == 0
+        {
+            return None;
+        }
+        let f = |i| f64::from(f32::from_le_bytes(bytes[i..i + 4].try_into().unwrap()));
+        let acceleration = [f(24), f(28), f(32)];
+        let angular_velocity = [f(36), f(40), f(44)];
+        if !acceleration
+            .iter()
+            .chain(&angular_velocity)
+            .all(|x| x.is_finite())
+        {
+            return None;
+        }
+        *self.0.lock().ok()? = Some((
+            Instant::now(),
+            MotionFrame {
+                timestamp_nanos: acceleration_timestamp_nanos.max(angular_velocity_timestamp_nanos),
+                acceleration,
+                angular_velocity,
+                acceleration_timestamp_nanos,
+                angular_velocity_timestamp_nanos,
+            },
+        ));
+        Some(sequence)
+    }
+    pub(super) fn clear(&self) {
+        if let Ok(mut state) = self.0.lock() {
+            *state = None;
+        }
+    }
+}
 struct ReceiverState {
+    motion_input: Option<MotionInput>,
     snapshot: AndroidReceiverSnapshot,
     controls_stream_id: StreamId,
     motion_stream_id: StreamId,
@@ -125,6 +183,7 @@ struct ReceiverState {
 impl ReceiverState {
     fn new() -> Self {
         Self {
+            motion_input: None,
             snapshot: AndroidReceiverSnapshot {
                 last_event: "listening",
                 ..AndroidReceiverSnapshot::default()
@@ -164,7 +223,22 @@ impl ReceiverState {
         )
     }
 
-    fn accept(&mut self, packet: ValidatedPacket) -> AndroidAcceptedState {
+    fn accept(&mut self, mut packet: ValidatedPacket) -> AndroidAcceptedState {
+        if let Some(input) = &self.motion_input {
+            let current = input
+                .0
+                .lock()
+                .ok()
+                .and_then(|s| *s)
+                .filter(|(received, _)| received.elapsed() < Duration::from_millis(60));
+            packet.motion_available = current.is_some();
+            if let Some((_, frame)) = current {
+                packet.acceleration = frame.acceleration;
+                packet.angular_velocity = frame.angular_velocity;
+                packet.acceleration_timestamp_nanos = frame.acceleration_timestamp_nanos;
+                packet.angular_velocity_timestamp_nanos = frame.angular_velocity_timestamp_nanos;
+            }
+        }
         let controls = GamepadState {
             header: InputFrameHeader {
                 stream_id: self.controls_stream_id,
@@ -205,7 +279,6 @@ impl ReceiverState {
             motion,
             remote_sequence: packet.remote_sequence,
             motion_available: packet.motion_available,
-            gamepad_motion_enabled: packet.gamepad_motion_enabled,
         }
     }
 
@@ -243,7 +316,6 @@ impl ReceiverState {
             motion,
             remote_sequence,
             motion_available: false,
-            gamepad_motion_enabled: false,
         };
         self.snapshot.latest = Some(neutral.clone());
         neutral
@@ -259,19 +331,8 @@ pub(crate) struct AndroidGamepadListener {
     thread: Option<JoinHandle<()>>,
 }
 
-#[must_use]
-pub(crate) fn lan_ipv4_hint() -> Option<String> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-    match socket.local_addr().ok()? {
-        std::net::SocketAddr::V4(address) if !address.ip().is_unspecified() => {
-            Some(address.ip().to_string())
-        }
-        _ => None,
-    }
-}
-
 impl AndroidGamepadListener {
+    #[cfg(test)]
     pub(crate) fn start(port: u16, token: String) -> Result<Self, String> {
         if token.len() < 8
             || token.len() > 64
@@ -296,6 +357,60 @@ impl AndroidGamepadListener {
                 return Err("Android controller listener unexpectedly bound IPv6".to_owned());
             }
         };
+        Self::spawn(local_address, token, move |buffer| socket.recv(buffer))
+    }
+
+    pub(crate) fn encrypted(
+        media: capyio_control_link::media::PreparedMedia,
+        route: capyio_core::RouteId,
+        live: impl Fn() -> bool + Send + 'static,
+    ) -> Result<Self, String> {
+        let mut ready = Some(media);
+        let mut channel = None;
+        let listener = Self::spawn(
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+            route.as_uuid().simple().to_string(),
+            move |buffer| {
+                if !live() {
+                    return Err(io::ErrorKind::ConnectionAborted.into());
+                }
+                if let Some(prepared) = ready.take() {
+                    channel = Some(
+                        prepared
+                            .activate(Duration::from_secs(5))
+                            .map_err(io::Error::other)?,
+                    );
+                }
+                let bytes = channel
+                    .as_mut()
+                    .unwrap()
+                    .network_receive(Instant::now() + RECEIVE_POLL)
+                    .map_err(|e| match e {
+                        capyio_control_link::media::TransportError::Io(e) => e,
+                        e => io::Error::other(e),
+                    })?;
+                if !live() {
+                    return Err(io::ErrorKind::ConnectionAborted.into());
+                }
+                if bytes.len() <= buffer.len() {
+                    buffer[..bytes.len()].copy_from_slice(&bytes);
+                }
+                Ok(bytes.len())
+            },
+        )?;
+        listener
+            .state
+            .lock()
+            .map_err(|_| "controller lock poisoned")?
+            .motion_input = Some(MotionInput::default());
+        Ok(listener)
+    }
+
+    fn spawn(
+        local_address: SocketAddrV4,
+        token: String,
+        receive: impl FnMut(&mut [u8]) -> io::Result<usize> + Send + 'static,
+    ) -> Result<Self, String> {
         let state = Arc::new(Mutex::new(ReceiverState::new()));
         let projection = Arc::new(Mutex::new(None::<ProjectionSenders>));
         let stopped = Arc::new(AtomicBool::new(false));
@@ -307,7 +422,7 @@ impl AndroidGamepadListener {
             .name("capyio-android-gamepad".to_owned())
             .spawn(move || {
                 run_listener(
-                    socket,
+                    receive,
                     &expected_token,
                     &thread_state,
                     &thread_projection,
@@ -323,6 +438,15 @@ impl AndroidGamepadListener {
             stopped,
             thread: Some(thread),
         })
+    }
+
+    pub(super) fn motion_input(&self) -> MotionInput {
+        self.state
+            .lock()
+            .unwrap()
+            .motion_input
+            .clone()
+            .unwrap_or_default()
     }
 
     #[must_use]
@@ -356,6 +480,85 @@ impl AndroidGamepadListener {
             .map_err(|_| "Android controller state lock poisoned".to_owned())
     }
 
+    #[cfg(windows)]
+    pub(crate) fn attach_native(
+        &self,
+        kind: capyio_windows_input::vigem::TargetKind,
+    ) -> Result<(), String> {
+        use capyio_windows_input::vigem::{Target, WindowsBus};
+        use std::num::NonZeroU32;
+        let bus = WindowsBus::open().map_err(|e| format!("ViGEmBus: {e}"))?;
+        // Nonzero serials identify this process's target. Never unplug an existing serial on conflict.
+        let serial = NonZeroU32::new(1 + (std::process::id() % 65534)).unwrap();
+        let target =
+            Target::attach(bus.clone(), kind, serial).map_err(|e| format!("ViGEmBus: {e}"))?;
+        let motors = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let state = motors.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let thread = thread::Builder::new()
+            .name("capyio-vigem-feedback".into())
+            .spawn(move || {
+                while !stopping.load(Ordering::Acquire) {
+                    match bus.next_feedback(kind, serial, &stopping) {
+                        Ok(capyio_input::HapticsEffect::Stop) => state.store(0, Ordering::Release),
+                        Ok(capyio_input::HapticsEffect::Rumble {
+                            low_frequency,
+                            high_frequency,
+                            ..
+                        }) => {
+                            state.store(
+                                (u32::from(low_frequency.get() / 257) << 8)
+                                    | u32::from(high_frequency.get() / 257),
+                                Ordering::Release,
+                            );
+                        }
+                        Err(_) => break,
+                    }
+                }
+                state.store(0, Ordering::Release);
+            })
+            .map_err(|e| e.to_string())?;
+        let target = NativePad {
+            target,
+            motors,
+            stop,
+            thread: Some(thread),
+        };
+        let mut slot = self
+            .projection
+            .lock()
+            .map_err(|_| "projection lock poisoned")?;
+        *slot = Some(ProjectionSenders::Native(Arc::new(Mutex::new(Some(
+            target,
+        )))));
+        Ok(())
+    }
+
+    pub(crate) fn feedback_motors(&self) -> Option<[u8; 2]> {
+        #[cfg(windows)]
+        if let ProjectionSenders::Native(target) = self.projection.lock().ok()?.as_ref()? {
+            let guard = target.lock().ok()?;
+            let pad = guard.as_ref()?;
+            if pad.thread.as_ref()?.is_finished() {
+                return None;
+            }
+            let motors = pad.motors.load(Ordering::Acquire);
+            return Some([motors as u8, (motors >> 8) as u8]);
+        }
+        None
+    }
+
+    pub(crate) fn native_active(&self) -> bool {
+        #[cfg(windows)]
+        if let Ok(slot) = self.projection.lock()
+            && let Some(ProjectionSenders::Native(target)) = slot.as_ref()
+        {
+            return target.lock().is_ok_and(|t| t.is_some());
+        }
+        false
+    }
+
     pub(crate) fn set_projection(
         &self,
         motion: Option<DsuImuWorkerSender>,
@@ -369,26 +572,9 @@ impl AndroidGamepadListener {
             (Some(motion), controls) => Some(ProjectionSenders::Dsu { motion, controls }),
             (None, None) => None,
             _ => {
-                return Err(
-                    "Android controller projection requires a motion sender"
-                        .to_owned(),
-                );
+                return Err("Android controller projection requires a motion sender".to_owned());
             }
         };
-        Ok(())
-    }
-
-    /// Connects the complete-state stream to a bounded host-owned projection
-    /// Worker. The UDP receiver never waits for VIIPER, USB/IP or Runtime I/O.
-    pub(crate) fn set_paired_projection(
-        &self,
-        sender: Option<SyncSender<AndroidProjectionEvent>>,
-    ) -> Result<(), String> {
-        let mut slot = self
-            .projection
-            .lock()
-            .map_err(|_| "Android controller projection lock poisoned".to_owned())?;
-        *slot = sender.map(ProjectionSenders::PairedState);
         Ok(())
     }
 
@@ -417,7 +603,7 @@ impl Drop for AndroidGamepadListener {
 }
 
 fn run_listener(
-    socket: UdpSocket,
+    mut receive: impl FnMut(&mut [u8]) -> io::Result<usize>,
     expected_token: &str,
     state: &Arc<Mutex<ReceiverState>>,
     projection: &Arc<Mutex<Option<ProjectionSenders>>>,
@@ -430,8 +616,8 @@ fn run_listener(
     let mut last_received = None::<Instant>;
     let mut timeout_neutralized = false;
     while !stopped.load(Ordering::Acquire) {
-        match socket.recv_from(&mut buffer) {
-            Ok((length, _peer)) => {
+        match receive(&mut buffer) {
+            Ok(length) => {
                 if length > MAX_PACKET_BYTES {
                     reject(state, "packet_too_large");
                     continue;
@@ -517,17 +703,49 @@ fn run_listener(
                 };
                 if let Some(neutral) = neutral
                     && let Some(senders) = projection.lock().ok().and_then(|slot| slot.clone())
-                    && let Some(event) = submit_projection_state(&senders, neutral)
+                    && let Some(event) = {
+                        request_projection_offline(&senders);
+                        submit_projection_state(&senders, neutral)
+                    }
                     && let Ok(mut guard) = state.lock()
                 {
                     guard.snapshot.projection_queue_full =
                         guard.snapshot.projection_queue_full.saturating_add(1);
                     guard.snapshot.last_event = event;
                 }
+                #[cfg(windows)]
+                if let Ok(mut slot) = projection.lock()
+                    && matches!(slot.as_ref(), Some(ProjectionSenders::Native(_)))
+                    && let Some(target) = slot.take()
+                {
+                    request_projection_offline(&target);
+                }
                 timeout_neutralized = true;
             }
         }
     }
+    if let Ok(mut slot) = projection.lock()
+        && let Some(senders) = slot.take()
+    {
+        request_projection_offline(&senders);
+    }
+    if let Ok(mut guard) = state.lock() {
+        guard.snapshot.peer_connected = false;
+    }
+}
+
+pub(crate) fn screen_imu_to_controller(
+    acceleration: [f64; 3],
+    angular_velocity: [f64; 3],
+) -> ([f64; 3], [f64; 3]) {
+    (
+        [acceleration[0], acceleration[2], -acceleration[1]],
+        [
+            angular_velocity[0],
+            angular_velocity[2],
+            -angular_velocity[1],
+        ],
+    )
 }
 
 fn submit_projection_state(
@@ -535,6 +753,30 @@ fn submit_projection_state(
     accepted: AndroidAcceptedState,
 ) -> Option<&'static str> {
     match projection {
+        #[cfg(windows)]
+        ProjectionSenders::Native(target) => {
+            let mut target = target.lock().ok()?;
+            let (acceleration_m_s2, angular_velocity_rad_s) = screen_imu_to_controller(
+                accepted.motion.payload.acceleration,
+                accepted.motion.payload.angular_velocity,
+            );
+            let motion = capyio_windows_input::vigem::PadMotion {
+                acceleration_m_s2,
+                angular_velocity_rad_s,
+                timestamp_nanos: accepted.motion.source_timestamp_nanos,
+            };
+            if target
+                .as_mut()?
+                .target
+                .submit(accepted.controls.controls, motion)
+                .is_err()
+            {
+                target.take();
+                Some("vigem_disconnected")
+            } else {
+                None
+            }
+        }
         ProjectionSenders::Dsu { motion, controls } => {
             if !accepted.motion_available {
                 // DSU has no absent-motion sample. Stop the export instead of
@@ -543,28 +785,28 @@ fn submit_projection_state(
                 return Some("motion_unavailable_dsu_stopped");
             }
             let motion = motion.try_submit(accepted.motion);
-            let controls = controls.as_ref().map(|sender| sender.try_submit(accepted.controls));
+            let controls = controls
+                .as_ref()
+                .map(|sender| sender.try_submit(accepted.controls));
             (matches!(motion, DsuSubmitOutcome::QueueFull)
                 || matches!(controls, Some(DsuSubmitOutcome::QueueFull)))
             .then_some("projection_queue_full")
-        }
-        ProjectionSenders::PairedState(sender) => {
-            match sender.try_send(AndroidProjectionEvent::State(Box::new(accepted))) {
-                Ok(()) => None,
-                Err(TrySendError::Full(_)) => Some("projection_queue_full"),
-                Err(TrySendError::Disconnected(_)) => Some("projection_worker_stopped"),
-            }
         }
     }
 }
 
 fn request_projection_offline(projection: &ProjectionSenders) {
     match projection {
-        ProjectionSenders::Dsu { controls, .. } => {
-            if let Some(controls) = controls { let _ = controls.request_neutral(); }
+        #[cfg(windows)]
+        ProjectionSenders::Native(target) => {
+            if let Ok(mut t) = target.lock() {
+                t.take();
+            }
         }
-        ProjectionSenders::PairedState(sender) => {
-            let _ = sender.try_send(AndroidProjectionEvent::UpstreamOffline);
+        ProjectionSenders::Dsu { controls, .. } => {
+            if let Some(controls) = controls {
+                let _ = controls.request_neutral();
+            }
         }
     }
 }
@@ -604,11 +846,11 @@ fn decode_packet(bytes: &[u8], expected_token: &str) -> Result<ValidatedPacket, 
     };
     let fresh_motion = fresh(packet.acceleration_timestamp_nanos)
         && fresh(packet.angular_velocity_timestamp_nanos);
-    let (motion_available, gamepad_motion_enabled) = if packet.version == 2 {
+    let motion_available = if packet.version == 2 {
         let available = packet
             .motion_available
             .ok_or("missing motion availability")?;
-        let enabled = packet
+        packet
             .gamepad_motion_enabled
             .ok_or("missing gamepad motion selection")?;
         if available && !fresh_motion {
@@ -620,9 +862,9 @@ fn decode_packet(bytes: &[u8], expected_token: &str) -> Result<ValidatedPacket, 
         {
             return Err("unavailable motion must have absent timestamps".to_owned());
         }
-        (available, enabled)
+        available
     } else {
-        (fresh_motion, true)
+        fresh_motion
     };
     let mut buttons = GamepadButtons::empty();
     for button in [
@@ -689,7 +931,6 @@ fn decode_packet(bytes: &[u8], expected_token: &str) -> Result<ValidatedPacket, 
     }
     Ok(ValidatedPacket {
         motion_available,
-        gamepad_motion_enabled,
         session: packet.session,
         remote_sequence: packet.sequence,
         timestamp_nanos: packet.timestamp_nanos,
@@ -754,7 +995,6 @@ fn tokens_equal(left: &[u8], right: &[u8]) -> bool {
 mod tests {
     use super::*;
     use std::net::UdpSocket;
-    use std::sync::mpsc;
 
     const TOKEN: &str = "1234abcd";
 
@@ -769,6 +1009,34 @@ mod tests {
     }
 
     #[test]
+    fn native_gamepad_accepts_motion_only_from_its_separate_recent_measurement_route() {
+        let input = MotionInput::default();
+        let mut receiver = ReceiverState::new();
+        receiver.motion_input = Some(input.clone());
+        let packet = packet(1, 1);
+        let controls = || decode_packet(packet.as_bytes(), TOKEN).unwrap();
+        assert!(!receiver.accept(controls()).motion_available);
+        let mut record = Vec::new();
+        for n in [12u64, 230, 235] {
+            record.extend(n.to_le_bytes());
+        }
+        for axis in [1f32, 2., 3., 4., 5., 6.] {
+            record.extend(axis.to_le_bytes());
+        }
+        assert_eq!(input.accept(&record, None), Some(12));
+        assert_eq!(input.accept(&record, Some(12)), None);
+        let joined = receiver.accept(controls());
+        assert!(joined.motion_available);
+        assert_eq!(joined.motion.payload.acceleration, [1., 2., 3.]);
+        assert_eq!(joined.motion.payload.angular_velocity, [4., 5., 6.]);
+        record[24..28].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert_eq!(input.accept(&record, None), None);
+        assert_eq!(input.accept(&record[..47], None), None);
+        input.clear();
+        assert!(!receiver.accept(controls()).motion_available);
+    }
+
+    #[test]
     fn v2_controls_do_not_require_motion_and_motion_selection_is_independent() {
         let valid = packet(0, 1).replace(
             "\"version\":1",
@@ -777,7 +1045,6 @@ mod tests {
         let decoded =
             decode_packet(valid.as_bytes(), TOKEN).expect("independent IMU without DS4 motion");
         assert!(decoded.motion_available);
-        assert!(!decoded.gamepad_motion_enabled);
         let absent = valid
             .replace("\"motionAvailable\":true", "\"motionAvailable\":false")
             .replace(
@@ -875,78 +1142,13 @@ mod tests {
     }
 
     #[test]
-    fn paired_projection_timeout_sends_complete_neutral_without_offlining_route() {
-        let mut listener = AndroidGamepadListener::start(0, TOKEN.to_owned()).expect("listener");
-        let (projection, events) = mpsc::sync_channel(4);
-        listener
-            .set_paired_projection(Some(projection))
-            .expect("paired projection");
-        UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-            .expect("sender")
-            .send_to(packet(3, 11).as_bytes(), loopback_target(&listener))
-            .expect("packet");
+    fn screen_imu_mapping_aligns_horizontal_flat_tablet_to_controller_rest() {
+        let (flat_accel, flat_gyro) =
+            screen_imu_to_controller([0.0, 0.0, 9.806_65], [0.25, -0.5, 1.25]);
+        assert_eq!(flat_accel, [0.0, 9.806_65, 0.0]);
+        assert_eq!(flat_gyro, [0.25, 1.25, 0.5]);
 
-        assert!(matches!(
-            events.recv_timeout(Duration::from_secs(2)),
-            Ok(AndroidProjectionEvent::State(_))
-        ));
-        let neutral = events
-            .recv_timeout(Duration::from_secs(2))
-            .expect("timeout neutral event");
-        let AndroidProjectionEvent::State(neutral) = neutral else {
-            panic!("timeout must not offline the paired projection");
-        };
-        assert_eq!(neutral.controls.controls, GamepadControls::neutral());
-        assert_eq!(neutral.motion.payload.angular_velocity, [0.0; 3]);
-        assert!(events.try_recv().is_err());
-
-        listener.stop().expect("stop listener");
-        assert!(matches!(
-            events.recv_timeout(Duration::from_secs(2)),
-            Ok(AndroidProjectionEvent::UpstreamOffline)
-        ));
-    }
-
-    #[test]
-    fn paired_projection_delivers_complete_state_then_explicit_offline() {
-        let mut listener = AndroidGamepadListener::start(0, TOKEN.to_owned()).expect("listener");
-        let (projection, events) = mpsc::sync_channel(2);
-        listener
-            .set_paired_projection(Some(projection))
-            .expect("paired projection");
-        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("sender");
-        sender
-            .send_to(packet(9, 1).as_bytes(), loopback_target(&listener))
-            .expect("packet");
-
-        let event = events
-            .recv_timeout(Duration::from_secs(2))
-            .expect("state event");
-        let AndroidProjectionEvent::State(accepted) = event else {
-            panic!("expected complete state before offline");
-        };
-        assert_eq!(accepted.remote_sequence, 9);
-        assert_eq!(
-            accepted.controls.header.sequence, accepted.motion.sequence,
-            "one Android packet remains one paired projection unit"
-        );
-        assert!(
-            accepted
-                .controls
-                .controls
-                .buttons
-                .contains(GamepadButton::South)
-        );
-        assert_eq!(accepted.motion.payload.angular_velocity, [0.1, 0.2, 0.3]);
-
-        let timeout = events
-            .recv_timeout(Duration::from_secs(2))
-            .expect("timeout neutral event");
-        assert!(matches!(timeout, AndroidProjectionEvent::State(_)));
-        listener.stop().expect("stop listener");
-        assert!(matches!(
-            events.recv_timeout(Duration::from_secs(2)),
-            Ok(AndroidProjectionEvent::UpstreamOffline)
-        ));
+        let (upright_accel, _) = screen_imu_to_controller([0.0, 9.806_65, 0.0], [0.0; 3]);
+        assert_eq!(upright_accel, [0.0, 0.0, -9.806_65]);
     }
 }

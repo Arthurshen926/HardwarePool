@@ -6,7 +6,7 @@ const base = { enabled: true, listening: false, connected: false, paired: true, 
 test('automatic connection exposes each waiting condition without granting trust', () => {
   for (const [patch, expected] of [
     [{ enabled: false, connected: true }, '自动连接已关闭'],
-    [{ listening: true, hasEndpoint: true }, '暂不自动拨号'],
+    [{ listening: true, hasEndpoint: true }, '也会主动连接'],
     [{ connected: true }, '硬件仍需单独申请'],
     [{ paired: false, hasEndpoint: true }, '尚无有效配对'],
     [{ hasEndpoint: true }, '不依赖组播发现'],

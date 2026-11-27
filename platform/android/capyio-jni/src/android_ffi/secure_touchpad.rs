@@ -6,10 +6,17 @@ use capyio_control_tls::touchpad::{
 };
 use capyio_core::{RouteId, RouteState, SessionState};
 use capyio_protocol::TouchpadDataOffer;
+use capyio_remote_touchpad_adapter::{
+    PrivateTouchpadRouteBinding, PrivateTouchpadTransportCodecV1,
+};
 use std::{
+    collections::VecDeque,
     sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
+
+const MAX_INFLIGHT_TOUCHPAD_ACKS: usize = 32;
+const VALIDATION_REFRESH_INTERVAL: Duration = Duration::from_millis(200);
 
 static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
 static JOBS: OnceLock<Mutex<BTreeMap<u64, Job>>> = OnceLock::new();
@@ -20,8 +27,51 @@ struct Job {
     stopped: Arc<AtomicBool>,
     stop: Option<TouchpadTlsStopHandle>,
 }
+struct Sender {
+    channel: TouchpadTlsChannel,
+    acks: MotionAcks,
+    activated: bool,
+    last_validated: Instant,
+}
+
+struct MotionAcks {
+    codec: PrivateTouchpadTransportCodecV1,
+    pending: VecDeque<u64>,
+}
+
+impl MotionAcks {
+    fn accept(&mut self, ack: &[u8]) -> Result<(), String> {
+        let expected = *self.pending.front().ok_or("unexpected touchpad ACK")?;
+        self.codec
+            .validate_ack(ack, expected)
+            .map_err(|e| e.to_string())?;
+        self.pending.pop_front();
+        Ok(())
+    }
+
+    fn wait_for_slot(
+        &mut self,
+        receive: impl FnOnce() -> Result<Vec<u8>, String>,
+    ) -> Result<(), String> {
+        if self.pending.len() == MAX_INFLIGHT_TOUCHPAD_ACKS {
+            self.accept(&receive()?)?;
+        }
+        Ok(())
+    }
+
+    fn drain(
+        &mut self,
+        mut receive: impl FnMut() -> Result<Vec<u8>, String>,
+    ) -> Result<(), String> {
+        while !self.pending.is_empty() {
+            self.accept(&receive()?)?;
+        }
+        Ok(())
+    }
+}
+
 thread_local! {
-    static CHANNELS: RefCell<BTreeMap<u64, TouchpadTlsChannel>> = const { RefCell::new(BTreeMap::new()) };
+    static CHANNELS: RefCell<BTreeMap<u64, Sender>> = const { RefCell::new(BTreeMap::new()) };
 }
 fn jobs() -> &'static Mutex<BTreeMap<u64, Job>> {
     JOBS.get_or_init(|| Mutex::new(BTreeMap::new()))
@@ -67,7 +117,7 @@ pub(super) fn prepare(
     })
 }
 
-fn validate(runtime: u64, binding: TouchpadTlsBinding) -> Result<(), String> {
+fn validate(runtime: u64, binding: TouchpadTlsBinding) -> Result<capyio_core::Route, String> {
     let mut runtimes = catalog_runtimes()
         .lock()
         .map_err(|_| "Runtime registry poisoned")?;
@@ -80,6 +130,8 @@ fn validate(runtime: u64, binding: TouchpadTlsBinding) -> Result<(), String> {
         .runtime
         .route(binding.route_id)
         .map_err(|e| e.to_string())?;
+    let current = TouchpadTlsBinding::from_route(binding.session, route, binding.stream_id, now)
+        .map_err(|e| e.to_string())?;
     if host
         .runtime
         .session(binding.session.session_id)
@@ -90,13 +142,16 @@ fn validate(runtime: u64, binding: TouchpadTlsBinding) -> Result<(), String> {
             .runtime
             .route_port_lease_claim(route.id, route.source)
             .is_none_or(|lease| lease.expires_at_ms <= now)
-        || TouchpadTlsBinding::from_route(binding.session, route, binding.stream_id, now)
-            .map_err(|e| e.to_string())?
-            != binding
+        || current.expires_at_ms < binding.expires_at_ms
+        || current
+            != (TouchpadTlsBinding {
+                expires_at_ms: current.expires_at_ms,
+                ..binding
+            })
     {
         return Err("touchpad Route/Session/lease is no longer authorized".to_owned());
     }
-    Ok(())
+    Ok(route.clone())
 }
 
 pub(super) fn stop_runtime(runtime: u64, route: Option<RouteId>) {
@@ -114,6 +169,14 @@ pub(super) fn stop_runtime(runtime: u64, route: Option<RouteId>) {
             job.listener.is_none()
         });
     }
+}
+
+pub(super) fn drained(runtime: u64, id: RouteId) -> bool {
+    jobs().lock().is_ok_and(|jobs| {
+        !jobs
+            .values()
+            .any(|j| j.runtime == runtime && j.binding.route_id == id)
+    })
 }
 
 fn stop_job(id: u64) {
@@ -232,37 +295,74 @@ fn open(id: u64) -> Result<jlong, String> {
         sessions.insert(handle, session);
     });
     CHANNELS.with_borrow_mut(|channels| {
-        channels.insert(id, channel);
+        channels.insert(
+            id,
+            Sender {
+                channel,
+                acks: MotionAcks {
+                    codec: PrivateTouchpadTransportCodecV1::new(PrivateTouchpadRouteBinding {
+                        route_id: binding.route_id,
+                        session_id: binding.session.session_id,
+                        source: binding.source,
+                        sink: binding.sink,
+                        route_epoch: binding.epoch,
+                        authorization_expires_at_ms: Some(binding.expires_at_ms),
+                    }),
+                    pending: VecDeque::with_capacity(MAX_INFLIGHT_TOUCHPAD_ACKS),
+                },
+                activated: false,
+                last_validated: Instant::now() - VALIDATION_REFRESH_INTERVAL,
+            },
+        );
     });
     Ok(handle as jlong)
 }
 
-fn send(id: u64, bytes: &[u8]) -> Result<(), String> {
+fn send(id: u64, bytes: &[u8], terminal_motion: bool) -> Result<(), String> {
     let (runtime, binding) = {
         let jobs = jobs()
             .lock()
             .map_err(|_| "touchpad job registry poisoned")?;
         let job = jobs.get(&id).ok_or("touchpad connection cancelled")?;
+        if job.stopped.load(Ordering::Acquire) {
+            return Err("touchpad connection cancelled".into());
+        }
         (job.runtime, job.binding)
     };
-    validate(runtime, binding)?;
+    let motion = bytes.get(5) == Some(&2);
+    let needs_validate = CHANNELS.with_borrow(|channels| {
+        let sender = channels.get(&id).ok_or("touchpad worker has no channel")?;
+        Ok::<_, String>(
+            !sender.activated
+                || !motion
+                || terminal_motion
+                || sender.last_validated.elapsed() >= VALIDATION_REFRESH_INTERVAL,
+        )
+    })?;
+    let route = if needs_validate {
+        Some(validate(runtime, binding)?)
+    } else {
+        None
+    };
     CHANNELS.with_borrow_mut(|channels| {
-        let channel = channels
+        let Sender {
+            channel,
+            acks,
+            activated,
+            last_validated,
+        } = channels
             .get_mut(&id)
             .ok_or("touchpad worker has no channel")?;
-        channel.send_record(bytes).map_err(|e| e.to_string())?;
-        if bytes.get(5) == Some(&2) {
-            let ack = channel.receive_record().map_err(|e| e.to_string())?;
-            let codec = capyio_remote_touchpad_adapter::PrivateTouchpadTransportCodecV1::new(
-                capyio_remote_touchpad_adapter::PrivateTouchpadRouteBinding {
-                    route_id: binding.route_id,
-                    session_id: binding.session.session_id,
-                    source: binding.source,
-                    sink: binding.sink,
-                    route_epoch: binding.epoch,
-                    authorization_expires_at_ms: Some(binding.expires_at_ms),
-                },
-            );
+        if let Some(route) = &route {
+            channel
+                .refresh_from_route(route, now()?)
+                .map_err(|e| e.to_string())?;
+            *last_validated = Instant::now();
+            if route.state == RouteState::Active {
+                *activated = true;
+            }
+        }
+        if motion {
             let sequence = u64::from_le_bytes(
                 bytes
                     .get(16..24)
@@ -270,28 +370,60 @@ fn send(id: u64, bytes: &[u8]) -> Result<(), String> {
                     .try_into()
                     .map_err(|_| "invalid sequence")?,
             );
-            codec
-                .validate_ack(&ack, sequence)
+            while let Some(ack) = channel.try_receive_record().map_err(|e| e.to_string())? {
+                acks.accept(&ack)?;
+            }
+            if terminal_motion {
+                channel.flush_records().map_err(|e| e.to_string())?;
+                acks.drain(|| channel.receive_record().map_err(|e| e.to_string()))?;
+            }
+            acks.wait_for_slot(|| channel.receive_record().map_err(|e| e.to_string()))?;
+            channel
+                .send_record_pipelined(bytes)
                 .map_err(|e| e.to_string())?;
+            acks.pending.push_back(sequence);
+            if route
+                .as_ref()
+                .is_some_and(|r| r.state == RouteState::Starting)
+                || terminal_motion
+            {
+                acks.drain(|| channel.receive_record().map_err(|e| e.to_string()))?;
+            }
+        } else {
+            if !acks.pending.is_empty() {
+                channel.flush_records().map_err(|e| e.to_string())?;
+                acks.drain(|| channel.receive_record().map_err(|e| e.to_string()))?;
+            }
+            // send_record already flushes ordered data.
+            channel.send_record(bytes).map_err(|e| e.to_string())?;
         }
         Ok::<_, String>(())
     })?;
-    validate(runtime, binding)?;
-    if bytes.get(5) == Some(&2) {
-        let mut runtimes = catalog_runtimes()
-            .lock()
-            .map_err(|_| "Runtime registry poisoned")?;
-        let host = runtimes.get_mut(&runtime).ok_or("Runtime removed")?;
-        if host
-            .runtime
-            .route(binding.route_id)
-            .map_err(|e| e.to_string())?
-            .state
-            == RouteState::Starting
-        {
-            host.runtime
-                .activate_route(binding.route_id)
-                .map_err(|e| e.to_string())?;
+    if needs_validate {
+        validate(runtime, binding)?;
+        if motion {
+            let mut runtimes = catalog_runtimes()
+                .lock()
+                .map_err(|_| "Runtime registry poisoned")?;
+            let host = runtimes.get_mut(&runtime).ok_or("Runtime removed")?;
+            let route_state = host
+                .runtime
+                .route(binding.route_id)
+                .map_err(|e| e.to_string())?
+                .state;
+            if route_state == RouteState::Starting {
+                host.runtime
+                    .activate_route(binding.route_id)
+                    .map_err(|e| e.to_string())?;
+            }
+            if matches!(route_state, RouteState::Starting | RouteState::Active) {
+                CHANNELS.with_borrow_mut(|channels| {
+                    if let Some(sender) = channels.get_mut(&id) {
+                        sender.activated = true;
+                        sender.last_validated = Instant::now();
+                    }
+                });
+            }
         }
     }
     Ok(())
@@ -351,6 +483,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeTouchpadData_nativeS
     _class: JClass<'_>,
     id: jlong,
     record: JByteArray<'_>,
+    terminal_motion: jboolean,
 ) -> jboolean {
     unowned
         .with_env(|env| -> jni::errors::Result<_> {
@@ -359,7 +492,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeTouchpadData_nativeS
                     return Err("invalid touchpad record bound".to_owned());
                 }
                 let bytes = env.convert_byte_array(&record).map_err(|e| e.to_string())?;
-                send(catalog_handle(id)?, &bytes)
+                send(catalog_handle(id)?, &bytes, terminal_motion)
             }));
             if matches!(result, Ok(Ok(()))) {
                 Ok(true)
@@ -402,4 +535,70 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeTouchpadData_nativeC
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use capyio_core::{CapabilityId, NodeId, PortId, PortRef, SessionId};
+
+    fn codec() -> PrivateTouchpadTransportCodecV1 {
+        let port = || PortRef {
+            node_id: NodeId::new(),
+            capability_id: CapabilityId::new(),
+            port_id: PortId::new(),
+        };
+        PrivateTouchpadTransportCodecV1::new(PrivateTouchpadRouteBinding {
+            route_id: RouteId::new(),
+            session_id: SessionId::new(),
+            source: port(),
+            sink: port(),
+            route_epoch: 1,
+            authorization_expires_at_ms: Some(60_000),
+        })
+    }
+
+    #[test]
+    fn full_window_waits_at_capacity_and_drains_for_close() {
+        let codec = codec();
+        let ack = |sequence| codec.encode_ack(sequence).as_bytes().to_vec();
+        let mut window = MotionAcks {
+            codec: codec.clone(),
+            pending: VecDeque::new(),
+        };
+        for sequence in 0..MAX_INFLIGHT_TOUCHPAD_ACKS as u64 {
+            window
+                .wait_for_slot(|| panic!("space remains in the ACK window"))
+                .unwrap();
+            window.pending.push_back(sequence);
+        }
+        window.wait_for_slot(|| Ok(ack(0))).unwrap();
+        window.pending.push_back(MAX_INFLIGHT_TOUCHPAD_ACKS as u64);
+        assert_eq!(window.pending.len(), MAX_INFLIGHT_TOUCHPAD_ACKS);
+        let mut remaining = (1..=MAX_INFLIGHT_TOUCHPAD_ACKS as u64).map(&ack);
+        window.drain(|| Ok(remaining.next().unwrap())).unwrap();
+        assert!(window.pending.is_empty());
+        assert!(remaining.next().is_none());
+        assert_eq!(
+            window.accept(&ack(MAX_INFLIGHT_TOUCHPAD_ACKS as u64)),
+            Err("unexpected touchpad ACK".into())
+        );
+    }
+
+    #[test]
+    fn mismatched_sequence_fails_without_advancing_the_window() {
+        let codec = codec();
+        let wrong = codec.encode_ack(8);
+        let mut window = MotionAcks {
+            codec,
+            pending: VecDeque::from([7]),
+        };
+        assert!(
+            window
+                .accept(wrong.as_bytes())
+                .unwrap_err()
+                .contains("sequence")
+        );
+        assert_eq!(window.pending.front(), Some(&7));
+    }
 }

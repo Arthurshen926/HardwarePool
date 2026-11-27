@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import ResourceIcon from "./ResourceIcon.vue";
 import StatusPill from "./StatusPill.vue";
 import type { UiCapability } from "../lib/types";
 import type { UiQuickAction } from "../lib/types";
 import { actionPresentation } from "../lib/resource-navigation";
 import { remoteResourceUseHint } from "../lib/remote-resource-support";
+import alphaScope from "../../../../release/alpha-scope.json";
 
 withDefaults(defineProps<{
   catalogId: string;
@@ -34,6 +36,14 @@ function usageLabel(capability: UiCapability): string {
   return remoteResourceUseHint(capability)!.label;
 }
 
+function actionLabel(action: UiQuickAction): string {
+  return ['active', 'starting', 'stopping'].includes(action.status) ? '管理使用' : '打开使用';
+}
+
+function inspectLabel(capability: UiCapability): string {
+  return capability.local ? '查看与设置' : '选择使用';
+}
+
 function tone(capability: UiCapability): "success" | "warning" | "danger" {
   if (capability.availability === "offline") return "danger";
   if (capability.availability === "available") return "success";
@@ -52,23 +62,25 @@ function tone(capability: UiCapability): "success" | "warning" | "danger" {
     </header>
 
     <div v-if="capabilities.length" class="hardware-grid">
-      <article v-for="capability in capabilities" :key="capability.id" class="hardware-card">
+      <article v-for="capability in capabilities" :key="capability.nodeId + '/' + capability.id" class="hardware-card" :class="{ 'hardware-card--shared': capability.selectedForSharing }">
         <header>
+          <span class="hardware-card__icon"><ResourceIcon :kind="capability.capabilityClass" /></span>
           <div>
             <h3>{{ actionBindings[capability.id] ? actionPresentation(actionBindings[capability.id]!).title : capability.displayName }}</h3>
+            <span v-if="alphaScope.experimentalCapabilities.includes(capability.capabilityClass)" class="hardware-card__note">实验功能</span>
             <p>{{ capability.nodeName }} · {{ usageLabel(capability) }}</p>
           </div>
           <StatusPill :tone="tone(capability)" :label="capability.availability" />
         </header>
 
-        <p v-if="!capability.local" class="hardware-card__note">{{ remoteResourceUseHint(capability)!.detail }}</p>
+        <details v-if="!capability.local" class="hardware-card__help"><summary>使用说明</summary><p class="hardware-card__note">{{ remoteResourceUseHint(capability)!.detail }}</p></details>
 
         <template v-if="actionBindings[capability.id]">
           <p>{{ actionPresentation(actionBindings[capability.id]!).summary }}</p>
           <p>运行状态 <StatusPill :tone="actionBindings[capability.id]!.status === 'active' ? 'success' : 'neutral'" :label="actionBindings[capability.id]!.status" /></p>
-          <button class="ghost-button" type="button" :aria-label="`${actionPresentation(actionBindings[capability.id]!).title}：配置与使用`" @click="emit('open', actionBindings[capability.id]!)">配置与使用 →</button>
+          <button class="primary-button" type="button" :aria-label="`${actionPresentation(actionBindings[capability.id]!).title}：${actionLabel(actionBindings[capability.id]!)}`" @click="emit('open', actionBindings[capability.id]!)">{{ actionLabel(actionBindings[capability.id]!) }} →</button>
         </template>
-        <button v-else class="ghost-button" type="button" :aria-label="`${capability.displayName}：查看资源详情`" @click="emit('inspect', capability)">查看资源详情 →</button>
+        <button v-else class="ghost-button" type="button" :aria-label="`${capability.displayName}：${inspectLabel(capability)}`" @click="emit('inspect', capability)">{{ inspectLabel(capability) }} →</button>
 
         <details><summary>技术信息</summary>
         <ul class="port-list" aria-label="Capability ports">
@@ -83,10 +95,13 @@ function tone(capability: UiCapability): "success" | "warning" | "danger" {
           <label v-if="capability.selectableForSharing" class="share-toggle">
             <input
               type="checkbox"
+              class="share-toggle__input"
+              :aria-label="`${capability.displayName}：${capability.selectedForSharing ? '已选为共享资源' : '选择共享此资源'}`"
               :checked="capability.selectedForSharing"
               :disabled="busyId === capability.id"
               @change="toggle(capability, $event)"
             >
+            <span class="share-toggle__track" aria-hidden="true"></span>
             <span>{{ capability.selectedForSharing ? "已选为共享资源" : "选择共享此资源" }}</span>
           </label>
           <span v-else class="hardware-card__note">{{ capability.local ? '此资源当前不可选择共享；请检查设备是否可用及应用版本。' : '远程资源的使用需要单独授权' }}</span>

@@ -442,11 +442,14 @@ unsafe fn sample_from_bytes(
     Ok(sample)
 }
 
-unsafe fn bytes_from_sample(sample: &IMFSample) -> Result<Vec<u8>, MfEncoderError> {
+pub(super) unsafe fn bytes_from_sample(sample: &IMFSample) -> Result<Vec<u8>, MfEncoderError> {
     let buffer: IMFMediaBuffer = unsafe { sample.ConvertToContiguousBuffer() }
         .map_err(|source| windows_error("coalesce H.264 output", source))?;
     let length = unsafe { buffer.GetCurrentLength() }
         .map_err(|source| windows_error("read H.264 output length", source))?;
+    if length == 0 || length > capyio_display_transport::MAX_ACCESS_UNIT_BYTES {
+        return Err(MfEncoderError::OutputTooLarge);
+    }
     let mut source_ptr = ptr::null_mut();
     unsafe { buffer.Lock(&mut source_ptr, None, None) }
         .map_err(|source| windows_error("lock H.264 output", source))?;
@@ -461,7 +464,7 @@ unsafe fn bytes_from_sample(sample: &IMFSample) -> Result<Vec<u8>, MfEncoderErro
     Ok(bytes)
 }
 
-fn parse_sequence_header(bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>), MfEncoderError> {
+pub(super) fn parse_sequence_header(bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>), MfEncoderError> {
     let units = if bytes.first() == Some(&1) {
         parse_avcc_configuration(bytes)?
     } else {
@@ -478,7 +481,7 @@ fn parse_sequence_header(bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>), MfEncoderEr
     Ok((annex_b_unit(sps), annex_b_unit(pps)))
 }
 
-fn normalize_access_unit(bytes: &[u8]) -> Result<Vec<u8>, MfEncoderError> {
+pub(super) fn normalize_access_unit(bytes: &[u8]) -> Result<Vec<u8>, MfEncoderError> {
     let units = if starts_with_annex_b(bytes) {
         split_annex_b(bytes)?
     } else {

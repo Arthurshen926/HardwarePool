@@ -1,6 +1,6 @@
 # Moonlight-derived Android display receiver distribution plan
 
-Status: source-build gate active
+Status: historical source-build record. ADR 1600 retired GameStream in v2 M0.
 Moonlight Android reference: `b48494cb96bff23d8886c4775cc4f39a1075495d`
 Moonlight Common C: `874ac9548f1bd6f095ef2b435c42cdde460e7821`
 License: GPL-3.0-only

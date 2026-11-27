@@ -10,7 +10,8 @@ public final class NativeLanRouteGuard {
     private final LongSupplier wallClock;
     private final LongSupplier monotonicClock;
     private final long startedNanos;
-    private final long budgetMillis;
+    private volatile long budgetMillis;
+    private volatile long deadlineMs;
     private final AtomicBoolean revoked = new AtomicBoolean();
 
     public NativeLanRouteGuard(NativeLanRouteBinding route) {
@@ -25,7 +26,8 @@ public final class NativeLanRouteGuard {
         startedNanos = monotonicClock.getAsLong();
         long now = wallClock.getAsLong();
         route.requireUnexpired(now);
-        budgetMillis = route.expiresAtMs - now;
+        deadlineMs = route.expiresAtMs;
+        budgetMillis = deadlineMs - now;
     }
 
     /** Control owner must revoke on disconnect, lost lease or changed Route epoch. */
@@ -33,12 +35,19 @@ public final class NativeLanRouteGuard {
         revoked.set(true);
     }
 
+    /** Only the owning Node may extend the current worker while its grant is live. */
+    public synchronized void renew(long expiry) {
+        if (!isLive() || expiry <= deadlineMs) return;
+        budgetMillis = Math.addExact(budgetMillis, Math.subtractExact(expiry, deadlineMs));
+        deadlineMs = expiry;
+    }
+
     public boolean isLive() {
         if (revoked.get()) return false;
         long elapsed = monotonicClock.getAsLong() - startedNanos;
         long now = wallClock.getAsLong();
         if (elapsed < 0 || elapsed / 1_000_000L >= budgetMillis
-                || now < 0 || now >= route.expiresAtMs) {
+                || now < 0 || now >= deadlineMs) {
             revoke();
         }
         return !revoked.get();

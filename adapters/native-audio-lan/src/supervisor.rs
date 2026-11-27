@@ -56,11 +56,12 @@ struct BoundedOutput {
 
 struct RunningProcess {
     child: Child,
-    stdout: JoinHandle<std::io::Result<BoundedOutput>>,
-    stderr: JoinHandle<std::io::Result<BoundedOutput>>,
+    stdout: Option<JoinHandle<std::io::Result<BoundedOutput>>>,
+    stderr: Option<JoinHandle<std::io::Result<BoundedOutput>>>,
 }
 
 pub struct NativeSpeakerSupervisor {
+    media: Option<std::fs::File>,
     executable: PathBuf,
     local: SocketAddrV4,
     peer: SocketAddrV4,
@@ -72,6 +73,9 @@ pub struct NativeSpeakerSupervisor {
 }
 
 impl NativeSpeakerSupervisor {
+    pub fn inherit_media(&mut self, file: std::fs::File) {
+        self.media = Some(file);
+    }
     pub fn start_route(
         &mut self,
         binding: &crate::NativeLanRouteBinding,
@@ -142,6 +146,7 @@ impl NativeSpeakerSupervisor {
             local,
             peer,
             limits: limits.validate()?,
+            media: None,
             running: None,
             terminal_exit: None,
             ready_prefix,
@@ -169,9 +174,13 @@ impl NativeSpeakerSupervisor {
         }
         self.terminal_exit = None;
         let mut command = Command::new(&self.executable);
+        if let Some(media) = self.media.take() {
+            command.arg("--cdp1-pipe").stdin(Stdio::from(media));
+        } else {
+            command.stdin(Stdio::null());
+        }
         command
             .args(arguments)
-            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         configure_hidden_process(&mut command);
@@ -189,19 +198,30 @@ impl NativeSpeakerSupervisor {
         let output_limit = self.limits.process_output_bytes;
         let stdout_name = format!("{}-stdout", self.reader_thread_prefix);
         let stderr_name = format!("{}-stderr", self.reader_thread_prefix);
-        let stdout = thread::Builder::new()
-            .name(stdout_name)
-            .spawn(move || read_stdout(stdout, output_limit, ready_prefix, ready_tx))
-            .map_err(|_| NativeSpeakerSupervisorError::ReaderThread)?;
-        let stderr = thread::Builder::new()
-            .name(stderr_name)
-            .spawn(move || read_stderr(stderr, output_limit, startup_error_tx))
-            .map_err(|_| NativeSpeakerSupervisorError::ReaderThread)?;
-        self.running = Some(RunningProcess {
+        // Retain the child before starting either reader so partial startup can
+        // use the same stop/join path as an established Route.
+        let running = self.running.insert(RunningProcess {
             child,
-            stdout,
-            stderr,
+            stdout: None,
+            stderr: None,
         });
+        let readers = (|| -> std::io::Result<()> {
+            running.stdout = Some(
+                thread::Builder::new()
+                    .name(stdout_name)
+                    .spawn(move || read_stdout(stdout, output_limit, ready_prefix, ready_tx))?,
+            );
+            running.stderr = Some(
+                thread::Builder::new()
+                    .name(stderr_name)
+                    .spawn(move || read_stderr(stderr, output_limit, startup_error_tx))?,
+            );
+            Ok(())
+        })();
+        if readers.is_err() {
+            self.stop()?;
+            return Err(NativeSpeakerSupervisorError::ReaderThread);
+        }
         self.wait_until_ready(ready_rx, startup_error_rx)?;
         Ok(process_id)
     }
@@ -233,7 +253,7 @@ impl NativeSpeakerSupervisor {
     }
 
     pub fn stop(&mut self) -> Result<(), NativeSpeakerSupervisorError> {
-        let Some(mut running) = self.running.take() else {
+        let Some(running) = self.running.as_mut() else {
             self.terminal_exit = None;
             return Ok(());
         };
@@ -252,10 +272,7 @@ impl NativeSpeakerSupervisor {
             .child
             .wait()
             .map_err(NativeSpeakerSupervisorError::Wait)?;
-        join_output(running.stdout)?;
-        join_output(running.stderr)?;
-        self.terminal_exit = Some(status.code());
-        Ok(())
+        self.finish_running(status)
     }
 
     fn wait_until_ready(
@@ -296,16 +313,19 @@ impl NativeSpeakerSupervisor {
 
     fn finish_running(&mut self, status: ExitStatus) -> Result<(), NativeSpeakerSupervisorError> {
         let running = self.running.take().expect("running process must exist");
-        join_output(running.stdout)?;
-        join_output(running.stderr)?;
         self.terminal_exit = Some(status.code());
-        Ok(())
+        let stdout = running.stdout.map(join_output).transpose();
+        let stderr = running.stderr.map(join_output).transpose();
+        stdout.and(stderr).map(|_| ())
     }
 }
 
 pub struct NativeMicrophoneSupervisor(NativeSpeakerSupervisor);
 
 impl NativeMicrophoneSupervisor {
+    pub fn inherit_media(&mut self, file: std::fs::File) {
+        self.0.inherit_media(file);
+    }
     pub fn new(
         executable: impl Into<PathBuf>,
         local: SocketAddrV4,

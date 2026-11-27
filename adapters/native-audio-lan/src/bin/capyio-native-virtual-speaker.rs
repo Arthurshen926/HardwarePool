@@ -50,10 +50,13 @@ fn windows_main() -> Result<(), String> {
             .as_millis()
             .min(u128::from(u64::MAX)) as u64
     };
-    let launch = NativeMicrophoneLaunch::parse_speaker(
-        &env::args().skip(1).take(9).collect::<Vec<_>>(),
-        wall_ms(),
-    )?;
+    let mut arguments = env::args().skip(1).peekable();
+    let inherited = arguments.peek().is_some_and(|s| s == "--cdp1-pipe");
+    if inherited {
+        arguments.next();
+    }
+    let launch =
+        NativeMicrophoneLaunch::parse_speaker(&arguments.take(9).collect::<Vec<_>>(), wall_ms())?;
     let deadline = launch.deadline(wall_ms(), Instant::now())?;
     let peer = launch.peer;
 
@@ -61,7 +64,8 @@ fn windows_main() -> Result<(), String> {
     // application opens CapyIO Speaker and AudioDG attaches the render APO.
     let mut ring = RenderRingConsumer::create_baseline().map_err(|error| error.to_string())?;
     let binding = launch.binding.clone();
-    let mut endpoint = NativeLanUdpEndpoint::bind(
+    let mut endpoint = NativeLanUdpEndpoint::for_worker(
+        inherited,
         launch.local.into(),
         NativeLanEndpointConfig {
             peer: peer.into(),

@@ -8,12 +8,14 @@
 //! or an operating-system projection.
 
 mod backend;
+pub mod codec;
 mod drift;
 mod error;
 mod format;
 mod frame;
 mod media;
 mod metrics;
+pub mod mixer;
 mod reorder;
 mod spec;
 

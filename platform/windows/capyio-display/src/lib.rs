@@ -45,7 +45,31 @@ mod display_session;
 mod mf_encoder;
 
 #[cfg(windows)]
-mod mf_pipeline;
+#[allow(unsafe_code)]
+pub mod duplication;
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod gpu_video;
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod cursor_layer;
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub mod office_mirror;
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub mod hardware_codec;
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub mod receiver;
+
+#[cfg(windows)]
+pub mod office_sender;
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -67,8 +91,8 @@ pub use display_session::{
 #[cfg(windows)]
 pub use engine_output::{
     DisplayOutputBindingError, VerifiedWindowsDisplayOutput, activate_owned_windows_display_output,
-    configure_owned_windows_display_output,
-    configure_process_display_dpi_awareness, verify_owned_windows_display_output,
+    configure_owned_windows_display_output, configure_process_display_dpi_awareness,
+    position_owned_outputs, verify_owned_windows_display_output,
     verify_static_capyio_display_output,
 };
 pub use error::WindowsDisplayError;
@@ -95,8 +119,6 @@ pub use idd_mapping::{IddFrameBackend, IddFrameBrokerMapping, IddFrameSnapshot};
 pub use mf_encoder::{
     MediaFoundationH264Encoder, MediaFoundationH264EncoderConfig, MfEncoderError,
 };
-#[cfg(windows)]
-pub use mf_pipeline::{MediaFoundationDisplayPipeline, MfDisplayPipelineError};
 pub use nv12::{BgraToNv12Error, bgra8_to_nv12};
 pub use source::{
     CaptureBackendPoll, CapturePumpOutcome, CaptureSize, CaptureStopOutcome, CapturedBgraFrame,
@@ -111,5 +133,6 @@ pub use sudovda_control::{
 };
 #[cfg(windows)]
 pub use sudovda_device_control::{
-    SudoVdaConnectedMonitor, SudoVdaDeviceControlError, SudoVdaMonitorLease,
+    SudoVdaConnectedMonitor, SudoVdaDeviceControlError, SudoVdaDeviceController,
+    SudoVdaMonitorLease,
 };

@@ -10,4 +10,6 @@ license.workspace = true
 capyio-core = { path = "../capyio-core" }
 capyio-display = { path = "../capyio-display" }
 thiserror.workspace = true
+sha2.workspace = true
+capyio-transport = { path = "../capyio-transport" }
 uuid.workspace = true

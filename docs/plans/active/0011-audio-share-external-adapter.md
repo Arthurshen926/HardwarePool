@@ -1,6 +1,6 @@
 # CAPY-AUDIO-000/001A — Audio Share spike and external Adapter
 
-Status: active
+Status: historical. ADR 1600 retired this integration in v2 M0.
 
 Owner: Codex
 

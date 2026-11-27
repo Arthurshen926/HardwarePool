@@ -1,5 +1,7 @@
 # CapyIO Product Requirements
 
+The v2 personal Windows and Android mesh, staged retirement of legacy integrations and M0/M1 display availability are governed by ADR 1600. [ADR 1600](adr/1600-v2-personal-mesh-baseline-and-legacy-purge.md)
+
 > Version: v0.5-pre-alpha
 > Status: normative active-development baseline
 > Working name: CapyIO — Cross-device I/O Capability Fabric
@@ -252,18 +254,13 @@ The product has two experiences:
 
 ## 9. Current non-goals
 
-- unscoped copying, bundling or redistribution of MicYou, Audio Share,
-  VCamdroid or VIIPER; the physically proven Audio Share/MicYou compatibility
-  paths remain limited to their recorded AdapterManaged integration modes;
-- removing either audio compatibility baseline before the corresponding
-  CapyIO-native direction reaches physical parity under
-  `CAPY-AUDIO-NATIVE-001` and ADR 0041;
-- real VCamdroid or VIIPER integration; plan 0014 permits only portable
-  Video/Input contracts and a generated hardware-free camera fixture before a
-  separately reviewed external/system-projection slice;
-- vendoring, repackaging or production deployment of SensorServer; the only
-  current exception is the externally installed, local-lab IMU protocol Adapter
-  scoped by `CAPY-IMU-001B` and ADR 0021;
+- shipping retired Audio Share, MicYou, SensorServer, VIIPER or GameStream
+  integrations in the v2 product. ADR 1600 preserves native platform
+  primitives, typed contracts and separately identified historical evidence.
+- production plaintext camera or audio transport. Camera awaits the encrypted
+  M1 data plane. The existing audio UDP path requires trusted-lab opt-in.
+- publishing a display Port before the M2A engine demonstrates presentation.
+
 - Windows virtual display or VHF/HID driver installation. ADRs
   0041, 0043, 0044 and 0045 plus `CAPY-PTP-000..002T` permit the bounded user-mode
   synthetic Precision Touchpad feasibility path: platform contracts/mapping,

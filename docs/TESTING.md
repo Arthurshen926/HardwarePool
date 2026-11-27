@@ -1,5 +1,89 @@
 # CapyIO Testing Strategy
 
+M1.4 exercises single-instance Windows shell wake and opt-in startup using
+isolated mutex names and an in-memory registry backend. The Node UI suite
+checks preset command revisions, restore eligibility, takeover outcomes and
+mixed-DPI placement. With Chromium available, it renders both workspaces at a
+390px viewport and saves a keyboard-driven placement. Actual Windows login,
+Explorer restart, Android screen-off capture and cross-device hardware
+acceptance require interactive-device evidence. [ADR 1604](adr/1604-spatial-desk-tray-and-android-hub.md)
+
+## M1.1 mesh verification
+
+The control-link mesh integration test starts four independent processes on
+IPv4 loopback, including two Windows catalogs. It checks both endpoints of all
+six Sessions, simultaneous dials, TLS exporter agreement and an active Windows
+Route surviving late duplicate closure. The desktop library test starts two
+native supervisors with separate current-user DPAPI stores and verifies cached
+endpoint reconnect, explicit pause, manual resume and revocation. Four Android JNI supervisors also run together on host loopback. They check all
+six Sessions, peer-specific disconnect, reconnect and revocation. The host JVM
+test in platform/android/capyio-jni/tests/jvm loads the host-jni-test library
+and the compiled production Java signer. It completes mutual TLS with JCA
+test keys. The optional desktop test
+`two_windows_and_two_android_jvm_supervisors_exchange_catalogs` runs two
+Windows DPAPI stores and two Android JNI runtimes in a JVM on loopback. Set
+`CAPYIO_JVM_TEST_CLASSPATH` to the compiled fixture, Android production
+classes and the SDK android.jar, and `CAPYIO_JVM_TEST_LIBRARY` to the
+host-jni-test library directory. Select the test with `--ignored`.
+AndroidCredentialStoreInstrumentation checks a hardware-backed
+key, persistence, missing-alias failure and v1 reset on a device.
+
+
+## M0 software acceptance
+
+Desktop cold-start tests require one persisted local Node and no fabricated
+peers, Sessions or Routes. Shared UI tests exercise owner-qualified resource
+selection. Workspace tests retain DSU and touchpad/VHF coverage. Android
+`capyioCheck` verifies the unified, uninstalled debug APK, hardware-free display
+availability and catalog omission. CLI demo tests exercise their own fixtures.
+Physical tests described below are version-specific.
+
+The M0.1 Windows Broker gates cover independent listener readiness, rollback, exact audio owner keys, finite grants and bounded console probing. The desktop display gate requires an unavailable engine and no routable GameStream Source. [ADR 1600](adr/1600-v2-personal-mesh-baseline-and-legacy-purge.md)
+
+Daily audio (ADR 1515): run audio_daily Node tests, existing panel ordering/visibility
+tests, protocol audio_offer tests and Android capabilityCompositionTest PCM meter
+assertions. Short physical acceptance covers application-before/after startup,
+duplex and independent stops, real capture levels, silent versus unavailable data,
+retry and target persistence. Long endurance and sleep/wake remain separately pending.
+
+Device readiness (ADR 1514): `node --test scripts/device_readiness.test.mjs`
+covers bounded diagnostics, partial failures, old/mismatched hosts, simulated
+state, distinct connection/media stages, recovery entries and stale refreshes.
+Desktop library tests cover exact Windows hardware identity/health and separate
+UI/Host identities. Read-only refresh must leave Routes and media unchanged.
+Check narrow-screen/keyboard navigation and actual Android package identity,
+permission-settings return and missing-permission presentation separately. APK
+installation still requires approval; fixtures do not replace device acceptance.
+
+Local `cargo xtask ci`, `cargo xtask alpha-check` and hosted static checks also run
+`python -m unittest discover -s scripts -p "test_*.py"`. These existing tests cover
+source export/review validity, Core/Extras artifact boundaries and component plans.
+They use temporary fixture files, do not build/install packages or contact devices,
+and need no Windows service or Android SDK. Keep tests under this pattern portable;
+physical deployment checks remain separate explicitly invoked scripts.
+
+`scripts/test_local_debug_installer.ps1` checks the real file-only NSIS installer
+with fake payloads in an isolated workspace target: installation, overwrite refusal,
+recoverable removal and restore. It does not execute payloads or deploy system
+components. Release inventory generation and coverage are in RELEASE_EVIDENCE.md.
+
+Windows window lifecycle can be checked after building the embedded UI:
+`cargo build -p capyio-desktop --bin capyio-desktop --features tauri/custom-protocol`,
+then `scripts/test_desktop_host_lifecycle.ps1 -Executable target/debug/capyio-desktop.exe`.
+Close existing nodes first. The script launches its own UI and separate Host, checks snapshot/version/argument
+boundaries, closes and interrupts its UI, checks the unchanged Host PID and response,
+then invokes the native quit menu and requires both processes to exit.
+It does not start physical Routes or install components; this is not media continuity
+or device acceptance. Failure leaves the test process available for diagnosis.
+
+`cargo xtask alpha-check` is the strict Windows/Android candidate software gate
+(ADR 1509): format, complete workspace check/Clippy/tests including Desktop,
+repository/manifests/Adapter checks, mandatory frontend build and Node tests,
+and Android capyioCheck. Missing tools fail instead of skipping. Physical soak,
+deployment/signing and publication approval are separate gates; see
+ALPHA_CONSOLIDATION.md. Compatibility microphone DTO tests use the pure
+projection seam so an installed native service cannot override their fixture.
+
 ADR 1486 adds touchpad lease-policy and renewal tests covering use across the
 old five-minute boundary, final grant expiry, lost claims and exact correlated
 replies with intervening catalogs/heartbeats. The optional paired touchpad soak
@@ -980,6 +1064,14 @@ user separately confirmed visible scrolling for the two-finger run. Visible
 three-/four-finger behavior, settings policy and remote
 end-to-end behavior remain separate controlled acceptance work.
 
+## Wave 5D regression coverage
+
+Exercise the 24-slot speaker reassembler and actual mixer input preparation,
+16 ms hold pacing with delayed ACKs, the eight-motion acknowledgement window,
+same-peer controller mode handoff and the accessibility setting/bind states.
+Use the paired lab for observed projection, audio and route-cleanup metrics.
+[ADR 1613](adr/1613-speaker-reassembly-budget-pipelined-touchpad-ack-and-mode-handoff.md)
+
 ## Private remote-touchpad packet tests
 
 - exact header-only cancel and five-contact 152-byte maximum packets round-trip
@@ -1302,200 +1394,11 @@ interactions except double-tap followed by drag; a read-only Windows query
 reported that tap-and-drag is enabled, so that input shape remains a separate
 diagnostic rather than a persistent-session failure.
 
-## VIIPER Xbox 360 codec tests
+## Native input coverage
 
-- a fixed-revision golden vector distinguishes the external device-stream
-  `InputState` frame from VIIPER's different same-length host USB report;
-- every representable semantic button and all nine D-pad combinations map to
-  exact little-endian masks;
-- six independent source-axis sign selectors, asymmetric signed endpoints and
-  trigger rounding are explicit;
-- current and future source buttons without Xbox 360 fields fail closed, while
-  all six reserved bytes remain zero;
-- rumble feedback accepts exactly two bytes, preserves left/right raw motor
-  intensity and rejects both truncated and trailing data.
-
-These tests do not open a socket, start VIIPER, attach USB/IP, install a driver,
-enumerate a system controller, prove game compatibility or construct a haptics
-command without a duration/Route lifecycle.
-
-## VIIPER DualShock 4 codec tests
-
-- the pinned 31-byte stream layout keeps controls, two inactive touch contacts,
-  three fixed-point gyro axes and three fixed-point acceleration axes at exact
-  offsets;
-- semantic face buttons use DS4 physical positions, non-zero analog triggers
-  set their matching digital bits, and signed sticks cover both asymmetric
-  `i8` endpoints;
-- separately typed SI-unit IMU envelopes map through explicit signed axis
-  permutations to 16 counts per degree/second and 512 counts per m/s²;
-- the fixed Controller Lab landscape mount maps Android source `+Y,+Z,+X`
-  into DS4 body X,Y,Z while leaving the StandardPort sample in its normative
-  Android device coordinate frame;
-- duplicate axes, invalid envelopes, fixed-point overflow and unsupported
-  paddles fail closed before a packet is emitted;
-- feedback accepts exactly seven bytes and preserves both rumble motors, RGB
-  LED and flash timing bytes without inventing a reverse haptics Route.
-
-These tests do not provision `dualshock4`, connect to a live VIIPER stream,
-attach USB/IP or prove that a Windows game consumes native DS4 motion.
-
-## VIIPER owned DualShock 4 session fixture tests
-
-- a loopback fixture observes exact probe, create, fixed `dualshock4` add,
-  device stream, initial neutral/stationary state and owned-bus removal;
-- the response must match DS4 `054c:09cc`, a numeric device ID and object-shaped
-  fixed metadata; an identity mismatch rolls back the known bus;
-- gamepad and IMU streams have independent sequence trackers. A gamepad-only
-  gap releases controls while retaining the last accepted motion sample before
-  the recovered report;
-- exact seven-byte feedback is read without creating a reverse Route, and
-  explicit stop writes the safe state before stream shutdown and cleanup.
-
-The USB/IP unit boundary separately filters DS4 exports and verifies an owned
-port against the exact server, VIIPER bus and `054c:09cc` identity. Desktop
-tests prove motion-only DSU never submits local controls. No test performs a
-real attachment.
-
-## Runtime-owned DualShock 4 paired Route fixture tests
-
-- controls and IMU remain two independent StandardPort Routes with their own
-  profiles, QoS modes, Route IDs and epochs;
-- the shared DS4 Worker activates only after both anchors match their Runtime
-  epochs and exact VIIPER provisioning succeeds;
-- an IMU-source disconnect writes the safe state, removes the owned bus,
-  offlines both dependent DS4 Routes and leaves an unrelated active Route
-  unchanged;
-- retry recovers both Routes with advancing epochs and a fresh owned bus;
-- mismatched anchors fail closed before any VIIPER connection is opened;
-- the optional USB/IP branch is constrained to the separately tested one-shot
-  DS4 selector and exact owned-port lifecycle.
-
-These fixtures use a process-local fake VIIPER server. They do not attach
-USB/IP, enumerate a Windows DS4, install a driver or connect to a phone.
-
-## Desktop DS4 selection and complete-state ingress tests
-
-- the Windows host DTO keeps Xbox 360 and DS4 identities explicit and defaults
-  the motion-capable path to DS4 `054c:09cc`;
-- read-only preflight selects the controller-specific USB/IP inventory method,
-  so DS4 mode cannot accidentally accept an Xbox export or vice versa;
-- one accepted Android datagram remains one paired controls+IMU event on a
-  capacity-eight non-blocking channel;
-- peer timeout and listener stop emit explicit upstream-offline events rather
-  than performing blocking projection cleanup on the UDP receiver thread;
-- the desktop inspector drains the bounded ingress and publishes accepted
-  packet, offline-event and last-remote-sequence counters;
-- starting DSU replaces the observer ingress with the DSU senders, and stopping
-  DSU restores the bounded Windows ingress.
-
-These tests do not start the DS4 Worker, attach USB/IP or mutate Windows. The
-ingress-to-DS4 activation Worker remains the final hardware-free 004C slice.
-
-## VIIPER bounded probe fixture tests
-
-- configuration rejects non-loopback IPs, port zero, zero/overlong deadlines
-  and response limits outside `1..=4096`;
-- a process-local `127.0.0.1:0` fixture observes exact `ping\0`, and the client
-  requires exact `VIIPER` / `0.7.0` identity;
-- the response limit accepts exactly N bytes and rejects N+1 before JSON parse;
-- whitespace-only, malformed/trailing JSON, fixed Problem responses and wrong
-  identity/version have distinct failures;
-- a complete JSON prefix held open without EOF times out rather than being
-  accepted early.
-
-The fixture uses bounded channel joins and socket deadlines. It never starts or
-connects to a real VIIPER server, creates a bus/device, enters a device stream,
-attaches USB/IP or touches a driver/certificate store.
-
-## VIIPER owned Xbox 360 session fixture tests
-
-- a process-local server observes exact `ping`, create, fixed Xbox add, stream
-  handshake, initial neutral and remove ordering;
-- unsupported controls and rejected stream headers do not consume sequence or
-  write a frame;
-- an input gap writes neutral before the recovered state, epoch advance writes
-  neutral before fresh input, and sequence exhaustion writes neutral and
-  latches until explicit epoch advance;
-- stop writes neutral, shuts down the device stream, removes only the owned bus
-  and is idempotent;
-- consecutive exact rumble frames, a no-byte timeout, one-byte truncation and
-  clean peer close are distinguished; failed streams still attempt bus cleanup;
-- add failure and injected device identity trigger removal of the known bus,
-  and a cleanup failure is retained alongside the primary failure.
-
-Expected stream packets are hard-coded independently of the production codec.
-All tests use `TcpListener(127.0.0.1:0)` and a fake protocol peer. They neither
-start VIIPER nor create a real virtual device or USB/IP attachment.
-
-## VIIPER Runtime Route fixture tests
-
-- a typed remote gamepad Source and local VIIPER Sink form one
-  `ExternalProtocol` Route, which reaches Active only after the owned Worker
-  sends initial neutral;
-- unsupported controls reject one frame without consuming sequence or taking
-  the Route Offline;
-- upstream disconnect sends neutral and removes the owned bus before Offline,
-  while retry provisions a fresh bus under a strictly newer Runtime epoch;
-- add failure rolls back the known bus before the typed open-failure Problem;
-- sequence exhaustion sends fail-safe neutral, cleans up and requires an
-  explicit Route retry;
-- a closed device stream is detected by bounded raw-feedback polling, cleaned
-  up and reported as a stream Problem without constructing a haptics Route;
-- a simultaneously Active IMU Route remains Active with no related Problem in
-  every injected gamepad failure case.
-
-The four tests use only process-local `127.0.0.1:0` listeners and independently
-hard-coded request/frame expectations. They do not start or configure VIIPER,
-touch USB/IP or a driver, enumerate a controller or make a game-compatibility
-claim.
-
-## DSU Runtime Route and live-lab fixture tests
-
-- the DSU composition registers a typed IMU StandardPort sink and does not
-  activate until its Worker binds IPv4 loopback with the exact Runtime epoch;
-- upstream disconnect joins the Worker and releases its port before Offline;
-  retry binds a new Worker under a strictly newer epoch;
-- occupied-port and mismatched-epoch starts produce owner-correct typed
-  Problems while a simultaneously Active unrelated IMU Route remains unchanged;
-- the lab CLI parser closes commands, ports, sample count and signed axis
-  permutations, while preflight releases the exact checked UDP port;
-- a process-local two-WebSocket SensorServer fixture emits accelerometer and
-  gyroscope readings through the real assembler, Runtime Route, DSU Worker and
-  a real loopback DSU subscriber; acceptance requires 16/16 samples, observed
-  subscription/motion delivery and zero queue, projection or transport errors.
-
-All automated endpoints are ephemeral loopback fixtures. The command does not
-prove a phone, emulator UI, game response or physical orientation. Those are
-retained only by the manual procedure in `docs/CAPY_GAMEPAD_DSU_LAB.md`.
-
-## Desktop Controller source and inspector tests
-
-- a closed semantic Tauri DTO feeds the portable `GamepadStateComposer`; a
-  button followed by a stick update retains both controls in complete snapshots
-  and monotonically advances sequence;
-- invalid D-pad and reserved signed-axis inputs fail without consuming sequence;
-- reset returns buttons, D-pad, sticks and triggers to neutral;
-- the desktop simulator starts the existing bounded DSU dual-input Worker on an
-  ephemeral IPv4-loopback fixture, seeds a labeled stationary motion sample,
-  submits one complete control state and observes it accepted with no queue
-  overflow before bounded neutral stop;
-- browser typecheck/build and visual checks cover the desktop layout, top-level
-  Controller navigation, button press/release sequencing, 844x390 responsive
-  layout, absence of horizontal overflow and absence of browser errors.
-- the Windows status preflight has no input DTO, filters the bounded USB/IP
-  inventory to exact Xbox 360 exports, distinguishes zero/one/multiple matches,
-  preserves partial VIIPER/USB-IP readiness and maps host failures to stable
-  sanitized codes without producing an owned attachment; a single-flight test
-  rejects concurrent invocation and proves permit release;
-- a real pre-restart run covers service-offline, ready-without-export,
-  unique-export-ready and post-cleanup disappearance states while the owned
-  USB/IP port remains empty. See `CAPY_GAMEPAD_006C_REPORT.md`.
-
-Those `005A` checks do not package or install an Android application, capture a
-phone sensor, establish a peer data plane, observe an emulator subscription or
-prove game compatibility. The `005A` DSU source and motion seed are explicitly
-simulated.
+Windows input tests retain DSU IMU route lifecycle, synthetic touchpad and VHF
+contracts. Desktop controller workflow tests verify the DSU-only catalog,
+owner binding and cleanup. Android tests cover its native gamepad and IMU.
 
 ## Android Controller Lab tests
 
@@ -1556,38 +1459,7 @@ response or game compatibility. The recorded `005B` run proves the first four
 physical boundaries through a conforming DSU subscriber; emulator/game behavior
 still requires a separately installed Cemu/Dolphin instance.
 
-## SensorServer mapping contract tests
-
-- the pinned upstream three-field JSON shape maps exact finite axes, timestamp
-  and Android accuracy values;
-- empty, oversized, malformed, unknown-field, wrong-axis-count, zero-timestamp
-  and unknown-accuracy messages fail explicitly;
-- accelerometer and gyroscope readings pair in either arrival order only inside
-  a configured skew bound;
-- each required reading is consumed once; replacing an unpaired sample is
-  observable and a later in-skew sample recovers;
-- timestamp regression and sequence exhaustion fail closed;
-- optional fresh magnetic-field data and every component timestamp remain in
-  the IMU Profile output.
-
-These tests use recorded synthetic JSON and no WebSocket implementation, phone,
-APK or network connection.
-
-## SensorServer WebSocket contract tests
-
-- endpoint construction accepts only typed IP addresses, non-zero ports and
-  fixed per-sensor paths;
-- a loopback RFC 6455 server proves exact text-message mapping;
-- ping/pong, close code and socket timeout have distinct outcomes;
-- malformed JSON, binary data and messages above 4 KiB do not reach the IMU
-  consumer;
-- an HTTP upgrade response exceeding Tungstenite's 64 KiB handshake attack
-  limit fails the connection;
-- dependency validation pins Tungstenite 0.30.0 to `handshake` only and rejects
-  async/TLS additions in this slice.
-
-These loopback tests open only an ephemeral local port. They do not connect to
-the phone, install an APK or claim production authentication.
+Typed IMU fixture and replay tests run independently of a sensor service.
 
 ## Deterministic integration tests
 
@@ -1608,21 +1480,7 @@ The desktop selection regression also changes a selected local Source to
 Offline through Runtime catalog replacement and verifies deselection succeeds;
 candidate projection failures never partially commit the selection set.
 
-## Audio Share external-process probe tests
-
-- configuration requires an explicit IP address, non-zero port, bounded
-  enumerated endpoint ID, encoding, channel count and sample rate;
-- server arguments are direct process arguments and never a shell string;
-- pinned version and endpoint-list parsing enforce output, line, count, ID and
-  name bounds, reject duplicates/mismatched totals and tolerate lossy device
-  display names without weakening ASCII structure parsing;
-- a fake runner covers unsupported versions and missing configured endpoints;
-- an ignored test probes a separately supplied, hash-verified v0.3.4 CLI and is
-  never required by hosted CI.
-
-The probe tests above do not start the audio server or send PCM. Process
-supervision, receiver-loss/Route behavior and physical playback are separate
-acceptance steps.
+## Audio contracts
 
 The shared audio-contract tests validate microphone, balanced-speaker and
 lossless-music presets; reject voice processing on media playback, invalid QoS,
@@ -1678,160 +1536,9 @@ cross-block render accumulation and pressure discontinuity. Android compile and
 Lint cover the real `SpeakerSinkAdapter` composition. None of these automated
 checks is audible or substitutes for the pending exact-device acceptance.
 
-The MicYou Adapter tests verify exact v2.0.1 CLI identity plus the required
-`device-stable-id-v1` capability, bounded structural output-device parsing that
-preserves duplicate names but rejects duplicate endpoint IDs, stable-ID/name
-configuration, fresh ID-to-index resolution after reorder, exact
-ID/index/name child arguments, explicit Wi-Fi bind/port/device arguments,
-VoiceInteractive semantic mapping, fixture listener readiness, child status,
-bounded diagnostics and idempotent stop/reap behavior. The ignored real-CLI
-test requires `CAPYIO_MICYOU_CLI` to name a user-supplied executable built from
-the pinned revision. The reviewed Windows CLI validates the same
-ID/index/name tuple before and after audio startup. The ignored probe does not
-install VB-CABLE or an APK and by itself does not prove a Windows capture
-endpoint.
-
-Windows MicYou supervisor tests use a repository fixture to distinguish the
-short-lived listener-readiness connection from a retained process-owned TCP
-peer, then prove peer close and stopped supervision. Audio Share runs the same
-regression through the shared `capyio-process-presence` safe boundary. The
-bounded Windows owner table returns counts only; tests and DTOs do not retain
-peer addresses.
-
-Microphone desktop-composition tests bind a fake MicYou process boundary to a
-real `NodeRuntime` `AdapterManaged` Route. They require three consecutive phone
-presence samples before `Active`, keep listener-only readiness at `Starting`,
-map peer loss and endpoint/start failures to typed sanitized Problems, stop and
-reap the receiver after active peer loss or a bounded initial wait, advance
-epoch on retry and prove an active IMU Route remains unchanged. Quick Action
-tests require schema v2, a truthful blocked Browser Mock/Tauri state and a
-connection hint containing only the validated bind IP/port—not the executable
-path or raw endpoint ID.
-
-`physical_quick_action_tracks_disconnect_retry_and_stop` is ignored by default
-and requires explicit physical-lab authorization plus `CAPYIO_ADB` and
-`CAPYIO_ANDROID_ADB_SERIAL`. Optional bounded `CAPYIO_MIC_*_HOLD_MS` variables
-create observation windows. The test force-stops and quick-starts only the
-already installed MicYou Android package, drives `Start`, stable `Active`,
-phone loss, `Offline`, explicit `Retry`, renewed `Active` and terminal `Stop`,
-and leaves the phone package stopped. PCM and exact-silence claims additionally
-require an ordinary Windows capture client; TCP presence alone is insufficient.
-Any WAV or other recording created for physical acceptance contains raw
-microphone payload and must stay in a Git-ignored local evidence directory. It
-must never be committed, placed in ordinary logs or uploaded by hosted CI.
-
-MicYou trusted-host configuration tests require a fixed user-local path,
-schema-v1 and deny-unknown-fields parsing, complete-or-rejected environment
-overrides, exact stable-ID selection even when endpoint names are duplicated,
-redacted debug output and create-new persistence that refuses silent overwrite.
-Desktop tests prove a file-equivalent configuration installs the same typed
-Route while the serialized Quick Action still excludes executable and endpoint
-identity. These tests use synthetic paths/inventories and do not run MicYou or
-write the real user configuration.
-
-The per-user microphone-host tests use a fake MicYou process boundary to prove
-stable peer activation, bounded initial wait, active-peer fail-closed cleanup,
-typed endpoint failure, retry generation and invalid address/poll rejection.
-Closed-schema tests reject unknown fields and versions and assert that bounded
-responses contain neither executable nor endpoint authority. A Windows-only
-test creates the owner-scoped remote-rejecting named pipe and performs real
-status/start/stop round trips against the fake Runtime. These tests do not run
-MicYou, send PCM, modify services/autostart or access a phone. Desktop tests
-continue to cover direct trusted-config fallback; physical persistence across
-window closure remains a separately authorized deployment acceptance step.
-
-Audio Share regression tests require the `MediaBalanced` common PCM
-specification to produce the unchanged pinned protobuf bytes and map only
-observable transport counters into common metrics.
-
-A separately ignored real-CLI stale-endpoint test re-probes an explicitly
-supplied endpoint that is expected to be absent, requires the typed
-`ConfiguredEndpointMissing` result before child spawn and confirms supervisor
-state remains stopped. It complements, but never replaces, the ignored current
-endpoint start/listen/stop probe.
-
-The next supervisor tests use a repository-built fixture executable to prove
-TCP-listener readiness, running/early-exit state, startup timeout, bounded
-continuous output, explicit kill/reap, idempotent stop and Drop cleanup. A
-separately ignored test briefly starts the hash-verified real Windows CLI on an
-explicit loopback port, verifies it remains running after readiness, then stops
-and confirms no process/listener remains. Listener readiness is not receiver
-presence; v0.3.4 has no machine-readable peer-status API and tests never parse
-ordinary log prose into lifecycle state.
-
-The same bounded supervisor has a dedicated virtual-speaker launch contract:
-one positional explicit IPv4 bind address, no upstream version/endpoint probe,
-listener readiness, bounded output and idempotent stop/reap. Tests reject an
-unspecified address and zero port. Desktop projection tests keep this fixed
-mode separate from the legacy endpoint picker.
-
-An ignored Windows/Android lab test composes that supervisor with the Runtime
-Route. It requires explicit `CAPYIO_VIRTUAL_SPEAKER_EXE`, bind-IP and port host
-configuration plus an elevated token, waits for stable receiver presence,
-retains a bounded directed-playback window and proves explicit stop. The test
-does not install a driver, change permissions or infer audibility from TCP.
-
-Windows-only owner-table tests then prove that the short-lived readiness
-connection is not retained as a receiver, a process-owned established peer is
-observed, peer close becomes disconnected and stopped supervision becomes
-unknown/not-running. The test filters by PID and port and never asserts or
-retains peer addresses. This is transport-presence evidence, not Audio Share
-negotiation or playback evidence.
-
-Hardware-free desktop composition tests bind a fake process boundary to a real
-`NodeRuntime` `AdapterManaged` Route. They require three consecutive established
-receiver samples before `Active`, reset the counter on an intervening absence,
-map receiver loss, child exit and process-start failure to typed Route Problems,
-bound the initial receiver wait, reap the child on wait exhaustion, verify retry
-advances the epoch, and prove that audio failure leaves an already active IMU
-Route unchanged. They also assert that the AdapterManaged Route exposes a
-private-negotiated Audio Share format rather than claiming an unobserved PCM
-request. The fake proves orchestration only; the adapter fixture tests remain
-the evidence for real child/TCP observation behavior.
-
-The desktop composition tests also map the Adapter's concrete
-`ConfiguredEndpointMissing` start error to the stable
-`CAPY.AUDIO_SHARE.ENDPOINT_UNAVAILABLE` Problem without retaining the endpoint
-ID. Other start failures remain `PROCESS_START_FAILED`; no ordinary CLI log
-text is parsed to distinguish them.
-
-Quick Action tests assert schema version 1, a truthful blocked state when host
-configuration is absent, finite operations derived from Route state, rejection
-of unknown request fields (including an attempted executable path), and matching
-Browser Mock/Tauri TypeScript contracts. The Tauri host owns a 250 ms poll loop;
-the WebView refresh only observes the projection and is not lifecycle authority.
-A separate endpoint-selection contract rejects unknown request fields,
-unbounded or non-token input and active-Route process replacement. Display
-names are bounded and control characters replaced; inactive replacement is
-covered with a fake process boundary. The real ignored CLI probe confirms the
-current Windows endpoint inventory remains parseable, while raw IDs are not
-asserted or retained in repository evidence.
-A separately ignored physical test composes the real supervisor and Runtime
-Route and waits for active, disconnect, later-epoch retry, active and stopped.
-
-Windows-service unit tests validate closed launch configuration, explicit
-non-unspecified IPv4/port bounds, stable receiver gating, receiver loss,
-Broker exit and child-stop ownership without installing a service. The binary
-also provides an explicitly time-bounded console mode for a later exact
-physical fixture run. SCM install/start/reboot evidence is not implied by these
-tests and requires a separately approved service-deployment slice.
-
-The approved `CAPY-AUDIO-001B6A` local-lab run registered the exact manual
-LocalSystem service, observed its Broker child plus TCP/UDP ownership, proved a
-controlled stop released processes and port 65530, restarted with new process
-IDs and regained the Android receiver. A directed five-second CapyIO endpoint
-submission then left the service and transport healthy. The run does not claim
-human audibility without a separate operator observation and does not cover
-reboot/autostart, desktop IPC or installer behavior.
-
-`CAPY-AUDIO-001B6B` adds closed-schema/control-bound unit tests and an ignored
-physical desktop/service composition test. The approved local run exercised
-dozens of non-administrator status calls across stop/start generations, proved
-port cleanup without stopping the SCM host, proved Quick Action service
-selection and UI-shutdown independence, restored the Android receiver and
-retained `active` state after a five-second endpoint submission. Automatic SCM
-configuration was observed; reboot recovery and signed-installer behavior are
-still not implied.
+The M0 Broker tests cover the SID-scoped native audio Route listener and
+separate camera allocation boundary. Installation and physical acceptance of
+previous Alpha versions are recorded in the corresponding Gate reports.
 
 ## Sidecar smoke test
 
@@ -2293,3 +2000,122 @@ foundation: those runners still execute Rust Core/Adapter and web UI gates, but
 they do not count as Tauri application build evidence. Adding non-Windows Tauri
 packaging requires an explicit workflow and platform prerequisites; absence is
 never reported as a pass.
+
+
+ADR 1511 camera acceptance has an explicit ordinary-user entry:
+`scripts/test_paired_camera_regression.ps1 -Executable <candidate Desktop> -ConsumerProbe
+<camera virtual lab exe> -PeerNodeId <paired UUID> -PeerHost <approved address>
+-ControlPort <current CapyIO port> -EvidenceRoot <new directory>`.
+It refuses an existing Host and elevated caller, waits for real device consent,
+requires increasing route-bound frame counters plus a separate MF consumer, then
+checks Route/lease cleanup and Host exit. It stores counters/diagnostics, not video.
+A failed consumer is a failed check even when the Route is Active. Do not confuse
+ADB's wireless-debug port with the app's current control port. Execution requires
+an available paired device and the explicitly configured allocation service; parsing
+the script alone is not a physical pass.
+
+The consumer executable must support `consumer-current-live-probe`: after the initial
+format/timing checks it reads up to 90 more samples and requires at least three
+whose middle-row color-bar signature differs from the deterministic placeholder.
+The older two-sample `consumer-current-probe` only proves system activation and
+sample delivery. It does not establish live content. This signature check does not
+measure visual quality, latency or scene identity; raw frames are never saved.
+
+ADR 1516 audio acceptance uses the paired Android and Windows applications.
+Verify both audio directions with a real Windows virtual-endpoint consumer and
+confirm that concurrent Routes use distinct UDP ports. Disconnect with audio
+running, then authenticate the same peer at another reachable IPv4 address.
+Check that the old Routes, leases and level readings are gone and that both
+directions stay stopped until explicitly requested. A short duplex run on each
+address verifies media after renegotiation. If the second path is unreachable or
+exposes a public address after NAT, record the media coverage gap. The Windows
+handoff regression test holds an occupied UDP port and checks that the conflict
+yields a retry message.
+ADR 1517 removes the previous Render APO startup-order workaround. Test both
+CapyIO-before-application and application-before-CapyIO, and keep the same
+Windows playback/capture applications open across repeated Route stop/start.
+The attachment retry test must also start with an absent mapping and verify
+late publication and cancellation before Producer destruction. Real-time
+callbacks must not open mappings, allocate timers or wait for callbacks.
+For failure recovery, verify the retained cause, actionable guidance and explicit
+retry on both UIs. Reconnect alone must leave both directions stopped; a fresh
+successful retry and stop must not resurrect an older failure. Separate valid
+media/counter observations from user confirmation of audible sound and speech.
+
+ADR 1518 short self-check regression covers authorized Route-bound requests,
+duplicate request IDs, cancellation and disconnect, old-result isolation, silent
+sample delivery versus nonzero audio, and automatic endpoint closure. Exercise
+the same controls from Android and Windows. A short native consumer result is
+separate from a recording application's device-selection and recording check;
+test-tone delivery still needs human audibility confirmation. Do not store PCM
+from the built-in check or treat missing old-peer support as success.
+
+## Wave 2A local device observation
+
+The optional DesktopHost build features `camera-local-lab` and `touchpad-observer-lab` support testing an admitted personal Route before a Broker upgrade. The camera receiver publishes decoded NV12 to the fixed session-local lab mapping. The touchpad observer counts validated contact frames and reports counts on close. Both use the ordinary authenticated peer, grant, lease and data channel. Stage the installation bundle from the default projection build. Use the registered MF source and the delegated VHF Sink for installed-device acceptance.
+
+### Wave 4B peer capability cards
+
+Run `pnpm --dir apps/desktop test` for peer selection, per-card errors, default
+playback and microphone monitor controls, scoped preview polling, Android
+one-tap actions and touchpad exit. Run `node --test scripts/spatial_desk_ui.test.mjs`
+for keyboard and touch layout persistence in a narrow Chromium viewport.
+The desktop Rust suite checks bounded BMP conversion and the empty preview.
+Protocol and Android JNI tests cover the operation binding and finite consent.
+The mixed JVM fixture above also exercises Android-initiated input when the
+desktop test is built with the `touchpad-observer-lab` feature. It starts from
+two independent Android runtimes, checks acceptance and rejection against the
+Windows pairing store, sends a held contact to the observer, and checks that
+stopping the route releases its sink lease while the control link stays up.
+
+Windows preview reads the active camera route's ingress by stream and epoch.
+The current-user Node API rechecks the finite grant after thumbnail encoding.
+The thumbnail stays in memory. Local microphone monitoring duplicates authorized
+PCM to a local playback endpoint and expires with that route.
+
+For hardware acceptance pair a trusted personal Android tablet with a Windows
+node and repeat the launch with the GUI open and with only the per-user node
+host running. Hold a touch contact while exiting, pressing Android Back and
+disconnecting. Verify neutral Windows input each time. Revoke personal trust
+and check that the tablet can no longer initiate input. While a separate
+Windows camera client is streaming, compare a moving colored target with the
+card preview, then stop sharing. Exercise the speaker default-device restore
+and microphone monitor on the actual playback endpoints.
+
+## Wave 6 live post-install fixes
+
+ADR 1614 adds hardware-free regression tests across Windows, Android and the
+shared UI:
+- `capyio-windows-service` verifies `camera_mapping_sddl` converts cleanly and
+  grants read-only `FILE_MAP_READ` to `LS`/`AC` with no write rights;
+- `capyio-windows-camera-mf` verifies `CurrentMediaType` sync on `Start`,
+  repeated multi-client `Start` across resolution/rate changes,
+  `SetD3DManager(None)`, immediate Frame-0 live probe, and `IMFMediaBuffer` /
+  `IMF2DBuffer` fallback;
+- Android `TouchpadTransportGenerationContractTest` and
+  `capyio-android-jni` cover the 8 ms (125 Hz) stationary hold deadline and
+  24-slot ACK window;
+- `ImuOrientationAndBiasContractTest` (plus Gradle unit test) verifies
+  4-rotation screen coordinate transforms and stationary gyro zero-bias
+  convergence, while `capyio-desktop` covers the flat-tablet `(Xs, Zs, -Ys)`
+  controller mapping for DS4 and DSU;
+- `capyio-windows-input` covers multi-monitor `DesktopBounds` virtual desktop
+  edge capture and primary-monitor cursor parking. [ADR 1614](adr/1614-camera-multiclient-ptp-125hz-imu-orientation-and-multimonitor-kvm.md)
+
+## Wave 7 post-install touchpad & Edge KVM switches
+
+ADR 1615 adds hardware-free regression tests across Windows, Android and the
+shared UI:
+- `capyio-desktop` (`input_routes`, `delegated_touchpad`, `edge_preferences`,
+  `workstation`) verifies deferred first-open tablet `TouchpadUse` lookup,
+  Windows-side `8 ms` (`125 Hz`) VHF report pacing and Tailscale burst
+  coalescing, quick 5-finger tap detection non-overlapping with the 2 s exit
+  hold, legacy `EdgePreferences` deserialization, and per-lane desired Edge Flow
+  persistence;
+- `capyio-windows-input` (`kvm`) verifies independent pointer/keyboard focus and
+  `keyboard_follows_pointer`, Mouse L+R chord switching without stray clicks, and
+  unmodified `A–Z` continuous hold switching with typematic repeat suppression
+  and single Backspace cleanup;
+- `EdgeInputContractTest` covers 3+ finger radial capacitive deadband in
+  `TouchpadTuning`, and `wave4b.test.js` covers centered edge placement and
+  independent Edge Flow UI toggles. [ADR 1615](adr/1615-touchpad-vhf-pacer-uipi-kvm-and-independent-input-switches.md)

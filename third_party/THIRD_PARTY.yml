@@ -1,203 +1,58 @@
 schema_version: 1
 foundation_source_imports: []
 planned_integrations:
-  - id: micyou
-    upstream_repository: https://github.com/LanRhyme/MicYou
-    pinned_revision: b22c41fff3d3d1169c04c8acd1db7266cf9d4c62
-    pinned_release: v2.0.1
-    source_archive_sha256: 606a5c6fb717f2bbac4cd0571ad4e484e5602b20dcc8a5f76b55575eebc13f87
-    license: GPL-3.0-only
-    integration_mode: external_process_adapter
-    source_imported: false
-    binary_imported: false
-    imported_paths: []
-    local_modifications:
-      - >-
-        local-lab-only CLI patch preserves CPAL enumeration order, pairs it
-        with bounded Windows Core Audio endpoint IDs, adds --device-id plus a
-        freshly resolved --device-index and exact expected-name validation,
-        removes explicit device fallback, validates identity before and after
-        audio startup, and exposes the device-stable-id-v1 capability
-      - >-
-        local-lab-only audio patch preserves exact digital silence during
-        float32-to-int16 quantization instead of injecting TPDF dither into
-        zero-valued underrun frames; non-zero audio remains dithered
-      - >-
-        local-lab-only UDP metrics patch stores packet loss as a per-session
-        bounded fraction, resets sequence tracking on epoch changes and avoids
-        moving the sequence watermark backwards for reordered packets
-      - >-
-        local-lab-only Windows mode-lock patch validates both the recorded PID
-        and its process creation time before treating a retained lock as live;
-        this prevents fast PID reuse after supervised termination from blocking
-        an explicit Route retry
-    fixed_revision_review:
-      reviewed_paths:
-        - LICENSE
-        - tauri-app/Cargo.toml
-        - tauri-app/crates/micyou-cli/src/main.rs
-        - tauri-app/crates/micyou-cli/src/serve.rs
-        - tauri-app/crates/micyou-cli/src/commands.rs
-        - tauri-app/crates/micyou-cli/src/capyio_windows_devices.rs
-        - tauri-app/crates/micyou-audio/src/engine.rs
-        - tauri-app/crates/micyou-protocol/src/lib.rs
-        - tauri-app/crates/micyou-protocol/proto/network.proto
-        - tauri-app/src-tauri/src/network.rs
-        - tauri-app/src-tauri/src/tcp_server.rs
-        - tauri-app/src-tauri/src/udp_server.rs
-        - tauri-app/src-tauri/src/jitter_buffer.rs
-        - tauri-app/src-tauri/src/audio_output.rs
-        - tauri-app/src-tauri/src/mode_lock.rs
-        - composeApp/src/main/kotlin/com/lanrhyme/micyou/audio/AudioEngine.kt
-      findings:
-        - private TCP control and UDP audio data planes with session identifiers
-        - PCM and Opus payload modes with bounded FEC and jitter structures
-        - explicit CLI Wi-Fi bind, port and output-device arguments
-        - upstream exact-name selection chooses the first duplicate and falls
-          back to the default output device when no exact match exists
-        - Windows output targets a separately installed render endpoint such as VB-CABLE input
-        - decoded desktop PCM currently crosses an unbounded standard mpsc channel upstream
-        - the Windows release publishes an installer but no standalone CLI artifact
-    private_contract:
-      control_transport: TCP
-      audio_transport: UDP
-      default_tcp_port: 8554
-      udp_port_rule: tcp_port_plus_one
-      capyio_route_backend: AdapterManaged
-    local_cli_dependency:
-      name: windows
-      version: 0.61.3
-      license: MIT OR Apache-2.0
-      enabled_features:
-        - Win32_Foundation
-        - Win32_Media_Audio
-        - Win32_System_Com
-      purpose: >-
-        Resolve the stable IMMDevice endpoint ID corresponding to each current
-        Windows CPAL output device and free the returned COM allocation.
-      alternatives_rejected:
-        - localized and duplicate Windows friendly names
-        - persisting a reorderable CPAL enumeration index
-        - a CapyIO-native replacement of the complete MicYou desktop receiver in this Gate
-    peer_presence_dependency:
-      name: windows-sys
-      version: 0.61.2
-      license: MIT OR Apache-2.0
-      enabled_features:
-        - Win32_NetworkManagement_IpHelper
-        - Win32_Networking_WinSock
-      purpose: >-
-        Observe only the count of process-owned established MicYou TCP peers
-        through the shared bounded CapyIO platform helper.
-      alternatives_rejected:
-        - localized MicYou log parsing
-        - treating the listener-readiness probe as a connected phone
-        - hand-written Windows declarations inside the unsafe-free MicYou Adapter
-    release_artifacts:
-      windows_installer:
-        name: MicYou-Win-2.0.1-installer.exe
-        sha256: 4f85b6ec4e917e91fb5b520142e1c2e7f6bd8e6043ab61f79c87554a5e41f0fe
-        distributed_by_capyio: false
-      android_apk:
-        name: MicYou-Android-2.0.1.apk
-        package: com.lanrhyme.micyou
-        sha256: 0c5537aef4321cef6ed65f99f4b92684c42bb67c6e96aeffa3f48444f32b564d
-        distributed_by_capyio: false
-    distribution_note: >-
-      CapyIO does not copy, link, vendor, repackage or distribute MicYou in this
-      slice. The Adapter launches only a user-supplied local build of exact
-      v2.0.1 carrying the reviewed device-stable-id-v1 patch, and rejects an
-      unmodified CLI. The GPL patch/source and binary remain outside this
-      repository. Installing the upstream APK remains an explicit local-lab
-      action; public redistribution and the Windows virtual-microphone package
-      require separate legal and release review.
-  - id: audio-share
-    upstream_repository: https://github.com/mkckr0/audio-share
-    pinned_revision: 342751fe675367483170b002ec6054e243966dc0
-    pinned_release: v0.3.4
-    license: Apache-2.0
-    integration_mode: external_process_and_compatible_private_transport
+  - id: windows-opus-rust-wrapper
+    upstream_repository: https://github.com/SpaceManiac/opus-rs
+    pinned_revision: 31e8ba1ae8abfa31bbe37817dbf0a8ebdeffc31c
+    pinned_release: crates.io/opus/0.4.0
+    source_archive_sha256: 33718946cc77d4032911d4efe03a66dbcbfbd2bb16c3da06aaeadcc637c32216
+    license: MIT OR Apache-2.0
+    integration_mode: registry_library_dependency
     source_imported: false
     binary_imported: false
     imported_paths: []
     local_modifications: []
-    fixed_revision_protocol_review:
-      archive_sha256: 2cb8b9347ae5f1288b206955f0d8c69717e5d7236e19304510524d2edbdfce64
-      reviewed_paths:
-        - docs/protocol.md
-        - protos/client.proto
-        - server-core/src/network_manager.hpp
-        - server-core/src/network_manager.cpp
-        - server-core/src/audio_manager.hpp
-        - server-core/src/audio_manager.cpp
-        - server-core/src/win32/audio_manager_impl.hpp
-        - server-core/src/win32/audio_manager_impl.cpp
-        - android-app/app/src/main/java/io/github/mkckr0/audio_share_app/service/NetClient.kt
-        - android-app/app/src/main/java/io/github/mkckr0/audio_share_app/service/NetworkIO.kt
-        - android-app/app/src/main/java/io/github/mkckr0/audio_share_app/service/AudioPlayer.kt
-      upstream_source_imported: false
-      upstream_schema_imported: false
-      purpose: verify the pinned private wire contract and absence of external PCM injection
-    release_artifacts:
-      windows_x86_64_zip:
-        sha256: d73ea0dc2e16e4cfcc52ae370a0f06ebaf9ac0a1f2b9b069e03b0c107cb37bc1
-        distributed_by_capyio: false
-        authenticode_signed: false
-      android_apk:
-        package: io.github.mkckr0.audio_share_app
-        version_code: 3004
-        sha256: 77cc93d32a3e6b6117b9c202ff5be69082ea5711087c23e6877cef5ac4a471b4
-        distributed_by_capyio: false
-    private_contract:
-      negotiation: TCP
-      audio_payload: UDP PCM
-      default_port: 65530
-      capyio_route_backend: AdapterManaged
-    monitor_dependency:
-      name: windows-sys
-      version: 0.61.2
-      license: MIT OR Apache-2.0
-      enabled_features:
-        - Win32_Foundation
-        - Win32_NetworkManagement_IpHelper
-        - Win32_Networking_WinSock
-        - Win32_Security
-        - Win32_Security_Authorization
-        - Win32_System_Memory
-      purpose: >-
-        Query process-owned established TCP rows and own the bounded cross-session
-        render-ring mapping without parsing human logs or hand-written FFI.
-      alternatives_rejected:
-        - localized PowerShell or netstat output
-        - hand-written Windows FFI
-        - upstream log parsing
-    private_transport_dependency:
-      name: prost
-      version: 0.14.4
-      license: MIT OR Apache-2.0
-      upstream_repository: https://github.com/tokio-rs/prost
-      purpose: encode the bounded pinned AudioFormat message without importing generated upstream code
-      alternatives_rejected:
-        - hand-written Protobuf varint encoding
-        - importing upstream generated C++ or Kotlin sources
-    service_host_dependency:
-      name: windows-service
-      version: 0.8.1
-      license: MIT OR Apache-2.0
-      upstream_repository: https://github.com/mullvad/windows-service-rs
-      purpose: >-
-        Register the headless CapyIOBroker process with Windows Service Control
-        Manager and handle bounded status and stop transitions without
-        hand-written unsafe SCM FFI.
-      alternatives_rejected:
-        - hand-written Windows Service Control Manager FFI
-        - scheduled-task lifecycle ownership
-        - retaining the elevated Tauri host as production lifecycle owner
+    distribution_note: Safe Windows audio Hub wrapper for the Opus fallback.
+  - id: windows-bundled-libopus
+    upstream_repository: https://github.com/DoumanAsh/opusic-sys
+    pinned_revision: 4b98811c3a21916bc19fad1ea19646194386343c
+    pinned_release: crates.io/opusic-sys/0.7.7
+    source_archive_sha256: 986d749e9dc12035f11bf3ecc83a2a696ff7534d4143be9469a4a0faa25b9fd1
+    upstream_path: opus
+    license: BSD-3-Clause
+    license_source: https://github.com/xiph/opus/blob/v1.6.1/COPYING
+    integration_mode: registry_library_dependency
+    source_imported: false
+    binary_imported: false
+    imported_paths: []
+    local_modifications: []
+    distribution_note: Cargo builds the bundled Xiph Opus 1.6.1 source and upstream opus.patch for static Windows linkage.
+  - id: vigem-client-bus-abi
+    upstream_repository: https://github.com/nefarius/ViGEmClient
+    pinned_revision: b66d02d57e32cc8595369c53418b843e958649b4
+    license: MIT
+    integration_mode: documented_driver_abi
+    source_imported: false
+    binary_imported: false
+    imported_paths: []
+    local_modifications: []
+    distribution_note: Archived upstream ABI reference for independent Rust serialization. No driver or client DLL is distributed.
+  - id: rustcrypto-spake2-enrollment
+    upstream_repository: https://github.com/RustCrypto/PAKEs
+    pinned_revision: 3e126d74b692a20d88f6ec62c770ac0c93ab002c
+    pinned_release: crates.io/spake2/0.4.0
+    source_archive_sha256: c5482afe85a0b6ce956c945401598dbc527593c77ba51d0a87a586938b1b893a
+    license: MIT OR Apache-2.0
+    integration_mode: registry_library_dependency
+    source_imported: false
+    binary_imported: false
+    imported_paths: []
+    local_modifications: []
     distribution_note: >-
-      CapyIO does not vendor, link, repackage or distribute Audio Share in this
-      slice. Tests use a user-supplied, hash-verified unmodified release. The
-      unsigned Windows executable and Android lifecycle behavior require
-      further review before any public packaging.
+      Exact registry version and transitive checksums are in Cargo.lock.
+      The crate Ed25519 SPAKE2 suite is not claimed RFC-9382-wire-compatible
+      or independently audited. See docs/adr/1506-enrollment-dependencies.md.
+      No upstream source is copied into this repository.
   - id: microsoft-sysvad
     upstream_repository: https://github.com/microsoft/Windows-driver-samples
     pinned_revision: 717778a20ba4dd2440fe609f69153a1f8a64f597
@@ -221,6 +76,8 @@ planned_integrations:
       - rename the device, service, binary and APO for CapyIO ownership
       - replace sample hardware identifiers and APO identifiers with CapyIO-owned values
       - add a bounded non-blocking render-APO staging bridge
+      - route all virtual microphone modes through the capture APO and adapt its fixed mono ring to supported engine rates and channels
+      - retry render mapping attachment on a non-realtime thread-pool timer with atomic publication and drained teardown
     build_only_submodules:
       - id: microsoft-wil
         upstream_repository: https://github.com/microsoft/wil
@@ -406,306 +263,12 @@ planned_integrations:
       Reference-only basis for a future deterministic DSU Adapter. No source,
       server, UDP listener or emulator integration is present in the common
       baseline.
-  - id: sensor-server
-    upstream_repository: https://github.com/UmerCodez/SensorServer
-    pinned_revision: 5ae401780d99debcabb8dc259256c2652dada0a6
-    license: GPL-3.0-only
-    integration_mode: external_service_protocol_adapter
-    source_imported: false
-    binary_imported: false
-    imported_paths: []
-    local_modifications: []
-    protocol:
-      transport: WebSocket
-      message_format: bounded JSON
-      documented_endpoint: /sensor/connect?type=<android-sensor-string-type>
-    client_dependency:
-      name: tungstenite
-      version: 0.30.0
-      license: MIT OR Apache-2.0
-      enabled_features: [handshake]
-      disabled_features: [default, native-tls, rustls, url]
-      upstream_repository: https://github.com/snapview/tungstenite-rs
-    distribution_note: >-
-      CapyIO does not vendor, link, repackage or distribute SensorServer in this
-      slice. A user-installed unmodified app is an external GPL-3.0-only
-      service. Distribution and legal review remain required before bundling.
-  - id: viiper
-    upstream_repository: https://github.com/Alia5/VIIPER
-    pinned_revision: 6b71b148a2243fab77ee1a46f4e22e00bd7d5a04
-    pinned_release: v0.7.0
-    license: GPL-3.0-or-later
-    license_source: https://github.com/Alia5/VIIPER/blob/v0.7.0/LICENSE.txt
-    integration_mode: external_process_tcp_api
-    source_imported: false
-    binary_imported: false
-    upstream_client_libraries_imported: false
-    imported_paths: []
-    local_modifications: []
-    experimental_local_lab_review:
-      upstream_revision: 88f66f1ed0c3716c78f810d92b1924112093f896
-      compatibility_version: 0.7.0-capyio-88f66f1
-      relevant_upstream_commit: 7e33d2d3e6a30041ce12b5d30b444827985fd171
-      source_archive_sha256: 45492c18115541ec8939c5c85e85efa845d9d48a157f46eeb92021d9f54af7db
-      release_compare_patch_sha256: a705fbfcb9d7e8a92f86ff8398fb1d0fe435a8873d7f88f4b078520258de8a86
-      local_binary_sha256: 70e088c8255abf6d85205aa117655b546e01425e2c2c83418883306097530bfe
-      build_toolchain: go1.26.2.windows-amd64
-      build_toolchain_sha256: 98eb3570bade15cb826b0909338df6cc6d2cf590bc39c471142002db3832b708
-      source_imported: false
-      binary_imported: false
-      distributed: false
-      purpose: >-
-        Test upstream asynchronous and cancelable interrupt-IN URB handling
-        against the Windows HID-interface activation failure observed with
-        release v0.7.0. The build only embeds the closed compatibility version
-        above; no source patch is applied.
-    experimental_ds4windows_fork_review:
-      upstream_repository: https://github.com/hbashton/VIIPER
-      upstream_revision: fd298a04d7d229293be15b2af664405c9e68114c
-      pinned_release: v0.1.0
-      compatibility_version: 0.1.0-capyio-fd298a0
-      source_archive_sha256: d7cc70d7c949076bff0198adf88156f0b8b76b7ffeb6e3580f96af02c236d62d
-      local_binary_sha256: 651f8584ab968c2c752da93374bf91d90a07df943b1af0817d17ada9ca682f94
-      build_toolchain: go1.26.2.windows-amd64
-      source_imported: false
-      binary_imported: false
-      distributed: false
-      preserved_contract:
-        dualshock4_input_bytes: 31
-        dualshock4_feedback_bytes: 7
-      purpose: >-
-        Evaluate the DS4Windows-oriented VIIPER fork's expanded native
-        DualShock 4 USB implementation after both Alia5 v0.7.0 and its current
-        main revision failed the Windows native-consumer Gate. The build only
-        embeds the closed compatibility version above; no source patch is
-        applied.
-    experimental_ds4windows_v012_review:
-      upstream_repository: https://github.com/hbashton/VIIPER
-      upstream_revision: f5d097b
-      pinned_release: v0.1.2
-      compatibility_version: 0.1.2
-      windows_amd64_archive_sha256: 66a9bbd4535c9914752e59e1426dab8f318f6a441367a7eab6563e6674a14a46
-      source_imported: false
-      binary_imported: false
-      distributed: false
-      preserved_contract:
-        dualshock4_input_bytes: 31
-        dualshock4_feedback_bytes: 7
-      purpose: >-
-        Evaluate the current DS4Windows backend release against the exact WGI,
-        direct-HID and RawInput inventory Gates while retaining the existing
-        bounded loopback protocol and one-owned-device lifecycle.
-    local_ds4_clock_patch:
-      source_revision: 6b71b148a2243fab77ee1a46f4e22e00bd7d5a04
-      patch: platform/windows/capyio-input/tools/viiper-ds4-clock.patch
-      regression: platform/windows/capyio-input/tools/viiper-clock-regression_test.go
-      license: GPL-3.0-only
-      distributed: false
-      binary_sha256: e8981fbed5f361f7287e7554d8b62f937c8220d248d0078fb897c64e1d8994c7
-      purpose: >-
-        Correct DS4 USB sensor timestamp from a per-report interval to a
-        cumulative wrapping counter. Local external-process build only;
-        input wire, loopback policy and driver installation policy unchanged.
-      evidence: docs/CAPY_DS4_CLOCK_FIX.md
-    fixed_revision_protocol_review:
-      reviewed_paths:
-        - LICENSE.txt
-        - docs/api/overview.md
-        - docs/devices/xbox360.md
-        - docs/devices/dualshock4.md
-        - docs/getting-started/installation.md
-        - internal/codegen/common/version.go
-        - internal/server/api/handler/device.go
-        - internal/server/api/handler/ping.go
-        - internal/server/usb/server.go
-        - device/xbox360/const.go
-        - device/xbox360/inputstate.go
-        - device/dualshock4/const.go
-        - device/dualshock4/inputstate.go
-        - device/dualshock4/device.go
-      management_framing: >-
-        null-terminated UTF-8 request; JSON success/problem response terminated
-        by connection close
-      documented_default_api_port: 3242
-      device_stream: null-terminated path handshake followed by fixed binary packets
-      xbox360_input_bytes: 20
-      xbox360_rumble_bytes: 2
-      dualshock4_input_bytes: 31
-      dualshock4_feedback_bytes: 7
-      purpose: >-
-        Implement a deterministic CapyIO-owned codec for the documented external
-        standalone-server TCP contract without importing an upstream client or source.
-    runtime_dependencies:
-      - VIIPER standalone server supplied separately by the user
-      - platform USB/IP client; usbip-win2 is the documented Windows candidate
-    client_dependencies:
-      - name: serde
-        version: 1.0.229
-        license: MIT OR Apache-2.0
-        purpose: deserialize fixed deny-unknown-field VIIPER response DTOs
-      - name: serde_json
-        version: 1.0.151
-        license: MIT OR Apache-2.0
-        purpose: >-
-          parse management JSON only after the TCP response has passed an
-          independent total byte limit and connection-close deadline
-      - name: thiserror
-        version: 2.0.20
-        license: MIT OR Apache-2.0
-        purpose: expose typed configuration, transport, protocol and compatibility failures
-    client_dependency_alternatives_rejected:
-      - hand-written JSON parsing
-      - importing an upstream generated client or linking libVIIPER
-    security_findings:
-      - localhost authentication is optional upstream and must be made explicit before a live Adapter slice
-      - remote API access requires authentication and encryption but is outside the current local-only plan
-      - the client applies explicit response-size and absolute socket-deadline bounds before parsing API JSON
-      - localhost device creation may auto-attach USB/IP upstream and is not safe to probe as a read-only operation
-      - >-
-        fixed v0.7.0 documentation and source disagree on whether a failed
-        localhost auto-attach affects the add response; reviewed source can
-        return 409 after device creation without rollback
-      - >-
-        mutating CapyIO calls require a caller assertion that localhost
-        auto-attach was independently disabled; the token is not proof of the
-        external server configuration
-      - older test-signed USB/IP candidates could change trust/boot policy and are prohibited; the selected signed package is recorded separately
-      - driver install, attach, removal and certificate-store changes require separate human approval
-      - >-
-        release v0.7.0 completed USB/IP liveness while Windows kept its exact
-        DS4 HID interface disabled; the reviewed Alia5 current revision behaved
-        the same. The hbashton v0.1.0 fork enabled the standard HID interface
-        and passed the changing-report direct-HID Gate. After correcting the
-        native probe's WGI discovery window and 32-byte RID_DEVICE_INFO union
-        ABI, both hbashton v0.1.0 and v0.1.2 also passed exact WGI dynamic input
-        and RawInput inventory. The controlled Chrome surface exposed neither
-        this DS4 nor a ViGEm Xbox control device and is not absence evidence for
-        the host browser API
-    alternatives_considered:
-      - link GPL-licensed libVIIPER directly
-      - import an upstream generated client library
-      - implement a new device-specific Windows kernel driver
-    distribution_note: >-
-      CapyIO does not vendor, link, repackage or distribute VIIPER, a generated
-      client, libVIIPER, usbip-win2 or any binary in this slice. The reviewed
-      experimental source archive, comparison patch, toolchain and executable
-      remain ignored local-lab artifacts under `target/`; none are imported or
-      distributed. The standalone external-process boundary avoids linking
-      libVIIPER but still requires a distribution and legal review before
-      product packaging.
-  - id: usbip-win2
-    upstream_repository: https://github.com/vadimgrn/usbip-win2
-    pinned_revision: null
-    pinned_release: v.0.9.7.7
-    license: BSD-2-Clause
-    license_source: https://github.com/vadimgrn/usbip-win2/blob/v.0.9.7.7/LICENSE.txt
-    integration_mode: external_signed_driver_and_bounded_cli
-    source_imported: false
-    binary_imported: false
-    upstream_client_libraries_imported: false
-    imported_paths: []
-    local_modifications: []
-    reviewed_artifact:
-      name: USBip-0.9.7.7-x64.exe
-      size_bytes: 33226344
-      sha256: 51620fa5f9f8be5932bc9d786deee557ce06d5407a99cab490dcfac71f185fea
-      authenticode_status: Valid
-      signer: Cloudyne Systems (Scheibling Consulting AB)
-      signer_thumbprint: 9AC56B6C76141395D74FFF6652818376E80B9C95
-      driver_signing: Microsoft attestation signed
-    reviewed_cli_contract:
-      version: 0.9.7.7
-      server_scope: explicit IPv4 loopback only
-      expected_export_bus_id: VIIPER <bus>-<device>
-      expected_export_vid_pid: 045e:028e
-      attach_mode: one shot (--once), never persistent
-      cleanup: exact returned hub port, never detach all
-      process_bounds: absolute deadline plus independent stdout/stderr limits
-    security_findings:
-      - installation restarts USB 3.0 hubs and can require a Windows restart
-      - driver install/remove, restart and first device attachment require separate approval
-      - selected v0.9.7.7 is retained because v0.9.7.8 carries an upstream memory-corruption/BSOD warning
-      - installation and rollback must never change test signing, Secure Boot or the trusted root store
-      - an interrupted attachment gate requires exact-port inspection and cleanup
-    distribution_note: >-
-      The reviewed executable and drivers are installed only on the separately
-      authorized local-lab host and are not copied into the repository or
-      distributed by CapyIO. Product bundling needs independent legal,
-      servicing, signing and recovery review.
-  - id: vigem-dotnet-xinput-companion
-    upstream_repository: https://github.com/ViGEm/ViGEm.NET
-    pinned_revision: null
-    pinned_release: 1.21.256
-    license: MIT
-    license_source: https://github.com/ViGEm/ViGEm.NET/blob/master/LICENSE
-    integration_mode: external_user_mode_sidecar_over_fixed_binary_stdio
-    source_imported: false
-    binary_imported: false
-    imported_paths: []
-    local_modifications: []
-    reviewed_artifact:
-      name: Nefarius.ViGEm.Client.1.21.256.nupkg
-      size_bytes: 198914
-      sha256: ff460031b33e0882cd1166fe2d072d0fe97578480c61ed85dccfa6c930fdb55e
-    purpose: >-
-      publish normalized phone controls as a standalone Xbox 360 XInput target
-      or the retained explicit lab companion; DS4 and DSU retain motion semantics
-    data_contract: >-
-      fixed 20-byte little-endian Xbox 360 complete-state frames over inherited
-      stdin; one readiness line then fixed two-byte small/large motor feedback
-      on stdout; failures on stderr; a latest-value mailbox separates the
-      driver feedback callback from pipe writes
-    alternatives_considered:
-      - VIIPER Xbox 360 over usbip-win2, rejected after WGI absence and premature attachment loss
-      - replacing the motion-capable DS4 projection with Xbox 360, rejected because XInput has no IMU contract
-      - adding browser-specific IMU-to-stick mapping, rejected as a semantic mismatch
-    security_findings:
-      - the archived ViGEmBus driver is already installed on the authorized lab host; this slice does not install, remove or reconfigure it
-      - product packaging must pin and service both the managed client and external bus driver independently
-      - sidecar startup, state writes and shutdown are bounded; EOF and explicit stop send neutral before target removal
-    distribution_note: >-
-      The reviewed package and installed ViGEmBus remain ignored local-lab
-      artifacts under target/ or host state. The repository contains only the
-      CapyIO-owned sidecar source and build recipe; no upstream binary is
-      imported or distributed.
   - id: scrcpy
     upstream_repository: null
     pinned_revision: null
     license: pending_verification
     integration_mode: planned_composite_sidecar
     source_imported: false
-  - id: sunshine-moonlight
-    upstream_repository: https://github.com/Nonary/Vibepollo
-    pinned_revision: e1dd3091d4009bffb6715f3b6d260adaaeb87080
-    license: GPL-3.0-only
-    integration_mode: optional_display_only_external_engine
-    source_imported: false
-    binary_imported: false
-    imported_paths: []
-    distribution_note: >-
-      CapyIO-owned ABI and lifecycle sources are integrated under
-      adapters/sunshine-moonlight. The upstream native engine is not included
-      in the unified package. docs/VIBEPOLLO_DISTRIBUTION_PLAN.md records the
-      corresponding-source, pinned build and distribution gates.
-  - id: moonlight-common-c-android-display-receiver
-    upstream_repository: https://github.com/moonlight-stream/moonlight-common-c
-    pinned_revision: 874ac9548f1bd6f095ef2b435c42cdde460e7821
-    license: GPL-3.0-only
-    integration_mode: optional_video_only_jni
-    source_imported: false
-    binary_imported: false
-    imported_paths: []
-    distribution_note: >-
-      Only CapyIO-owned Java and JNI integration boundaries are composed into
-      the tracked source tree. ADR 1425 permits an optional locally rebuilt
-      debug APK to package the hash-verified native library and GPL/MIT notices;
-      default builds omit it and Release is blocked when the option is set.
-      See docs/MOONLIGHT_ANDROID_DISTRIBUTION_PLAN.md. No upstream binary is
-      committed; full public corresponding-source distribution remains open.
-    local_modifications:
-      - path: third_party/patches/moonlight-common-c-874ac954/0001-capyio-video-only-client.patch
-        sha256: 07badc78a5e6e0ec58627271b1fe4b55ef6dac7de1f41c39642e7a6e48191ff2
-        purpose: fixed-source video-only lifecycle and launch integration
   - id: microsoft-windows-driver-samples-idd
     upstream_repository: https://github.com/microsoft/Windows-driver-samples
     pinned_revision: 717778a20ba4dd2440fe609f69153a1f8a64f597

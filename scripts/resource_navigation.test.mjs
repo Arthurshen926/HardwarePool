@@ -120,3 +120,11 @@ test('direct entry, same-location clicks and bounded history have deterministic 
   for (let i = 0; i < 9; i++) state = backResourceNavigation(state);
   assert.equal(state.current.view, 'remote');
 });
+
+test('legacy audio stays out of normal homes but an active operation remains stoppable', () => {
+  for (const id of ['capyio.quick-action.remote-speaker', 'capyio.quick-action.remote-microphone']) {
+    const action = { id, kind: 'route_control', simulated: false, status: 'idle' };
+    assert.deepEqual(resourceActions([action], 'remote'), []);
+    assert.equal(resourceActions([{ ...action, status: 'active' }], 'remote').length, 1);
+  }
+});

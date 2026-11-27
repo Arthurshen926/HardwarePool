@@ -24,7 +24,7 @@ pub use mf_projection::{
     MediaFoundationProjectionError, MfNv12BufferLayout, MfSampleTiming, MfSampleTimingMapper,
     MfVirtualCameraAccess, MfVirtualCameraAction, MfVirtualCameraLifecycle,
     MfVirtualCameraLifecycleState, MfVirtualCameraLifetime, MfVirtualCameraPlan,
-    copy_nv12_to_strided_buffer,
+    copy_camera_nv12_to_strided_buffer, copy_nv12_to_strided_buffer,
 };
 pub use mf_registration_core::{
     MfRegistrationError, MfRegistrationOperation, MfRegistrationState, MfVirtualCameraRegistrar,
@@ -41,3 +41,5 @@ pub use queue::{
 };
 
 pub const IMPLEMENTATION_STATUS: &str = "fixture-external-ingress-mf-contracts-no-system-calls";
+
+pub use capyio_video::CameraMode;

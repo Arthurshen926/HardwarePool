@@ -148,6 +148,28 @@ fn source_to_sink_route_completes_lifecycle() {
 }
 
 #[test]
+fn owner_fencing_refuses_to_reuse_an_exhausted_epoch() {
+    let (_, source) = port(PortDirection::Source, ProfileId::audio_frames_v1());
+    let (_, sink) = port(PortDirection::Sink, ProfileId::audio_frames_v1());
+    let mut route = route(&source, &sink).unwrap();
+    route.authorize(Some(100)).unwrap();
+    route
+        .prepare(Some(FormatDescriptor::new("mock/1")), QosMode::Basic, 0)
+        .unwrap();
+    route.epoch = u64::MAX - 1;
+    route.begin_start(0).unwrap();
+    route.mark_active().unwrap();
+    let before = route.clone();
+    assert!(matches!(
+        route.fence_owner(),
+        Err(CoreError::EpochExhausted)
+    ));
+    assert_eq!(route.epoch, before.epoch);
+    assert_eq!(route.state, before.state);
+    assert_eq!(route.authorization, before.authorization);
+}
+
+#[test]
 fn same_direction_endpoints_are_rejected() {
     let (_, first) = port(PortDirection::Source, ProfileId::audio_frames_v1());
     let (_, second) = port(PortDirection::Source, ProfileId::audio_frames_v1());

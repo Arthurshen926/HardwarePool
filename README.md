@@ -1,8 +1,16 @@
 # CapyIO
 
-> **Pre-alpha controlled lab. Real IMU, remote-speaker and remote-microphone
-> paths now exist, but installation, security and release qualification are not
-> complete.**
+Earlier 0.5.24 installation candidate: [delivery and limits](docs/LOCAL_ALPHA_CURRENT.md).
+Windows users: [first run](docs/FIRST_RUN_WINDOWS.md).
+
+Current integration status: [CURRENT_STATUS](docs/CURRENT_STATUS.md).
+Architecture navigation: [CURRENT_ARCHITECTURE](docs/CURRENT_ARCHITECTURE.md).
+The [five-phase Alpha closeout](docs/ALPHA_CONSOLIDATION.md) freezes new hardware
+features and separates software checks from physical and release acceptance.
+
+> **v2 Personal Mesh Alpha Baseline (Windows 11 + Android).** Core
+> cross-device capabilities are end-to-end verified in controlled local testing;
+> public distribution, WHQL/production signing, and sleep/wake soak remain gated.
 
 **CapyIO — Cross-device I/O Capability Fabric**
 **CapyIO 跨设备 I/O 能力织网平台**
@@ -21,49 +29,63 @@ Routes, lifecycle and diagnostics.
 
 ## Current executable scope
 
-The repository combines deterministic foundation code with three controlled-
-lab vertical slices:
+Windows starts an independent Node Host (`capyio-service`) from its persisted
+identity; closing the Tauri Spatial Desk UI leaves the Host running. Android uses
+a single application ID, `dev.capyio.android`, with a foreground service-owned
+catalog and shared Vue UI.
 
-- pure Rust domain/runtime/protocol crates;
-- typed Port and independent Route lifecycle tests;
-- a browser Mock UI and a Tauri host with Quick Actions and Workspace views;
-- real Android IMU to Windows Panel/Recorder operation through SensorServer;
-- a dedicated Windows `CapyIO Speaker` path to an Android receiver;
-- an Android MicYou microphone path into a Windows virtual capture endpoint;
-- one first-party Android audio Node shell and bounded native-LAN
-  wire/packetizer/worker reference, plus a speaker implementation awaiting
-  exact-device audible acceptance;
-- Adapter manifests, bounded external-process supervision and local platform
-  helpers;
-- offline repository validation and CI commands.
+The **v2 Personal Mesh baseline (`ADRs 1600–1615`)** integrates:
 
-The real paths above are accepted only on the identified local lab. CapyIO does
-**not** yet provide a production installer, signed public packages, a complete
-first-party Android media path, pairing/authenticated transport, WAN support,
-camera sharing or a release-qualified background/reboot lifecycle.
+- **Enrollment & Control/Data Plane**: fileless SPAKE2/PIN pairing, N×N peer
+  catalog exchange over mTLS 1.3 (`capyio.v1`), and `CDP1 ChaCha20-Poly1305`
+  encrypted tri-path UDP transport across LAN, Overlay, and USB bearers.
+- **Audio Hub**: bidirectional Speaker and Microphone routes with Opus+RED / PCM
+  and ASRC drift compensation backed by the Windows Audio APO (`21.87.0.1`).
+- **Camera**: 1080p CAVC system Virtual Camera via Windows `FrameServer`
+  multi-client injection, lens/zoom control, and privacy blackout frame.
+- **Display & Mirror**: Extended Virtual Display (`SudoVDA`) and mirror mode with
+  GPU `NV12`/`AYUV` streaming and independent hardware cursor channel.
+- **Edge Flow KVM & Clipboard**: independent Pointer and Keyboard lanes,
+  UIPI-resilient hook handling, configurable manual switches (L+R click chord,
+  5-finger touchpad tap, hotkey, letter long-press), and bidirectional Text/HTML/PNG clipboard.
+- **Precision Touchpad & Gamepad**: 125 Hz paced VHF Precision Touchpad (including
+  sustained 3-finger gestures) and pure-Rust `ViGEm` Virtual Gamepad (`DS4` with
+  200 Hz 6-axis IMU + gyro calibration + orientation lock + dual-motor rumble, `Xbox 360`, and `DSU`).
+
+See the [v2 decision](docs/adr/1600-v2-personal-mesh-baseline-and-legacy-purge.md),
+the [latest hardware closeout ADR](docs/adr/1615-touchpad-vhf-pacer-uipi-kvm-and-independent-input-switches.md),
+and the [system component inventory](docs/SYSTEM_COMPONENTS.md).
 
 ## Repository map
 
 ```text
 crates/capyio-core          portable domain rules
+crates/capyio-enrollment    fileless SPAKE2/PIN pairing and trust provisioning
+crates/capyio-transport     CDP1 ChaCha20-Poly1305 encrypted tri-path transport and bearer selection
 crates/capyio-audio         reusable audio frame/buffer primitives
+crates/capyio-video         video packet/timing helpers
+crates/capyio-display       virtual display control and encoding helpers
+crates/capyio-input         touchpad, gamepad and Edge KVM domain models
 crates/capyio-protocol      capyio.v1 control protocol
 crates/capyio-runtime       deterministic route/catalog orchestration
 crates/capyio-adapter-sdk   Adapter manifest and control contract
 crates/capyio-adapter-host  desktop sidecar supervision
 crates/capyio-testkit       stable fixtures
 apps/capyio-node            headless four-Route demo
-apps/desktop                Vue + Tauri control surface
-adapters/audio-share        bounded remote-speaker process boundary
-adapters/micyou             bounded remote-microphone process boundary
+apps/desktop                Vue + Tauri Spatial Desk control surface
+adapters/edge-kvm           Edge Flow KVM and clipboard state machine
 adapters/native-audio-lan   bounded native audio UDP lab reference
+adapters/vcamdroid          Android CAVC camera stream bridge
+adapters/remote-touchpad    remote touchpad protocol/session adapter
+adapters/dsu                DSU motion server adapter
 adapters/mock-source        finite test Source Sidecar and manifest
 adapters/mock-sink          finite test Sink Sidecar and manifest
-platform/windows            Windows Broker, presence and host-config helpers
-platform/android            CapyIO Android audio Node/service shell
+platform/windows            Windows Node Service, audio-hub, camera, display and input workers
+platform/windows/audio-hub  omnidirectional Audio Hub mixing and ASRC worker
+platform/android            unified Android Node and capability modules
 drivers/windows-audio       CapyIO Speaker/microphone controlled-lab package
 protocol/                   Protobuf and JSON Schema sources
-docs/                       normative requirements, architecture and plans
+docs/                       normative requirements, architecture, ADRs and plans
 ```
 
 ## Validate and run
@@ -73,6 +95,7 @@ Prerequisites and pinned versions are in [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md).
 ```text
 cargo xtask doctor
 cargo xtask ci
+cargo xtask alpha-check
 cargo xtask demo
 cargo xtask adapter-smoke
 cargo xtask android-check
@@ -80,8 +103,7 @@ pnpm dev
 ```
 
 `cargo xtask android-check` builds and Lints an uninstalled debug APK without
-ADB or device mutation. `cargo xtask demo` and the browser-only UI remain
-explicitly simulated. The
+ADB or device mutation. `cargo xtask demo` runs the explicit CLI fixture. The browser preview starts with an empty inventory. The
 Tauri shell can expose real lab Quick Actions when their separately approved
 host dependencies are installed and configured. See
 [First Run on Windows](docs/FIRST_RUN_WINDOWS.md) and
@@ -105,8 +127,5 @@ platform-compliant permission and lifecycle handling.
 
 ## License
 
-CapyIO source remains Apache-2.0. Third-party vertical programs stay behind
-recorded process boundaries and keep their own licenses; in particular, the
-locally patched GPL-3.0-only MicYou executable is not distributed by CapyIO.
-Provenance, pins and local modifications are tracked in
-`third_party/THIRD_PARTY.yml`.
+CapyIO source remains Apache-2.0. Retained third-party dependencies, pins,
+licenses and local modifications are recorded in `third_party/THIRD_PARTY.yml`.

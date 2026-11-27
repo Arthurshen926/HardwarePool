@@ -10,6 +10,8 @@ use capyio_display_transport::{
 };
 use thiserror::Error;
 
+pub mod office;
+
 pub trait SurfaceDecoder {
     type Error: std::fmt::Display;
 

@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <cstddef>
 #include <cstdint>
+#include <atomic>
 
 // This layout is a versioned cross-process ABI. Keep it in sync with the
 // Rust broker consumer and drivers/windows-audio/IPC_CONTRACT.md.
@@ -58,7 +59,7 @@ static_assert(sizeof(SlotHeader) == 16);
 class Producer final
 {
 public:
-    Producer() noexcept = default;
+    explicit Producer(const wchar_t* mapping_name = kMappingName) noexcept : mapping_name_(mapping_name) {}
     ~Producer() noexcept;
 
     Producer(const Producer&) = delete;
@@ -73,11 +74,20 @@ public:
         LONG gain_million) noexcept;
 
 private:
+    static void CALLBACK RetryAttach(PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER) noexcept;
+    bool TryAttach() noexcept;
+    void ReleaseMapping() noexcept;
     bool Validate(std::uint32_t sample_rate, std::uint32_t channels) const noexcept;
     void CountDrop() noexcept;
 
     HANDLE mapping_ = nullptr;
     std::uint8_t* view_ = nullptr;
     Header* header_ = nullptr;
+    std::atomic<Header*> published_header_{nullptr};
+    PTP_TIMER retry_timer_ = nullptr;
+    SRWLOCK attach_lock_ = SRWLOCK_INIT;
+    std::uint32_t sample_rate_ = 0;
+    std::uint32_t channels_ = 0;
+    const wchar_t* mapping_name_;
 };
 } // namespace capyio::render_ring

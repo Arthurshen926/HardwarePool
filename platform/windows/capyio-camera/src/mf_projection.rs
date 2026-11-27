@@ -3,7 +3,7 @@ use std::{error::Error, fmt};
 use capyio_core::StreamId;
 use capyio_video::{VideoContractError, VideoFrameDescriptor, VideoStreamSpec};
 
-use crate::{CameraFixtureError, GeneratedVideoFrame, fixture_stream_spec};
+use crate::{CameraFixtureError, GeneratedVideoFrame};
 
 const NANOS_PER_MEDIA_FOUNDATION_TICK: u64 = 100;
 pub const MAX_VIRTUAL_CAMERA_FRIENDLY_NAME_UTF16: usize = 64;
@@ -239,7 +239,21 @@ pub fn copy_nv12_to_strided_buffer(
     row_pitch_bytes: usize,
     destination: &mut [u8],
 ) -> Result<MfNv12BufferLayout, MediaFoundationProjectionError> {
-    let selected = fixture_stream_spec();
+    copy_camera_nv12_to_strided_buffer(
+        frame,
+        crate::CameraMode::default(),
+        row_pitch_bytes,
+        destination,
+    )
+}
+
+pub fn copy_camera_nv12_to_strided_buffer(
+    frame: &GeneratedVideoFrame,
+    mode: crate::CameraMode,
+    row_pitch_bytes: usize,
+    destination: &mut [u8],
+) -> Result<MfNv12BufferLayout, MediaFoundationProjectionError> {
+    let selected = mode.spec();
     frame.validate(&selected)?;
     let width = selected.width as usize;
     let height = selected.height as usize;

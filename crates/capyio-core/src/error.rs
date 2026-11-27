@@ -7,6 +7,8 @@ use crate::{
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum CoreError {
+    #[error("route epoch exhausted")]
+    EpochExhausted,
     #[error("invalid Node: {0}")]
     InvalidNode(String),
     #[error("invalid Adapter {adapter_id}: {reason}")]

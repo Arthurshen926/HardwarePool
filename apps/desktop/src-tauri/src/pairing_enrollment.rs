@@ -9,7 +9,7 @@ use std::{
 use capyio_control_credentials::ControlCredentialBundle;
 use capyio_core::NodeId;
 use capyio_pairing::{
-    CertificateFingerprint, CredentialHandle, PairedPeerDirectory, PairedPeerRecord,
+    CertificateFingerprint, CredentialHandle, LegacyPairedPeerDirectory, PairedPeerRecord,
     PairingInvitation, PairingState,
 };
 use rcgen::{
@@ -39,6 +39,9 @@ pub(crate) fn create_invitation(
         .clone()
         .ok_or_else(|| "pairing credential store is unavailable".to_owned())?;
 
+    if store.identity().is_ok() {
+        return Err("Windows v2 enrollment requires the PIN ceremony".into());
+    }
     let issued = issue_identities(local_node_id, target_node_id)?;
     let mut windows_bundle_bytes = issued.windows_bundle.encode().map_err(|e| e.to_string())?;
     let windows_handle = handle("windows-dpapi:", &windows_bundle_bytes)?;
@@ -84,7 +87,7 @@ pub(crate) fn create_invitation(
         }
 
         let mut android_directory =
-            PairedPeerDirectory::new(target_node_id).map_err(|e| e.to_string())?;
+            LegacyPairedPeerDirectory::new(target_node_id).map_err(|e| e.to_string())?;
         android_directory
             .add(
                 PairedPeerRecord::new(
@@ -136,16 +139,17 @@ pub(crate) fn create_invitation(
 
 fn replace_peer_record(
     local_node_id: NodeId,
-    existing: &PairedPeerDirectory,
+    existing: &LegacyPairedPeerDirectory,
     record: PairedPeerRecord,
-) -> Result<PairedPeerDirectory, String> {
+) -> Result<LegacyPairedPeerDirectory, String> {
     let Some(previous) = existing.peers().find(|peer| peer.node_id == record.node_id) else {
         return Err("selected peer does not have an existing pairing to renew".to_owned());
     };
     if !matches!(previous.state, PairingState::Active) {
         return Err("revoked peer cannot be reactivated by pairing renewal".to_owned());
     }
-    let mut replacement = PairedPeerDirectory::new(local_node_id).map_err(|e| e.to_string())?;
+    let mut replacement =
+        LegacyPairedPeerDirectory::new(local_node_id).map_err(|e| e.to_string())?;
     for peer in existing.peers() {
         if peer.node_id != record.node_id {
             replacement.add(peer.clone()).map_err(|e| e.to_string())?;
@@ -295,7 +299,7 @@ mod tests {
             )
             .unwrap()
         };
-        let mut original = PairedPeerDirectory::new(local).unwrap();
+        let mut original = LegacyPairedPeerDirectory::new(local).unwrap();
         original.add(record(target, "old", 1)).unwrap();
         original.add(record(other, "other", 2)).unwrap();
         let updated = replace_peer_record(local, &original, record(target, "new", 3)).unwrap();

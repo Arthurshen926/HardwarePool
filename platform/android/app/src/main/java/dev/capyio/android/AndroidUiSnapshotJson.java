@@ -74,6 +74,20 @@ public final class AndroidUiSnapshotJson {
             boolean discoveryAnnouncing,
             boolean authenticatedCatalogConnected,
             int controlListenPort) {
+        return encode(catalog, platformVersion, projectVersion, selectedCapabilityIds, pairingState,
+                pairedPeerCount, discoveryAnnouncing, authenticatedCatalogConnected ? 1 : 0, controlListenPort);
+    }
+
+    public static String encode(
+            CapabilityCatalogSnapshot catalog,
+            String platformVersion,
+            String projectVersion,
+            Set<String> selectedCapabilityIds,
+            String pairingState,
+            int pairedPeerCount,
+            boolean discoveryAnnouncing,
+            int connectedCount,
+            int controlListenPort) {
         if (catalog == null) {
             return encodeDisconnected(platformVersion, projectVersion);
         }
@@ -82,6 +96,8 @@ public final class AndroidUiSnapshotJson {
         }
         if (!("not_configured".equals(pairingState)
                 || "ready".equals(pairingState)
+                || "IdentityUnavailable".equals(pairingState)
+                || "RePairRequired".equals(pairingState)
                 || "failed".equals(pairingState))) {
             throw new IllegalArgumentException("Pairing store state is invalid");
         }
@@ -89,21 +105,23 @@ public final class AndroidUiSnapshotJson {
                 || (!"ready".equals(pairingState) && pairedPeerCount != 0)) {
             throw new IllegalArgumentException("Paired peer count is invalid");
         }
+        if (connectedCount < 0 || connectedCount > 64) throw new IllegalArgumentException("invalid mesh connection count");
         if (controlListenPort < 0 || controlListenPort > 65_535) {
             throw new IllegalArgumentException("Control listen port is invalid");
         }
         StringBuilder json = new StringBuilder(4096);
         json.append('{');
         appendStringField(json, "backendMode", "android_node");
-        json.append(",\"schemaVersion\":5");
+        json.append(",\"schemaVersion\":6");
         appendStringField(json, "projectVersion", requireText(projectVersion, "project version"));
         appendControlPlane(json, pairingState, pairedPeerCount, discoveryAnnouncing,
-                authenticatedCatalogConnected, controlListenPort);
+                connectedCount, controlListenPort);
         json.append(",\"nodes\":[{");
         appendStringField(json, "id", catalog.nodeId());
         appendStringField(json, "displayName", NODE_NAME);
         appendStringField(json, "platform", "android");
         appendStringField(json, "platformVersion", requireText(platformVersion, "platform version"));
+        appendStringField(json, "runtimeVersion", requireText(projectVersion, "project version"));
         json.append(",\"online\":true,\"local\":true,\"capabilityCount\":")
                 .append(catalog.capabilities().size()).append("}]");
         json.append(",\"capabilities\":[");
@@ -114,7 +132,7 @@ public final class AndroidUiSnapshotJson {
         appendQuoted(json, "Android shared UI controls local audio, camera, IMU, gamepad, haptics and touchpad lifecycles plus bounded input state.");
         json.append(',');
         appendQuoted(json, "Sharing selection controls the authenticated catalog; hardware data Routes remain capability-specific.");
-        json.append("],\"imuFixture\":null}");
+        json.append("]}");
         return json.toString();
     }
 
@@ -122,9 +140,9 @@ public final class AndroidUiSnapshotJson {
         StringBuilder json = new StringBuilder(768);
         json.append('{');
         appendStringField(json, "backendMode", "android_node");
-        json.append(",\"schemaVersion\":5");
+        json.append(",\"schemaVersion\":6");
         appendStringField(json, "projectVersion", requireText(projectVersion, "project version"));
-        appendControlPlane(json, "not_configured", 0, false, false, 0);
+        appendControlPlane(json, "not_configured", 0, false, 0, 0);
         json.append(",\"nodes\":[{");
         appendStringField(json, "id", "android.pending");
         appendStringField(json, "displayName", NODE_NAME);
@@ -135,7 +153,7 @@ public final class AndroidUiSnapshotJson {
         appendEmptyCollections(json);
         json.append(",\"warnings\":[");
         appendQuoted(json, "Android Node service is not connected; the catalog is temporarily unavailable.");
-        json.append("],\"imuFixture\":null}");
+        json.append("]}");
         return json.toString();
     }
 
@@ -421,25 +439,7 @@ public final class AndroidUiSnapshotJson {
                 .append(",\"rightTrigger\":").append(controls.rightTrigger());
         appendStringField(json, "lastUpdate", "android.lifecycle."
                 + lower(lifecycle.state()));
-        json.append(",\"dsuProjection\":{\"supported\":false,\"status\":\"unsupported\"")
-                .append(",\"endpoint\":null,\"mode\":\"motion_only\"")
-                .append(",\"lastSubmit\":\"not_attached\",\"controlsSubmitted\":0")
-                .append(",\"controlsAccepted\":0,\"controlsQueueFull\":0")
-                .append(",\"controlsNeutralResets\":0,\"activeSubscribers\":0")
-                .append(",\"padPacketsSent\":0,\"packetSendErrors\":0}")
-                .append(",\"windowsProjection\":{\"supported\":false")
-                .append(",\"status\":\"unsupported\",\"controllerKind\":\"dualshock4\"")
-                .append(",\"deviceIdentity\":\"Not attached on Android\"")
-                .append(",\"viiperEndpoint\":null,\"usbipEndpoint\":null")
-                .append(",\"viiperReady\":false,\"usbipReady\":false")
-                .append(",\"xinputAvailable\":false,\"xinputReady\":false")
-                .append(",\"exportCount\":0,\"busId\":null,\"ownedUsbipPort\":null")
-                .append(",\"inputPackets\":0,\"nonNeutralPackets\":0")
-                .append(",\"ds4RejectedPackets\":0,\"xinputPackets\":0")
-                .append(",\"inputOfflineEvents\":0,\"lastRemoteSequence\":null")
-                .append(",\"lastEvent\":\"not_attached\",\"problemCode\":null")
-                .append(",\"problem\":null}")
-                .append(",\"androidInput\":{\"supported\":true");
+        json.append(",\"androidInput\":{\"supported\":true");
         appendStringField(json, "status", controllerRouteRunning
                 ? "connected"
                 : controllerProblemCode != null ? "failed" : gamepadStatus(lifecycle.state()));
@@ -646,7 +646,7 @@ public final class AndroidUiSnapshotJson {
             String pairingState,
             int pairedPeerCount,
             boolean discoveryAnnouncing,
-            boolean authenticatedCatalogConnected,
+            int connectedCount,
             int controlListenPort) {
         json.append(",\"controlPlane\":{")
                 .append("\"schemaVersion\":1")
@@ -657,15 +657,15 @@ public final class AndroidUiSnapshotJson {
                 .append(",\"pairingState\":");
         appendQuoted(json, pairingState);
         json.append(",\"transportState\":\"")
-                .append(authenticatedCatalogConnected ? "connected" : "not_connected")
+                .append(connectedCount > 0 ? "connected" : "not_connected")
                 .append('"')
                 .append(",\"catalogExchangeState\":\"")
-                .append(authenticatedCatalogConnected ? "active" : "not_connected")
+                .append(connectedCount > 0 ? "active" : "not_connected")
                 .append('"')
                 .append(",\"discoveredCandidateCount\":0")
                 .append(",\"pairedPeerCount\":").append(pairedPeerCount)
                 .append(",\"authenticatedConnectionCount\":")
-                .append(authenticatedCatalogConnected ? 1 : 0)
+                .append(connectedCount)
                 .append(",\"listenPort\":");
         if (controlListenPort == 0) json.append("null");
         else json.append(controlListenPort);

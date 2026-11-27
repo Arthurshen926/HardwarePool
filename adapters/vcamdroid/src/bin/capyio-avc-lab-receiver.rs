@@ -13,7 +13,7 @@ use capyio_vcamdroid_adapter::{DecodedNv12Frame, MfAvcDecoder, StageLatencyStats
 use {
     capyio_core::StreamId,
     capyio_video::{VideoFrameDescriptor, VideoFrameFlags},
-    capyio_windows_camera::{GeneratedVideoFrame, fixture_stream_spec},
+    capyio_windows_camera::{CameraMode, GeneratedVideoFrame},
     capyio_windows_camera_host::CameraProducerHost,
     uuid::Uuid,
 };
@@ -32,13 +32,14 @@ fn main() {
 
 fn run() -> Result<(), Box<dyn Error>> {
     let options = Options::parse()?;
+    let expiry = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
+        options.route_binding.map_or(0, |b| b.expires_at_ms),
+    ));
     if let Some(binding) = options.route_binding {
         binding.require_live()?;
-        let remaining =
-            Duration::from_millis(binding.expires_at_ms.saturating_sub(camera_wall_ms()));
-        let deadline = Instant::now()
-            .checked_add(remaining)
-            .ok_or("camera deadline overflow")?;
+        let started = Instant::now();
+        let wall = camera_wall_ms();
+        let budget = expiry.clone();
         // This dedicated child may be blocked in accept/read or decoder work.
         // Exit closes only its own sockets/mappings; the parent reaps the child
         // and closes its separate CameraSession projection owner.
@@ -46,17 +47,30 @@ fn run() -> Result<(), Box<dyn Error>> {
             .name("camera-route-expiry".into())
             .spawn(move || {
                 loop {
-                    if Instant::now() >= deadline || camera_wall_ms() >= binding.expires_at_ms {
+                    let deadline = budget.load(std::sync::atomic::Ordering::Acquire);
+                    if started.elapsed().as_millis() >= u128::from(deadline.saturating_sub(wall))
+                        || camera_wall_ms() >= deadline
+                    {
                         std::process::exit(0);
                     }
                     thread::sleep(Duration::from_millis(50));
                 }
             })?;
     }
-    let listener = TcpListener::bind(SocketAddrV4::new(options.bind_ip, options.port))?;
+    let listener = if options.route_binding.is_some() {
+        None
+    } else {
+        let endpoint = SocketAddrV4::new(options.bind_ip, options.port);
+        Some(TcpListener::bind(endpoint)?)
+    };
+
     println!(
         "CAPYIO_AVC_LAB_READY transport={} port={} max_access_units={} decode_nv12={} publish_scope={}",
-        options.transport_mode.as_str(),
+        if listener.is_some() {
+            options.transport_mode.as_str()
+        } else {
+            "cdp1-inherited-pipe"
+        },
         options.port,
         options.max_access_units,
         options.decode_nv12,
@@ -85,16 +99,30 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut decoder_latency = StageLatencyStats::default();
     #[cfg(windows)]
     let mut publisher: Option<SharedFramePublisher> = None;
-    let mut next_connection = Some(accept_authorized(&listener, options.allowed_peer_ip)?);
+    let mut next_connection = listener
+        .as_ref()
+        .map(|l| accept_authorized(l, options.allowed_peer_ip))
+        .transpose()?;
     let mut connections = 0_u64;
     'connections: loop {
-        let (mut connection, peer) = next_connection
-            .take()
-            .ok_or("receiver connection state was empty")?;
-        if !peer_is_authorized(peer, options.allowed_peer_ip) {
-            return Err("lab receiver accepted a peer outside its exact allowlist".into());
-        }
-        connection.set_read_timeout(Some(Duration::from_secs(15)))?;
+        let mut connection: Box<dyn io::Read> = if let Some((socket, peer)) = next_connection.take()
+        {
+            if !peer_is_authorized(peer, options.allowed_peer_ip) {
+                return Err("unauthorized camera peer".into());
+            }
+            socket.set_read_timeout(Some(Duration::from_secs(15)))?;
+            Box::new(socket)
+        } else if options.leased_stdin {
+            Box::new(LeasedInput {
+                input: io::stdin(),
+                remaining: 0,
+                expiry: expiry.clone(),
+            })
+        } else if options.route_binding.is_some() {
+            Box::new(io::stdin())
+        } else {
+            return Err("missing camera connection".into());
+        };
         connections += 1;
         let mut guard = None;
         #[cfg(windows)]
@@ -242,6 +270,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         if !options.continuous && access_units >= options.max_access_units {
             break 'connections;
         }
+        let Some(listener) = listener.as_ref() else {
+            break 'connections;
+        };
         let Some(grace) = options.reconnect_grace else {
             break 'connections;
         };
@@ -250,7 +281,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             connections,
             grace.as_millis()
         );
-        let Some(accepted) = accept_with_grace(&listener, grace, options.allowed_peer_ip)? else {
+        let Some(accepted) = accept_with_grace(listener, grace, options.allowed_peer_ip)? else {
             break 'connections;
         };
         next_connection = Some(accepted);
@@ -436,6 +467,7 @@ fn merge_latency_stats(total: &mut StageLatencyStats, next: StageLatencyStats) {
 
 #[cfg(windows)]
 struct SharedFramePublisher {
+    mode: CameraMode,
     host: CameraProducerHost,
     stream_id: StreamId,
     stream_epoch: u64,
@@ -456,24 +488,18 @@ impl SharedFramePublisher {
         clockwise_rotation_degrees: u16,
         publish_scope: PublishScope,
     ) -> Result<Self, Box<dyn Error>> {
-        let selected = fixture_stream_spec();
-        if u32::from(width) != selected.width
-            || u32::from(height) != selected.height
-            || u32::from(frames_per_second) != selected.frame_rate.numerator()
-            || selected.frame_rate.denominator() != 1
-        {
-            return Err(
-                "shared camera ingress accepts canonical 1280x720 NV12 at 30 fps only".into(),
-            );
-        }
+        let mode =
+            CameraMode::from_dimensions(width.into(), height.into(), frames_per_second.into())
+                .ok_or("unsupported camera capture mode")?;
         let stream_id = StreamId::from_uuid(Uuid::from_bytes(stream_bytes));
-        let mut host = CameraProducerHost::new(stream_id, stream_epoch)?;
+        let mut host = CameraProducerHost::for_mode(stream_id, stream_epoch, mode)?;
         match publish_scope {
             PublishScope::None => return Err("shared publisher scope is missing".into()),
             PublishScope::Global => host.start()?,
             PublishScope::LocalLab => host.start_local_lab()?,
         }
         Ok(Self {
+            mode,
             host,
             stream_id,
             stream_epoch,
@@ -491,16 +517,8 @@ impl SharedFramePublisher {
         frames_per_second: u16,
         clockwise_rotation_degrees: u16,
     ) -> Result<(), Box<dyn Error>> {
-        let selected = fixture_stream_spec();
-        if u32::from(width) != selected.width
-            || u32::from(height) != selected.height
-            || u32::from(frames_per_second) != selected.frame_rate.numerator()
-            || selected.frame_rate.denominator() != 1
-        {
-            return Err(
-                "reconnected shared camera ingress must remain canonical 1280x720 NV12 at 30 fps"
-                    .into(),
-            );
+        if self.mode.dimensions() != (width.into(), height.into(), frames_per_second.into()) {
+            return Err("reconnected camera must preserve the negotiated mode".into());
         }
         self.force_discontinuity = true;
         self.clockwise_rotation_degrees = clockwise_rotation_degrees;
@@ -714,6 +732,7 @@ struct Options {
     publish_scope: PublishScope,
     reconnect_grace: Option<Duration>,
     route_binding: Option<CameraRouteBinding>,
+    leased_stdin: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -740,6 +759,47 @@ impl CameraRouteBinding {
             return Err("camera config does not match admitted Route stream/epoch".into());
         }
         Ok(())
+    }
+}
+/// DesktopHost prefixes each untrusted media unit with its own bounded
+/// length and current local deadline. Media bytes cannot be parsed as authority.
+struct LeasedInput<R> {
+    input: R,
+    remaining: usize,
+    expiry: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+impl<R: io::Read> io::Read for LeasedInput<R> {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        if dst.is_empty() {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            let mut header = [0u8; 12];
+            if self.input.read(&mut header[..1])? == 0 {
+                return Ok(0);
+            }
+            self.input.read_exact(&mut header[1..])?;
+            let len = u32::from_le_bytes(header[..4].try_into().expect("length"));
+            let expiry = u64::from_le_bytes(header[4..].try_into().expect("deadline"));
+            let now = camera_wall_ms();
+            if !(1..=65536).contains(&len)
+                || expiry <= now
+                || expiry > now.saturating_add(86_400_000)
+                || self.expiry.load(std::sync::atomic::Ordering::Acquire) <= now
+            {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            self.expiry
+                .store(expiry, std::sync::atomic::Ordering::Release);
+            self.remaining = len as usize;
+        }
+        let len = dst.len().min(self.remaining);
+        let n = self.input.read(&mut dst[..len])?;
+        if n == 0 {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        self.remaining -= n;
+        Ok(n)
     }
 }
 fn camera_wall_ms() -> u64 {
@@ -815,11 +875,18 @@ impl Options {
         let mut reconnect_grace = None;
         let mut trusted_lan_bind = None;
         let mut trusted_lan_peer = None;
+        let mut admitted_stdin = false;
+        let mut leased_stdin = false;
         let mut route_stream = None;
         let mut route_epoch = None;
         let mut route_expiry = None;
         while let Some(argument) = arguments.next() {
             match argument.as_str() {
+                "--admitted-stdin" if !admitted_stdin => admitted_stdin = true,
+                "--leased-stdin" if !admitted_stdin => {
+                    leased_stdin = true;
+                    admitted_stdin = true;
+                }
                 "--route-stream" => {
                     if route_stream.is_some() {
                         return Err("duplicate camera Route stream".into());
@@ -940,9 +1007,9 @@ impl Options {
             }
         };
         let route_binding = match (route_stream, route_epoch, route_expiry) {
-            (None, None, None) => None,
+            (None, None, None) if !admitted_stdin => None,
             (Some(stream), Some(epoch), Some(expires_at_ms))
-                if transport_mode == TransportMode::TrustedLanLab =>
+                if admitted_stdin || transport_mode == TransportMode::TrustedLanLab =>
             {
                 let binding = CameraRouteBinding {
                     stream,
@@ -965,6 +1032,7 @@ impl Options {
             publish_scope,
             reconnect_grace,
             route_binding,
+            leased_stdin,
         })
     }
 }
@@ -999,6 +1067,46 @@ fn is_trusted_lan_ipv4(address: Ipv4Addr) -> bool {
 #[cfg(all(test, windows))]
 mod tests {
     #[test]
+    fn only_host_framing_renews_the_camera_deadline() {
+        use std::{
+            io::Read,
+            sync::{
+                Arc,
+                atomic::{AtomicU64, Ordering},
+            },
+        };
+        let now = super::camera_wall_ms();
+        let deadline = now + 60_000;
+        let expiry = Arc::new(AtomicU64::new(deadline));
+        let framed =
+            |length: u32, end: u64| [length.to_le_bytes().as_slice(), &end.to_le_bytes()].concat();
+        let payload = framed(1, deadline + 999);
+        let mut bytes = framed(payload.len() as u32, deadline + 100);
+        bytes.extend_from_slice(&payload);
+        let mut data = super::LeasedInput {
+            input: bytes.as_slice(),
+            remaining: 0,
+            expiry: expiry.clone(),
+        };
+        let mut out = Vec::new();
+        data.read_to_end(&mut out).unwrap();
+        assert_eq!(out, payload);
+        assert_eq!(expiry.load(Ordering::Acquire), deadline + 100);
+        for (len, end) in [(0, deadline), (65537, deadline), (1, now)] {
+            let bytes = framed(len, end);
+            let mut data = super::LeasedInput {
+                input: bytes.as_slice(),
+                remaining: 0,
+                expiry: expiry.clone(),
+            };
+            assert_eq!(
+                data.read(&mut [0]).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidData
+            );
+        }
+    }
+
+    #[test]
     fn route_binding_requires_exact_stream_epoch_and_finite_deadline() {
         let stream = super::parse_stream_uuid("12345678-1234-1234-1234-123456789abc").unwrap();
         let binding = super::CameraRouteBinding {
@@ -1018,6 +1126,23 @@ mod tests {
             .is_err()
         );
         assert!(super::parse_stream_uuid("bad").is_err());
+        assert!(super::Options::parse_from(["--admitted-stdin".to_string()].into_iter()).is_err());
+        let expiry = (super::camera_wall_ms() + 60_000).to_string();
+        let args = [
+            "--admitted-stdin",
+            "--route-stream",
+            "12345678-1234-1234-1234-123456789abc",
+            "--route-epoch",
+            "7",
+            "--route-expires-at-ms",
+            expiry.as_str(),
+        ];
+        assert!(
+            super::Options::parse_from(args.into_iter().map(str::to_owned))
+                .unwrap()
+                .route_binding
+                .is_some()
+        );
         let args = vec![
             "--trusted-lan-bind".into(),
             "100.66.231.100".into(),
@@ -1098,7 +1223,9 @@ mod tests {
         assert_eq!(generated.descriptor.payload_bytes, 1_382_400);
         assert!(generated.descriptor.flags.discontinuity);
         assert!(!generated.descriptor.flags.end_of_stream);
-        generated.validate(&fixture_stream_spec()).unwrap();
+        generated
+            .validate(&capyio_windows_camera::fixture_stream_spec())
+            .unwrap();
     }
 
     #[test]

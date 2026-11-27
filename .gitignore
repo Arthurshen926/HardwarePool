@@ -57,3 +57,5 @@ drivers/windows-audio/sysvad/.vs/
 # Local agent state
 .codex/
 .agent-cache/
+/CapyIO_Codex_Master_Prompt.md
+/%SystemDrive%/

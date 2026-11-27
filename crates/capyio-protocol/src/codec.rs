@@ -57,6 +57,7 @@ pub struct ValidatedRouteCommand {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ValidatedRouteStatus {
+    pub manual_user_intent: bool,
     pub message_id: MessageId,
     pub session_id: SessionId,
     pub route: capyio_core::Route,
@@ -64,6 +65,131 @@ pub struct ValidatedRouteStatus {
     pub haptics_data: Option<HapticsDataOffer>,
     pub native_audio_data: Option<Box<crate::NativeAudioDataOffer>>,
     pub camera_data: Option<crate::CameraDataOffer>,
+    pub audio_level: Option<AudioLevel>,
+    pub audio_failure: Option<AudioFailure>,
+    pub audio_check: Option<crate::v1::AudioCheck>,
+}
+
+pub fn validate_audio_check(
+    check: &v1::AudioCheck,
+    route: &capyio_core::Route,
+) -> Result<(), ProtocolError> {
+    use capyio_core::{AuthorizationState, RouteState};
+    if route.profile != capyio_core::ProfileId::audio_frames_v1()
+        || route.epoch == 0
+        || !matches!(route.state, RouteState::Starting | RouteState::Active)
+        || !matches!(route.authorization, AuthorizationState::Authorized { expires_at_ms: Some(expiry) } if expiry > 0)
+        || check
+            .request_id
+            .parse::<MessageId>()
+            .map_or(true, |id| id.as_uuid().is_nil())
+        || !(1..=6).contains(&check.action)
+        || check.detail.len() > 512
+        || check.detail.chars().any(char::is_control)
+        || (check.action <= 2
+            && (check.capture_seen
+                || check.windows_received
+                || check.consumer_received
+                || check.signal_detected
+                || !check.detail.is_empty()))
+        || (check.signal_detected && !check.consumer_received)
+    {
+        return Err(ProtocolError::InvalidRouteControl("invalid audio check"));
+    }
+    Ok(())
+}
+
+pub fn encode_route_status_with_audio_check(
+    session_id: SessionId,
+    route: &capyio_core::Route,
+    check: &v1::AudioCheck,
+) -> Result<Vec<u8>, ProtocolError> {
+    validate_audio_check(check, route)?;
+    let mut envelope = decode_envelope(&encode_route_status(session_id, route)?)?;
+    if let Some(v1::envelope::Payload::RouteStatus(status)) = envelope.payload.as_mut() {
+        status.audio_check = Some(check.clone());
+    }
+    encode_envelope_checked(&envelope)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AudioFailure {
+    pub code: String,
+    pub message: String,
+}
+
+impl AudioFailure {
+    fn validate(&self, route: &capyio_core::Route) -> Result<(), ProtocolError> {
+        if route.profile != capyio_core::ProfileId::audio_frames_v1()
+            || !matches!(
+                route.state,
+                capyio_core::RouteState::Failed
+                    | capyio_core::RouteState::Offline
+                    | capyio_core::RouteState::Stopped
+            )
+            || self.code.is_empty()
+            || self.code.len() > 96
+            || !self
+                .code
+                .bytes()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_'))
+            || self.message.is_empty()
+            || self.message.len() > 1024
+            || self.message.chars().any(char::is_control)
+        {
+            return Err(ProtocolError::InvalidRouteControl("invalid audio failure"));
+        }
+        Ok(())
+    }
+}
+
+pub fn encode_route_status_with_audio_failure(
+    session_id: SessionId,
+    route: &capyio_core::Route,
+    failure: &AudioFailure,
+) -> Result<Vec<u8>, ProtocolError> {
+    failure.validate(route)?;
+    let mut envelope = decode_envelope(&encode_route_status(session_id, route)?)?;
+    if let Some(v1::envelope::Payload::RouteStatus(status)) = envelope.payload.as_mut() {
+        status.audio_failure = Some(v1::AudioFailure {
+            code: failure.code.clone(),
+            message: failure.message.clone(),
+        });
+    }
+    encode_envelope_checked(&envelope)
+}
+
+/// Source-capture summary, not delivered audio or a Route readiness signal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AudioLevel {
+    pub peak_permille: u16,
+    pub sequence: u64,
+}
+impl AudioLevel {
+    fn validate(self, route: &capyio_core::Route) -> Result<(), ProtocolError> {
+        if self.peak_permille > 1000
+            || self.sequence == 0
+            || route.profile != capyio_core::ProfileId::audio_frames_v1()
+            || !matches!(
+                route.state,
+                capyio_core::RouteState::Starting | capyio_core::RouteState::Active
+            )
+            || !matches!(route.authorization, capyio_core::AuthorizationState::Authorized { expires_at_ms: Some(expiry) } if expiry > 0)
+        {
+            return Err(ProtocolError::InvalidRouteControl(
+                "invalid audio level summary",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub fn encode_route_status_with_audio_level(
+    session_id: SessionId,
+    route: &capyio_core::Route,
+    level: AudioLevel,
+) -> Result<Vec<u8>, ProtocolError> {
+    encode_route_status_data(session_id, route, None, None, None, None, Some(level))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -81,12 +207,17 @@ pub struct HapticsDataOffer {
 impl HapticsDataOffer {
     fn validate(self, route: &capyio_core::Route) -> Result<(), ProtocolError> {
         use capyio_core::{AuthorizationState, RouteBackend, RouteState};
-        if self.port == 0 || self.stream_id.as_uuid().is_nil() || route.epoch == 0
+        if self.port == 0
+            || self.stream_id.as_uuid().is_nil()
+            || route.epoch == 0
             || route.profile != capyio_core::ProfileId::haptics_feedback_v1()
             || route.backend != RouteBackend::AdapterManaged
             || !matches!(route.state, RouteState::Starting | RouteState::Active)
-            || !matches!(route.authorization, AuthorizationState::Authorized { expires_at_ms: Some(expiry) } if expiry > 0) {
-            return Err(ProtocolError::InvalidRouteControl("invalid haptics data offer"));
+            || !matches!(route.authorization, AuthorizationState::Authorized { expires_at_ms: Some(expiry) } if expiry > 0)
+        {
+            return Err(ProtocolError::InvalidRouteControl(
+                "invalid haptics data offer",
+            ));
         }
         Ok(())
     }
@@ -359,18 +490,52 @@ pub fn encode_route_status(
     encode_route_status_with_touchpad_data(session_id, route, None)
 }
 
+fn validate_manual_proposal(route: &capyio_core::Route) -> Result<(), ProtocolError> {
+    if route.state != capyio_core::RouteState::Draft
+        || route.epoch != 0
+        || route.authorization != capyio_core::AuthorizationState::Pending
+    {
+        return Err(ProtocolError::InvalidRouteControl(
+            "manual intent requires a fresh pending proposal",
+        ));
+    }
+    Ok(())
+}
+
+pub fn encode_manual_route_proposal(
+    session_id: SessionId,
+    route: &capyio_core::Route,
+) -> Result<Vec<u8>, ProtocolError> {
+    validate_manual_proposal(route)?;
+    if route.session_id != session_id {
+        return Err(ProtocolError::InvalidRouteControl(
+            "Route belongs to another Session",
+        ));
+    }
+    encode_envelope_checked(&new_envelope(
+        Some(session_id),
+        v1::envelope::Payload::RouteStatus(Box::new(v1::RouteStatus {
+            route: Some(route.try_into()?),
+            manual_user_intent: true,
+            ..Default::default()
+        })),
+    ))
+}
+
 pub fn encode_route_status_with_touchpad_data(
     session_id: SessionId,
     route: &capyio_core::Route,
     touchpad_data: Option<TouchpadDataOffer>,
 ) -> Result<Vec<u8>, ProtocolError> {
-    encode_route_status_data(session_id, route, touchpad_data, None, None, None)
+    encode_route_status_data(session_id, route, touchpad_data, None, None, None, None)
 }
 
 pub fn encode_route_status_with_haptics_data(
-    session_id: SessionId, route: &capyio_core::Route, offer: HapticsDataOffer,
+    session_id: SessionId,
+    route: &capyio_core::Route,
+    offer: HapticsDataOffer,
 ) -> Result<Vec<u8>, ProtocolError> {
-    encode_route_status_data(session_id, route, None, None, Some(offer), None)
+    encode_route_status_data(session_id, route, None, None, Some(offer), None, None)
 }
 
 pub fn encode_route_status_with_native_audio_data(
@@ -378,11 +543,15 @@ pub fn encode_route_status_with_native_audio_data(
     route: &capyio_core::Route,
     offer: crate::NativeAudioDataOffer,
 ) -> Result<Vec<u8>, ProtocolError> {
-    encode_route_status_data(session_id, route, None, Some(offer), None, None)
+    encode_route_status_data(session_id, route, None, Some(offer), None, None, None)
 }
 
-pub fn encode_route_status_with_camera_data(session_id: SessionId, route: &capyio_core::Route, offer: crate::CameraDataOffer) -> Result<Vec<u8>, ProtocolError> {
-    encode_route_status_data(session_id, route, None, None, None, Some(offer))
+pub fn encode_route_status_with_camera_data(
+    session_id: SessionId,
+    route: &capyio_core::Route,
+    offer: crate::CameraDataOffer,
+) -> Result<Vec<u8>, ProtocolError> {
+    encode_route_status_data(session_id, route, None, None, None, Some(offer), None)
 }
 
 fn encode_route_status_data(
@@ -392,6 +561,7 @@ fn encode_route_status_data(
     native_audio_data: Option<crate::NativeAudioDataOffer>,
     haptics_data: Option<HapticsDataOffer>,
     camera_data: Option<crate::CameraDataOffer>,
+    audio_level: Option<AudioLevel>,
 ) -> Result<Vec<u8>, ProtocolError> {
     if route.session_id != session_id {
         return Err(ProtocolError::InvalidRouteControl(
@@ -404,20 +574,39 @@ fn encode_route_status_data(
     if let Some(offer) = native_audio_data {
         offer.validate(route)?;
     }
-    if let Some(offer) = haptics_data { offer.validate(route)?; }
-    if let Some(offer) = camera_data { offer.validate(route)?; }
+    if let Some(offer) = haptics_data {
+        offer.validate(route)?;
+    }
+    if let Some(offer) = camera_data {
+        offer.validate(route)?;
+    }
+    if let Some(level) = audio_level {
+        level.validate(route)?;
+    }
     let envelope = new_envelope(
         Some(session_id),
         v1::envelope::Payload::RouteStatus(Box::new(v1::RouteStatus {
             route: Some(route.try_into()?),
+            manual_user_intent: false,
+            audio_failure: None,
+            audio_check: None,
+            audio_level: audio_level.map(|l| v1::AudioLevel {
+                peak_permille: l.peak_permille.into(),
+                sequence: l.sequence,
+            }),
             touchpad_data: touchpad_data.map(|offer| v1::TouchpadDataOffer {
                 port: u32::from(offer.port),
                 stream_id: offer.stream_id.to_string(),
             }),
             native_audio_data: native_audio_data.map(crate::NativeAudioDataOffer::to_wire),
-            camera_data: camera_data.map(|offer| v1::CameraDataOffer { port: u32::from(offer.port), stream_id: offer.stream_id.to_string() }),
+            camera_data: camera_data.map(|offer| v1::CameraDataOffer {
+                hevc: offer.hevc,
+                port: u32::from(offer.port),
+                stream_id: offer.stream_id.to_string(),
+            }),
             haptics_data: haptics_data.map(|offer| v1::HapticsDataOffer {
-                port: u32::from(offer.port), stream_id: offer.stream_id.to_string(),
+                port: u32::from(offer.port),
+                stream_id: offer.stream_id.to_string(),
             }),
         })),
     );
@@ -444,30 +633,72 @@ pub fn decode_route_status(bytes: &[u8]) -> Result<ValidatedRouteStatus, Protoco
             "Route belongs to another Session",
         ));
     }
-    if [status.touchpad_data.is_some(), status.native_audio_data.is_some(), status.haptics_data.is_some(), status.camera_data.is_some()]
-        .into_iter().filter(|present| *present).count() > 1 {
+    if status.manual_user_intent {
+        validate_manual_proposal(&route)?;
+    }
+    if [
+        status.touchpad_data.is_some(),
+        status.native_audio_data.is_some(),
+        status.haptics_data.is_some(),
+        status.camera_data.is_some(),
+    ]
+    .into_iter()
+    .filter(|present| *present)
+    .count()
+        > 1
+    {
         return Err(ProtocolError::InvalidRouteControl(
             "conflicting data offers",
         ));
     }
+    let audio_level = status
+        .audio_level
+        .map(|l| {
+            let level = AudioLevel {
+                peak_permille: l.peak_permille.try_into().map_err(|_| {
+                    ProtocolError::InvalidRouteControl("audio level exceeds bounds")
+                })?,
+                sequence: l.sequence,
+            };
+            level.validate(&route)?;
+            Ok::<_, ProtocolError>(level)
+        })
+        .transpose()?;
     let native_audio_data = status
         .native_audio_data
         .map(|offer| crate::NativeAudioDataOffer::from_wire(offer, &route))
         .transpose()?;
-    let camera_data = status.camera_data.map(|wire| {
-        let offer = crate::CameraDataOffer { port: wire.port.try_into().map_err(|_| ProtocolError::InvalidRouteControl("invalid camera port"))?, stream_id: wire.stream_id.parse().map_err(|_| ProtocolError::InvalidRouteControl("invalid camera Stream ID"))? };
-        offer.validate(&route)?;
-        Ok::<_, ProtocolError>(offer)
-    }).transpose()?;
-    let haptics_data = status.haptics_data.map(|offer| {
-        let offer = HapticsDataOffer {
-            port: u16::try_from(offer.port).map_err(|_| ProtocolError::InvalidRouteControl("invalid haptics port"))?,
-            stream_id: capyio_core::StreamId::from_str(&offer.stream_id)
-                .map_err(|_| ProtocolError::InvalidRouteControl("invalid haptics Stream ID"))?,
-        };
-        offer.validate(&route)?;
-        Ok::<_, ProtocolError>(offer)
-    }).transpose()?;
+    let camera_data = status
+        .camera_data
+        .map(|wire| {
+            let offer = crate::CameraDataOffer {
+                hevc: wire.hevc,
+                port: wire
+                    .port
+                    .try_into()
+                    .map_err(|_| ProtocolError::InvalidRouteControl("invalid camera port"))?,
+                stream_id: wire
+                    .stream_id
+                    .parse()
+                    .map_err(|_| ProtocolError::InvalidRouteControl("invalid camera Stream ID"))?,
+            };
+            offer.validate(&route)?;
+            Ok::<_, ProtocolError>(offer)
+        })
+        .transpose()?;
+    let haptics_data = status
+        .haptics_data
+        .map(|offer| {
+            let offer = HapticsDataOffer {
+                port: u16::try_from(offer.port)
+                    .map_err(|_| ProtocolError::InvalidRouteControl("invalid haptics port"))?,
+                stream_id: capyio_core::StreamId::from_str(&offer.stream_id)
+                    .map_err(|_| ProtocolError::InvalidRouteControl("invalid haptics Stream ID"))?,
+            };
+            offer.validate(&route)?;
+            Ok::<_, ProtocolError>(offer)
+        })
+        .transpose()?;
     let touchpad_data = status
         .touchpad_data
         .map(|offer| {
@@ -483,7 +714,23 @@ pub fn decode_route_status(bytes: &[u8]) -> Result<ValidatedRouteStatus, Protoco
             Ok::<_, ProtocolError>(offer)
         })
         .transpose()?;
+    if let Some(check) = &status.audio_check {
+        validate_audio_check(check, &route)?;
+    }
+    let audio_check = status.audio_check;
+    let audio_failure = status
+        .audio_failure
+        .map(|failure| {
+            let failure = AudioFailure {
+                code: failure.code,
+                message: failure.message,
+            };
+            failure.validate(&route)?;
+            Ok::<_, ProtocolError>(failure)
+        })
+        .transpose()?;
     Ok(ValidatedRouteStatus {
+        manual_user_intent: status.manual_user_intent,
         message_id,
         session_id,
         route,
@@ -491,6 +738,9 @@ pub fn decode_route_status(bytes: &[u8]) -> Result<ValidatedRouteStatus, Protoco
         haptics_data,
         native_audio_data: native_audio_data.map(Box::new),
         camera_data,
+        audio_level,
+        audio_failure,
+        audio_check,
     })
 }
 
@@ -963,6 +1213,37 @@ mod tests {
         assert_eq!(command.action, RouteCommandAction::Start);
     }
 
+    #[test]
+    fn only_explicit_fresh_proposals_carry_manual_intent() {
+        let lab = DemoLab::new().unwrap();
+        let mut route = lab
+            .runtime
+            .route(lab.routes.phone_microphone_to_windows)
+            .unwrap()
+            .clone();
+        route.state = capyio_core::RouteState::Draft;
+        route.epoch = 0;
+        route.authorization = capyio_core::AuthorizationState::Pending;
+        assert!(
+            !decode_route_status(&encode_route_status(lab.session_id, &route).unwrap())
+                .unwrap()
+                .manual_user_intent
+        );
+        assert!(
+            decode_route_status(&encode_manual_route_proposal(lab.session_id, &route).unwrap())
+                .unwrap()
+                .manual_user_intent
+        );
+        route.epoch = 1;
+        assert!(encode_manual_route_proposal(lab.session_id, &route).is_err());
+        let mut envelope =
+            decode_envelope(&encode_route_status(lab.session_id, &route).unwrap()).unwrap();
+        let Some(v1::envelope::Payload::RouteStatus(status)) = &mut envelope.payload else {
+            unreachable!()
+        };
+        status.manual_user_intent = true;
+        assert!(decode_route_status(&encode_envelope(&envelope)).is_err());
+    }
     #[test]
     fn touchpad_offer_is_only_endpoint_metadata_for_a_finitely_authorized_route() {
         use capyio_core::{AuthorizationState, ProfileId, RouteBackend, RouteState, StreamId};

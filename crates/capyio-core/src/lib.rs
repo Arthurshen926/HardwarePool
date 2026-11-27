@@ -12,6 +12,7 @@ pub mod ids;
 pub mod problem;
 pub mod route;
 pub mod session;
+pub mod workstation;
 
 pub use capability::{
     AdapterDeploymentMode, AdapterHealth, AdapterInstanceDescriptor, AdapterState, Availability,

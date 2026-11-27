@@ -24,26 +24,50 @@ mod tests {
 
     #[test]
     fn camera_source_requires_its_own_consent_and_lease() {
-        let android=capyio_testkit::android_node();
-        let mut windows=capyio_testkit::windows_node();
-        let cap=android.capabilities.values().find(|c|c.class==CapabilityClass::Camera).unwrap();
-        let port=cap.ports.values().next().unwrap();
-        let source=PortRef{node_id:android.id,capability_id:cap.id,port_id:port.id};
-        let sink_cap=windows.capabilities.values_mut().next().unwrap();
-        sink_cap.class=CapabilityClass::Camera;
-        let sink_port=sink_cap.ports.values_mut().next().unwrap();
-        sink_port.direction=PortDirection::Sink;
-        sink_port.profile=port.profile.clone();sink_port.formats=port.formats.clone();
-        sink_port.qos_modes=port.qos_modes.clone();sink_port.interoperability_mode=port.interoperability_mode;
-        let sink=PortRef{node_id:windows.id,capability_id:sink_cap.id,port_id:sink_port.id};
-        let mut runtime=NodeRuntime::new(android).unwrap();runtime.register_peer(windows,true).unwrap();
-        let session=runtime.open_session(sink.node_id).unwrap();
-        let id=runtime.create_route(session,source,sink,RouteBackend::CapyDataPlane).unwrap();
-        let mut gate=TouchpadConsentGate::default();gate.enqueue(&mut runtime,id,100).unwrap();
-        assert_eq!(gate.requests(&mut runtime,101)[0].resource_kind,"camera");
-        assert!(runtime.acquire_route_port_lease(id,source,1000,101).is_err());
-        gate.resolve(&mut runtime,id,true,102).unwrap();
-        runtime.acquire_route_port_lease(id,source,1000,103).unwrap();
+        let android = capyio_testkit::android_node();
+        let mut windows = capyio_testkit::windows_node();
+        let cap = android
+            .capabilities
+            .values()
+            .find(|c| c.class == CapabilityClass::Camera)
+            .unwrap();
+        let port = cap.ports.values().next().unwrap();
+        let source = PortRef {
+            node_id: android.id,
+            capability_id: cap.id,
+            port_id: port.id,
+        };
+        let sink_cap = windows.capabilities.values_mut().next().unwrap();
+        sink_cap.class = CapabilityClass::Camera;
+        let sink_port = sink_cap.ports.values_mut().next().unwrap();
+        sink_port.direction = PortDirection::Sink;
+        sink_port.profile = port.profile.clone();
+        sink_port.formats = port.formats.clone();
+        sink_port.qos_modes = port.qos_modes.clone();
+        sink_port.interoperability_mode = port.interoperability_mode;
+        let sink = PortRef {
+            node_id: windows.id,
+            capability_id: sink_cap.id,
+            port_id: sink_port.id,
+        };
+        let mut runtime = NodeRuntime::new(android).unwrap();
+        runtime.register_peer(windows, true).unwrap();
+        let session = runtime.open_session(sink.node_id).unwrap();
+        let id = runtime
+            .create_route(session, source, sink, RouteBackend::CapyDataPlane)
+            .unwrap();
+        let mut gate = TouchpadConsentGate::default();
+        gate.enqueue(&mut runtime, id, 100).unwrap();
+        assert_eq!(gate.requests(&mut runtime, 101)[0].resource_kind, "camera");
+        assert!(
+            runtime
+                .acquire_route_port_lease(id, source, 1000, 101)
+                .is_err()
+        );
+        gate.resolve(&mut runtime, id, true, 102).unwrap();
+        runtime
+            .acquire_route_port_lease(id, source, 1000, 103)
+            .unwrap();
     }
 
     fn setup_haptics() -> (NodeRuntime, RouteId) {
@@ -146,10 +170,24 @@ mod tests {
         if class == CapabilityClass::Gamepad {
             // The shared historical fixture projects IMU only. Supply a test-only
             // compatible controls Sink, not a production Windows catalog claim.
-            let source = android.capabilities.values().find(|cap| cap.class == class)
-                .unwrap().ports.values().next().unwrap();
-            let sink = windows.capabilities.values_mut().find(|cap| cap.class == class)
-                .unwrap().ports.values_mut().next().unwrap();
+            let source = android
+                .capabilities
+                .values()
+                .find(|cap| cap.class == class)
+                .unwrap()
+                .ports
+                .values()
+                .next()
+                .unwrap();
+            let sink = windows
+                .capabilities
+                .values_mut()
+                .find(|cap| cap.class == class)
+                .unwrap()
+                .ports
+                .values_mut()
+                .next()
+                .unwrap();
             sink.profile = source.profile.clone();
             sink.formats = source.formats.clone();
             sink.qos_modes = source.qos_modes.clone();
@@ -159,16 +197,34 @@ mod tests {
             let cap = node
                 .capabilities
                 .values()
-                .find(|c| c.class == class && c.ports.values().any(|port| port.profile == if class == CapabilityClass::Gamepad {
-                    ProfileId::gamepad_state_v1()
-                } else { ProfileId::touchpad_frames_v1() }))
+                .find(|c| {
+                    c.class == class
+                        && c.ports.values().any(|port| {
+                            port.profile
+                                == if class == CapabilityClass::Gamepad {
+                                    ProfileId::gamepad_state_v1()
+                                } else {
+                                    ProfileId::touchpad_frames_v1()
+                                }
+                        })
+                })
                 .unwrap();
             PortRef {
                 node_id: node.id,
                 capability_id: cap.id,
-                port_id: cap.ports.values().find(|port| port.profile == if class == CapabilityClass::Gamepad {
-                    ProfileId::gamepad_state_v1()
-                } else { ProfileId::touchpad_frames_v1() }).unwrap().id,
+                port_id: cap
+                    .ports
+                    .values()
+                    .find(|port| {
+                        port.profile
+                            == if class == CapabilityClass::Gamepad {
+                                ProfileId::gamepad_state_v1()
+                            } else {
+                                ProfileId::touchpad_frames_v1()
+                            }
+                    })
+                    .unwrap()
+                    .id,
             }
         };
         let source = endpoint(&android);
@@ -192,15 +248,29 @@ mod tests {
         gate.enqueue(&mut runtime, id, 100).unwrap();
         let requests = gate.requests(&mut runtime, 101);
         assert_eq!(requests[0].resource_kind, "gamepad");
-        assert_eq!(requests[0].capability_id, route.source.capability_id.to_string());
-        assert!(runtime.acquire_route_port_lease(id, route.source, 1000, 101).is_err());
+        assert_eq!(
+            requests[0].capability_id,
+            route.source.capability_id.to_string()
+        );
+        assert!(
+            runtime
+                .acquire_route_port_lease(id, route.source, 1000, 101)
+                .is_err()
+        );
         gate.resolve(&mut runtime, id, true, 102).unwrap();
-        runtime.acquire_route_port_lease(id, route.source, 1000, 103).unwrap();
+        runtime
+            .acquire_route_port_lease(id, route.source, 1000, 103)
+            .unwrap();
         assert_eq!(runtime.route(id).unwrap().state, RouteState::Draft);
-        let second = runtime.create_route(route.session_id, route.source, route.sink, route.backend).unwrap();
+        let second = runtime
+            .create_route(route.session_id, route.source, route.sink, route.backend)
+            .unwrap();
         gate.enqueue(&mut runtime, second, 104).unwrap();
         gate.resolve(&mut runtime, second, false, 105).unwrap();
-        assert_eq!(runtime.route(second).unwrap().authorization, AuthorizationState::Denied);
+        assert_eq!(
+            runtime.route(second).unwrap().authorization,
+            AuthorizationState::Denied
+        );
     }
 
     #[test]
@@ -209,11 +279,14 @@ mod tests {
             let (mut runtime, id) = setup();
             let mut gate = TouchpadConsentGate::default();
             gate.enqueue(&mut runtime, id, 100).unwrap();
-            gate.resolve_bounded(&mut runtime, id, true, 100, Some(peer_deadline)).unwrap();
-            assert_eq!(runtime.route(id).unwrap().authorization,
+            gate.resolve_bounded(&mut runtime, id, true, 100, Some(peer_deadline))
+                .unwrap();
+            assert_eq!(
+                runtime.route(id).unwrap().authorization,
                 AuthorizationState::Authorized {
                     expires_at_ms: Some(peer_deadline.min(100 + GRANT_TTL_MS)),
-                });
+                }
+            );
         }
     }
 
@@ -222,8 +295,14 @@ mod tests {
         let (mut runtime, id) = setup();
         let mut gate = TouchpadConsentGate::default();
         gate.enqueue(&mut runtime, id, 100).unwrap();
-        assert!(gate.resolve_bounded(&mut runtime, id, true, 101, Some(101)).is_err());
-        assert_eq!(runtime.route(id).unwrap().authorization, AuthorizationState::Pending);
+        assert!(
+            gate.resolve_bounded(&mut runtime, id, true, 101, Some(101))
+                .is_err()
+        );
+        assert_eq!(
+            runtime.route(id).unwrap().authorization,
+            AuthorizationState::Pending
+        );
     }
 
     #[test]
@@ -349,15 +428,41 @@ pub(crate) fn is_local_touchpad(runtime: &NodeRuntime, route: &Route) -> bool {
 fn consent_port(runtime: &NodeRuntime, route: &Route) -> Option<PortRef> {
     let snapshot = runtime.snapshot();
     for (endpoint, class, direction, profile) in [
-        (route.source, CapabilityClass::Microphone, PortDirection::Source, ProfileId::audio_frames_v1()),
-        (route.sink, CapabilityClass::Speaker, PortDirection::Sink, ProfileId::audio_frames_v1()),
-        (route.sink, CapabilityClass::Display, PortDirection::Sink, ProfileId::video_frames_v1()),
-        (route.source, CapabilityClass::Camera, PortDirection::Source, ProfileId::video_frames_v1()),
+        (
+            route.source,
+            CapabilityClass::Microphone,
+            PortDirection::Source,
+            ProfileId::audio_frames_v1(),
+        ),
+        (
+            route.sink,
+            CapabilityClass::Speaker,
+            PortDirection::Sink,
+            ProfileId::audio_frames_v1(),
+        ),
+        (
+            route.sink,
+            CapabilityClass::Display,
+            PortDirection::Sink,
+            ProfileId::video_frames_v1(),
+        ),
+        (
+            route.source,
+            CapabilityClass::Camera,
+            PortDirection::Source,
+            ProfileId::video_frames_v1(),
+        ),
         (
             route.source,
             CapabilityClass::Touchpad,
             PortDirection::Source,
             ProfileId::touchpad_frames_v1(),
+        ),
+        (
+            route.source,
+            CapabilityClass::Imu,
+            PortDirection::Source,
+            ProfileId::imu_samples_v1(),
         ),
         (
             route.source,
@@ -481,6 +586,8 @@ impl TouchpadConsentGate {
                         "display"
                     } else if capability.class == CapabilityClass::Camera {
                         "camera"
+                    } else if capability.class == CapabilityClass::Imu {
+                        "imu"
                     } else if capability.class == CapabilityClass::Gamepad {
                         "gamepad"
                     } else {
@@ -522,11 +629,25 @@ impl TouchpadConsentGate {
                 return Err("peer resource grant expired".into());
             }
             // Independent owner policy must be established before granting authority.
+            let port =
+                consent_port(runtime, &route).ok_or("local consent endpoint is unavailable")?;
+            let mixer = route.profile == capyio_core::ProfileId::audio_frames_v1()
+                && port == route.sink
+                && runtime
+                    .snapshot()
+                    .local_node
+                    .capabilities
+                    .get(&port.capability_id)
+                    .is_some_and(|c| c.class == CapabilityClass::Speaker);
+            let policy = if mixer {
+                PortLeasePolicy::Shared {
+                    max_routes: capyio_audio::mixer::MIXER_INPUTS as u16,
+                }
+            } else {
+                PortLeasePolicy::Exclusive
+            };
             runtime
-                .set_local_port_lease_policy(
-                    consent_port(runtime, &route).ok_or("local consent endpoint is unavailable")?,
-                    PortLeasePolicy::Exclusive,
-                )
+                .set_local_port_lease_policy(port, policy)
                 .map_err(|e| e.to_string())?;
             runtime
                 .authorize_route(route_id, Some(deadline))

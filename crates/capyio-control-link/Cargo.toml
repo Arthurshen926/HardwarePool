@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+capyio-transport = { path = "../capyio-transport" }
 capyio-core = { path = "../capyio-core" }
 capyio-protocol = { path = "../capyio-protocol" }
 capyio-runtime = { path = "../capyio-runtime" }
@@ -16,5 +17,9 @@ capyio-control-tls = { path = "../capyio-control-tls" }
 thiserror.workspace = true
 
 [dev-dependencies]
+capyio-control-credentials = { path = "../capyio-control-credentials" }
+capyio-pairing = { path = "../capyio-pairing" }
+serde.workspace = true
+serde_json.workspace = true
 capyio-testkit = { path = "../capyio-testkit" }
 rcgen = { version = "=0.14.5", default-features = false, features = ["ring"] }

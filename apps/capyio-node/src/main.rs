@@ -12,10 +12,10 @@ use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
 #[command(name = "capyio-node")]
-#[command(about = "CapyIO bootstrap headless node and deterministic demo")]
+#[command(about = "CapyIO diagnostic CLI and deterministic test fixtures")]
 struct Cli {
     #[command(subcommand)]
-    command: Option<Command>,
+    command: Command,
 }
 
 #[derive(Debug, Subcommand)]
@@ -42,7 +42,7 @@ fn main() -> anyhow::Result<()> {
         .init();
 
     let cli = Cli::parse();
-    match cli.command.unwrap_or(Command::Demo) {
+    match cli.command {
         Command::Demo => run_demo(),
         Command::Snapshot => print_snapshot(),
         Command::ProtocolRoundtrip => protocol_roundtrip(),
@@ -52,6 +52,7 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn run_demo() -> anyhow::Result<()> {
+    eprintln!("CapyIO testkit fixture: four mock Routes");
     let mut lab = DemoLab::new().context("create deterministic lab")?;
     for (index, route_id) in lab.routes.all().into_iter().enumerate() {
         tracing::info!(%route_id, "activating deterministic Route");

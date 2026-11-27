@@ -25,7 +25,10 @@ impl NativeAudioPreset {
     }
 
     pub const fn channels(self) -> u8 {
-        match self { Self::PcmS16le48000Mono => 1, Self::PcmS16le48000Stereo => 2 }
+        match self {
+            Self::PcmS16le48000Mono => 1,
+            Self::PcmS16le48000Stereo => 2,
+        }
     }
 }
 
@@ -33,6 +36,8 @@ impl NativeAudioPreset {
 /// Receiving this value grants neither permission nor transport security.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeAudioDataOffer {
+    pub adaptive_opus: bool,
+    pub hifi_opus: bool,
     pub port: u16,
     pub stream_id: StreamId,
     pub endpoint: NativeAudioEndpoint,
@@ -48,7 +53,8 @@ impl NativeAudioDataOffer {
     }
 
     pub(crate) fn validate(self, route: &Route) -> Result<(), ProtocolError> {
-        if self.port == 0
+        if (self.hifi_opus && !self.adaptive_opus)
+            || self.port == 0
             || self.stream_id.as_uuid().is_nil()
             || route.epoch == 0
             || route.epoch > i32::MAX as u64
@@ -79,6 +85,8 @@ impl NativeAudioDataOffer {
                 NativeAudioPreset::PcmS16le48000Stereo => 2,
             },
             transport: 1,
+            adaptive_opus: self.adaptive_opus,
+            hifi_opus: self.hifi_opus,
         }
     }
 
@@ -92,10 +100,16 @@ impl NativeAudioDataOffer {
             ));
         }
         let offer = Self {
+            adaptive_opus: value.adaptive_opus,
+            hifi_opus: value.hifi_opus,
             preset: match value.preset {
                 1 => NativeAudioPreset::PcmS16le48000Mono,
                 2 => NativeAudioPreset::PcmS16le48000Stereo,
-                _ => return Err(ProtocolError::InvalidRouteControl("unsupported native audio preset")),
+                _ => {
+                    return Err(ProtocolError::InvalidRouteControl(
+                        "unsupported native audio preset",
+                    ));
+                }
             },
             port: value
                 .port

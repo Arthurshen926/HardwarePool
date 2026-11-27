@@ -18,6 +18,7 @@ const FILE_ANY_ACCESS: u32 = 0;
 
 pub const IOCTL_SUDOVDA_ADD_VIRTUAL_DISPLAY: u32 = ctl_code(0x800);
 pub const IOCTL_SUDOVDA_REMOVE_VIRTUAL_DISPLAY: u32 = ctl_code(0x801);
+pub const IOCTL_SUDOVDA_GET_WATCHDOG: u32 = ctl_code(0x803);
 pub const IOCTL_SUDOVDA_DRIVER_PING: u32 = ctl_code(0x888);
 pub const IOCTL_SUDOVDA_GET_PROTOCOL_VERSION: u32 = ctl_code(0x8ff);
 
@@ -71,7 +72,7 @@ impl TryFrom<IddMonitorConnectRequest> for SudoVdaAddRequest {
     fn try_from(request: IddMonitorConnectRequest) -> Result<Self, Self::Error> {
         request
             .preferred_mode
-            .validate()
+            .validate_desktop()
             .map_err(|_| SudoVdaControlError::InvalidMode)?;
         if !request.preferred_mode.refresh_millihz.is_multiple_of(1000) {
             return Err(SudoVdaControlError::FractionalRefreshUnsupported);
@@ -227,6 +228,25 @@ mod tests {
                 0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
                 0xee, 0xff
             ]
+        );
+    }
+
+    #[test]
+    fn portrait_uses_landscape_limits_without_widening_the_idd_mapping() {
+        let mode = IddMonitorMode {
+            width: 1600,
+            height: 2560,
+            refresh_millihz: 120_000,
+        };
+        assert!(mode.validate().is_err());
+        let request = SudoVdaAddRequest::try_from(IddMonitorConnectRequest {
+            identity: identity(),
+            preferred_mode: mode,
+        })
+        .unwrap();
+        assert_eq!(
+            (request.width, request.height, request.refresh_hz),
+            (1600, 2560, 120)
         );
     }
 

@@ -1,7 +1,7 @@
 //! Reverse actuator Route: projection feedback Source -> paired Android Sink.
 use super::*;
 use capyio_control_tls::{
-    ControlTlsBinding,
+    ControlTlsEndpoint,
     haptics::{HapticsRecord, HapticsTlsBinding, HapticsTlsChannel, HapticsTlsStopHandle},
 };
 use capyio_core::{
@@ -61,7 +61,10 @@ pub(super) fn install_catalog(runtime: &mut NodeRuntime) -> Result<(), String> {
                 class: CapabilityClass::Haptics,
                 availability: Availability::Available,
                 permission_requirement: PermissionRequirement::None,
-                metadata: BTreeMap::from([("transport".into(), "capyio-haptics/1 mTLS".into())]),
+                metadata: BTreeMap::from([(
+                    "transport".into(),
+                    "capyio.haptics.feedback/1 CDP1".into(),
+                )]),
                 ports: BTreeMap::from([(port_id, port)]),
             }],
         )
@@ -129,9 +132,9 @@ fn exchange(channel: &mut HapticsTlsChannel, record: HapticsRecord) -> Result<()
 }
 pub(super) fn start(
     node: Arc<Mutex<DesktopNodeState>>,
-    lab: Arc<Mutex<GamepadLab>>,
+    lab: Arc<Mutex<ControllerReceiver>>,
     dial: &ResolvedControlDial,
-    session: ControlTlsBinding,
+    link: &mut CatalogControlLink,
     remote: Route,
     offer: capyio_protocol::HapticsDataOffer,
 ) -> Result<HapticsDataWorker, String> {
@@ -140,6 +143,12 @@ pub(super) fn start(
     {
         return Err("振动数据端点与已配对设备不匹配".into());
     }
+    let input_route = lab
+        .lock()
+        .map_err(|_| "gamepad lock poisoned")?
+        .workflow
+        .route()
+        .ok_or("handheld input Route stopped")?;
     if lab
         .lock()
         .map_err(|_| "gamepad lock poisoned")?
@@ -149,7 +158,7 @@ pub(super) fn start(
         return Err("请先启动 DS4 或 Xbox 手柄".into());
     }
     let now = unix_now_ms()?;
-    let binding = HapticsTlsBinding::from_route(session, &remote, offer.stream_id, now)
+    let binding = HapticsTlsBinding::from_route(link.tls_binding(), &remote, offer.stream_id, now)
         .map_err(|e| e.to_string())?;
     {
         let mut node = node.lock().map_err(|_| "Node state lock poisoned")?;
@@ -180,17 +189,20 @@ pub(super) fn start(
             .map_err(|e| e.to_string())?;
     }
     validate(&node, binding)?;
-    let credential = dial
-        .store
-        .load_control_credential(&dial.candidate.credential_handle)
+    let media = link
+        .accept_stream(
+            &remote,
+            offer.stream_id,
+            capyio_control_link::media::Delivery::OrderedReliable,
+            now,
+        )
         .map_err(|e| e.to_string())?;
-    let mut channel = HapticsTlsChannel::connect(
+    let mut channel = HapticsTlsChannel::connect_cdp(
         ControlTlsEndpoint {
             address: SocketAddr::new(dial.candidate.endpoint.ip(), offer.port),
             io_timeout: Duration::from_secs(2),
         },
-        &dial.candidate.server_name,
-        ControlTlsClientIdentity::from_bundle(dial.candidate.peer_certificate_sha256, credential),
+        media,
         binding,
     )
     .map_err(|e| e.to_string())?;
@@ -208,10 +220,13 @@ pub(super) fn start(
             let result = (|| {
                 for sequence in 1..u64::MAX {
                     validate(&node, binding)?;
-                    let motors = lab
-                        .lock()
-                        .map_err(|_| "gamepad lock poisoned")?
-                        .feedback_motors();
+                    let motors = {
+                        let lab = lab.lock().map_err(|_| "gamepad lock poisoned")?;
+                        (lab.workflow.route() == Some(input_route)
+                            && lab.workflow.peer() == Some(binding.sink.node_id))
+                        .then(|| lab.feedback_motors())
+                        .flatten()
+                    };
                     let record = match motors {
                         Some([small, large]) if small != 0 || large != 0 => HapticsRecord::Rumble {
                             sequence,

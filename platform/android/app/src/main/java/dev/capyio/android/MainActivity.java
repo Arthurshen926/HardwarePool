@@ -4,12 +4,16 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.ServiceConnection;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.database.ContentObserver;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -18,6 +22,7 @@ import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.provider.Settings;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.graphics.Rect;
@@ -30,6 +35,7 @@ import android.widget.Button;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import dev.capyio.android.input.CapyAccessibilityKvmService;
 import dev.capyio.android.contract.ActualAudioFormat;
 import dev.capyio.android.contract.AudioCapabilityKind;
 import dev.capyio.android.contract.AudioCapabilitySnapshot;
@@ -49,11 +55,11 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_AUDIO_PERMISSIONS = 8101;
     private static final int REQUEST_CAMERA_PERMISSIONS = 8102;
     private static final int REQUEST_CONNECTED_DEVICE_NOTIFICATION = 8103;
-    private static final int REQUEST_DISPLAY_PROVISIONING = 8104;
-    private static final int REQUEST_PAIRING_INVITATION = 8105;
     private static final long REFRESH_INTERVAL_MILLIS = 250;
     private static final String TOUCHPAD_HAPTIC_PREFS = "touchpad_haptics";
     private static final String TOUCHPAD_HAPTIC_STRENGTH = "strength";
+    private static final String UI_PREFS = "capyio-ui";
+    private static final String SCREEN_ORIENTATION_KEY = "screen-orientation";
     private static final String SHARED_UI_URL = AndroidAssetWebViewClient.ORIGIN
             + "/capyio-ui/index.html?view=quick";
 
@@ -64,11 +70,57 @@ public final class MainActivity extends Activity {
         renderLatest();
     };
 
+    private final Runnable displayWake = new Runnable() {
+        @Override public void run() {
+            AudioNodeService.NodeBinder owner = binder;
+            if (!uiInputActive || owner == null || isFinishing() || isDestroyed()) return;
+            long handle = owner.displayRuntime();
+            String incoming = OfficeDisplaySession.incomingRoute(handle);
+            if (officeDisplay != null && officeDisplay.isShowing() && officeDisplay.hasRoute()
+                    && !officeDisplay.displaysRoute(incoming)) {
+                officeDisplay.routeEnded();
+                officeDisplay = null;
+            }
+            if (!incoming.isEmpty() && (officeDisplay == null
+                    || (!officeDisplay.isShowing() && !officeDisplay.displaysRoute(incoming)))) {
+                if (officeDisplay != null) officeDisplay.routeEnded();
+                officeDisplay = new OfficeDisplaySession(MainActivity.this, handle);
+                officeDisplay.openIncoming(incoming);
+            }
+            handler.postDelayed(this, REFRESH_INTERVAL_MILLIS);
+        }
+    };
+
+    private void stopOfficeDisplay() {
+        if (officeDisplay != null && officeDisplay.isShowing()) {
+            officeDisplay.close();
+            return;
+        }
+        AudioNodeService.NodeBinder owner = binder;
+        if (owner != null) {
+            try { OfficeDisplaySession.stopDisplayRoute(owner.displayRuntime(), ""); }
+            catch (IllegalStateException error) {
+                android.util.Log.w("CapyIO", "Office display stop failed", error);
+            }
+        }
+    }
+
+    private void publishDisplayAndWatch() {
+        handler.removeCallbacks(displayWake);
+        AudioNodeService.NodeBinder owner = binder;
+        if (uiInputActive && owner != null && !isFinishing() && !isDestroyed()) {
+            OfficeDisplaySession.publishInventory(this, owner.displayRuntime());
+            handler.post(displayWake);
+        }
+    }
+
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         @Override
         public void onServiceConnected(ComponentName name, IBinder service) {
             binder = (AudioNodeService.NodeBinder) service;
             binder.setStateListener(MainActivity.this::scheduleRefresh);
+            binder.refreshPermissionPublication();
+            publishDisplayAndWatch();
             scheduleRefresh(0);
         }
 
@@ -78,6 +130,8 @@ public final class MainActivity extends Activity {
                 binder.setStateListener(null);
             }
             binder = null;
+            handler.removeCallbacks(displayWake);
+            if (officeDisplay != null) { officeDisplay.routeEnded(); officeDisplay = null; }
             handler.removeCallbacks(refreshTask);
             refreshQueued.set(false);
             dispatchSharedUiState();
@@ -85,11 +139,13 @@ public final class MainActivity extends Activity {
     };
 
     private volatile AudioNodeService.NodeBinder binder;
+    private OfficeDisplaySession officeDisplay;
     private AudioCapabilityKind pendingStart;
     private boolean pendingCameraStart;
     private AndroidCapabilityCommand.Target pendingConnectedDeviceStart;
     private boolean bound;
     private volatile boolean uiInputActive;
+    private Runnable stopKvmObserver;
 
     private TextView nodeIdView;
     private TextView permissionView;
@@ -101,8 +157,37 @@ public final class MainActivity extends Activity {
     private WebView sharedUi;
     private boolean sharedUiLoaded;
     private boolean touchpadImmersive;
-    private AndroidPairingImportPlan pendingPairingImport;
-    private AlertDialog pairingImportDialog;
+    private volatile boolean tabletTouchpadOpen;
+    private boolean touchpadSurfaceVisible;
+    private android.window.OnBackInvokedCallback touchpadBack;
+
+    private void touchpadBack() {
+        AudioNodeService.NodeBinder current = binder;
+        if (current != null) current.stopTouchpadUse();
+        touchpadSurfaceVisible = false;
+        tabletTouchpadOpen = false;
+        updateTouchpadBack();
+        sharedUi.evaluateJavascript("window.dispatchEvent(new Event('capyio-touchpad-exit'))", null);
+    }
+
+    private void updateTouchpadBack() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return;
+        if (touchpadBack != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(touchpadBack);
+            touchpadBack = null;
+        }
+        if (tabletTouchpadOpen || touchpadSurfaceVisible) {
+            touchpadBack = this::touchpadBack;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY, touchpadBack);
+        }
+    }
+
+    @Override @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (tabletTouchpadOpen || touchpadSurfaceVisible) touchpadBack();
+        else super.onBackPressed();
+    }
     private volatile int touchpadRawDowns;
     private volatile int touchpadRawPointerDowns;
     private volatile int touchpadRawCancels;
@@ -123,6 +208,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        applyScreenOrientationLock(savedScreenOrientationMode());
         setContentView(R.layout.activity_main);
         configureSystemBarInsets();
         nativeControls = findViewById(R.id.native_controls);
@@ -173,6 +259,7 @@ public final class MainActivity extends Activity {
                         new Rect(0, 0, sharedUi.getWidth(), sharedUi.getHeight())));
             }
             findViewById(R.id.activity_root).requestApplyInsets();
+            publishDisplayAndWatch();
         });
     }
 
@@ -257,12 +344,54 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (binder != null) binder.refreshPermissionPublication();
         uiInputActive = true;
+        publishDisplayAndWatch();
+        if (Build.VERSION.SDK_INT >= 33) {
+            ContentObserver enabledServices = new ContentObserver(handler) {
+                @Override public void onChange(boolean selfChange) { notifyKvmState(); }
+            };
+            getContentResolver().registerContentObserver(
+                    Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES),
+                    false, enabledServices);
+            BroadcastReceiver endpoint = new BroadcastReceiver() {
+                @Override public void onReceive(Context context, Intent intent) { notifyKvmState(); }
+            };
+            registerReceiver(endpoint, new IntentFilter(CapyAccessibilityKvmService.ACTION_STATE_CHANGED),
+                    Context.RECEIVER_NOT_EXPORTED);
+            stopKvmObserver = () -> {
+                unregisterReceiver(endpoint);
+                getContentResolver().unregisterContentObserver(enabledServices);
+            };
+        }
+        notifyKvmState();
+    }
+
+    private void notifyKvmState() {
+        if (uiInputActive && sharedUiLoaded && !isDestroyed() && !isFinishing()) {
+            sharedUi.evaluateJavascript("window.dispatchEvent(new Event('capyio-kvm-state'))", null);
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && !isDestroyed() && !isFinishing()) {
+            handler.postDelayed(() -> {
+                AudioNodeService.NodeBinder current = binder;
+                if (current != null) current.onWindowFocusGained();
+            }, 80L);
+        }
     }
 
     @Override
     protected void onPause() {
         uiInputActive = false;
+        handler.removeCallbacks(displayWake);
+        if (stopKvmObserver != null) {
+            stopKvmObserver.run();
+            stopKvmObserver = null;
+        }
         AudioNodeService.NodeBinder current = binder;
         if (current != null) {
             current.releaseUiInputs();
@@ -272,7 +401,11 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
-        cancelPairingImport();
+        if (tabletTouchpadOpen || touchpadSurfaceVisible) touchpadBack();
+        stopOfficeDisplay();
+        officeDisplay = null;
+        if (binder != null) OfficeDisplaySession.withdrawInventory(binder.displayRuntime());
+        handler.removeCallbacks(displayWake);
         handler.removeCallbacks(refreshTask);
         refreshQueued.set(false);
         if (binder != null) {
@@ -288,7 +421,6 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        cancelPairingImport();
         sharedUi.removeJavascriptInterface("CapyIOAndroid");
         sharedUi.destroy();
         super.onDestroy();
@@ -301,6 +433,7 @@ public final class MainActivity extends Activity {
             int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQUEST_CAMERA_PERMISSIONS) {
+            if (binder != null) binder.refreshPermissionPublication();
             boolean requested = pendingCameraStart;
             pendingCameraStart = false;
             if (requested && cameraPermissionsGranted()) {
@@ -337,116 +470,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQUEST_PAIRING_INVITATION) {
-            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
-                Toast.makeText(this, "未导入配对邀请", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            cancelPairingImport();
-            try (java.io.InputStream input = getContentResolver().openInputStream(data.getData())) {
-                showPairingImportPreview(AndroidPairingInvitationInstaller.prepare(this, input));
-            } catch (AndroidPairingImportPlan.RejectedException rejected) {
-                Toast.makeText(this, rejected.getMessage(), Toast.LENGTH_LONG).show();
-            } catch (java.io.IOException | RuntimeException invalid) {
-                Toast.makeText(this, "配对邀请无效或不属于本设备", Toast.LENGTH_LONG).show();
-            }
-            dispatchSharedUiState();
-            return;
-        }
-        if (requestCode != REQUEST_DISPLAY_PROVISIONING) return;
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
-            Toast.makeText(this, "未导入显示连接包", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        try (java.io.InputStream input = getContentResolver().openInputStream(data.getData())) {
-            String mode = dev.capyio.display.app.DisplayProvisioningBundleInstaller.install(
-                    getFilesDir(), input);
-            Toast.makeText(this, "显示连接包已导入：" + mode, Toast.LENGTH_LONG).show();
-        } catch (java.io.IOException | RuntimeException invalid) {
-            Toast.makeText(this, "显示连接包导入失败，请刷新确认当前配置", Toast.LENGTH_LONG).show();
-        }
-        dispatchSharedUiState();
-    }
 
-    private void showPairingImportPreview(AndroidPairingImportPlan plan) {
-        if (isDestroyed() || isFinishing()) {
-            plan.close();
-            return;
-        }
-        pendingPairingImport = plan;
-        AndroidPairingImportPlan.Peer previous = plan.previous();
-        AndroidPairingImportPlan.Peer incoming = plan.incoming();
-        String message = previous == null
-                ? "即将配对：" + pairingPeerLabel(incoming)
-                : "当前保存：" + pairingPeerLabel(previous)
-                        + "\n\n即将导入：" + pairingPeerLabel(incoming);
-        if (previous != null) {
-            message += "\n\n确认后将更新此节点的配对并中断现有连接。请核对 Windows 显示的配对批次。";
-            if (incoming.pairedAtMs() < previous.pairedAtMs()) {
-                message += "\n这份邀请比当前配对更旧，请确认它确实来自要连接的 Windows 账号。";
-            }
-        } else {
-            message += "\n\n请确认邀请来自你要连接的设备。配对不代表允许使用全部硬件。";
-        }
-        pairingImportDialog = new AlertDialog.Builder(this)
-                .setTitle(previous == null ? "确认导入配对" : "确认更新配对")
-                .setMessage(message)
-                .setNegativeButton("取消", (dialog, which) -> {})
-                .setPositiveButton(previous == null ? "导入配对" : "确认更新", (dialog, which) -> {
-                    if (pendingPairingImport != plan) return;
-                    try {
-                        AndroidPairingInvitationInstaller.confirm(this, plan);
-                        boolean reloaded;
-                        try { reloaded = binder != null && binder.reloadControlPairing(); }
-                        catch (RuntimeException unavailable) { reloaded = false; }
-                        Toast.makeText(this,
-                                reloaded ? "配对已保存；请重新连接"
-                                        : "配对已保存，请重新打开应用",
-                                Toast.LENGTH_LONG).show();
-                    } catch (AndroidPairingImportPlan.RejectedException rejected) {
-                        Toast.makeText(this, rejected.getMessage(), Toast.LENGTH_LONG).show();
-                    } catch (java.io.IOException | RuntimeException failed) {
-                        Toast.makeText(this, "配对未能导入，请检查本机配对状态后重试", Toast.LENGTH_LONG).show();
-                    } finally {
-                        plan.close();
-                        dispatchSharedUiState();
-                    }
-                })
-                .create();
-        pairingImportDialog.setOnDismissListener(dialog -> {
-            plan.close();
-            if (pendingPairingImport == plan) {
-                pendingPairingImport = null;
-                pairingImportDialog = null;
-            }
-        });
-        try { pairingImportDialog.show(); }
-        catch (RuntimeException unavailable) {
-            cancelPairingImport();
-            throw unavailable;
-        }
-    }
-
-    private static String pairingPeerLabel(AndroidPairingImportPlan.Peer peer) {
-        java.text.SimpleDateFormat dateFormat = new java.text.SimpleDateFormat(
-                "yyyy-MM-dd HH:mm:ss.SSS 'UTC'", java.util.Locale.ROOT);
-        dateFormat.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
-        return peer.displayName().replace('\n', ' ').replace('\r', ' ')
-                + "\n配对批次：" + dateFormat.format(new java.util.Date(peer.pairedAtMs()))
-                + (peer.active() ? "" : "（当前已撤销）");
-    }
-
-    private void cancelPairingImport() {
-        AndroidPairingImportPlan plan = pendingPairingImport;
-        AlertDialog dialog = pairingImportDialog;
-        pendingPairingImport = null;
-        pairingImportDialog = null;
-        if (plan != null) plan.close();
-        if (dialog != null) dialog.dismiss();
-    }
 
     private void requestStart(AudioCapabilityKind kind) {
         List<String> missing = new ArrayList<>();
@@ -746,8 +770,37 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean openOfficeDisplay(String peer) {
+            if (binder == null) return false;
+            handler.post(() -> {
+                AudioNodeService.NodeBinder owner = binder;
+                if (owner == null || isFinishing() || isDestroyed()) return;
+                if (officeDisplay != null) officeDisplay.close();
+                officeDisplay = new OfficeDisplaySession(MainActivity.this, owner.displayRuntime());
+                officeDisplay.choose(peer);
+            });
+            return true;
+        }
+
+        @JavascriptInterface
         public boolean setTouchpadImmersive(boolean active) {
             handler.post(() -> MainActivity.this.setTouchpadImmersive(active));
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean setCameraPowerSaving(boolean active) {
+            handler.post(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                WindowManager.LayoutParams attributes = getWindow().getAttributes();
+                attributes.screenBrightness = active ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_OFF : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+                getWindow().setAttributes(attributes);
+                if (active) {
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                } else if (touchpadImmersive) {
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                }
+            });
             return true;
         }
 
@@ -778,9 +831,41 @@ public final class MainActivity extends Activity {
             if (current == null) return "null";
             return "{\"enabled\":" + current.gamepadMotionEnabled()
                     + ",\"available\":" + current.gamepadMotionAvailable()
+                    + ",\"calibrated\":" + current.gamepadGyroCalibrated()
+                    + ",\"deadzone\":" + getSharedPreferences("capyio-gamepad", MODE_PRIVATE).getInt("deadzone", 0)
+                    + ",\"gyroPercent\":" + getSharedPreferences("capyio-gamepad", MODE_PRIVATE).getInt("gyro-percent", 100)
                     + ",\"independentActive\":"
                     + (current.imuLifecycle().state() == dev.capyio.android.contract.CapabilityLifecycleState.ACTIVE)
                     + "}";
+        }
+
+        @JavascriptInterface
+        public boolean calibrateGamepadGyro() {
+            AudioNodeService.NodeBinder current = binder;
+            return current != null && current.calibrateGamepadGyro();
+        }
+
+        @JavascriptInterface
+        public String getScreenOrientationLock() {
+            return savedScreenOrientationMode();
+        }
+
+        @JavascriptInterface
+        public boolean setScreenOrientationLock(String mode) {
+            if (!isValidScreenOrientationMode(mode)) return false;
+            boolean saved = getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+                    .edit().putString(SCREEN_ORIENTATION_KEY, mode).commit();
+            if (!saved) return false;
+            handler.post(() -> {
+                if (!isFinishing() && !isDestroyed()) applyScreenOrientationLock(mode);
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean setGamepadTuning(int deadzone, int gyro) {
+            AudioNodeService.NodeBinder current = binder;
+            return current != null && current.setGamepadTuning(deadzone, gyro);
         }
 
         @JavascriptInterface
@@ -814,13 +899,55 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public String getCameraUseJson() { AudioNodeService.NodeBinder current=binder;return current==null?"{\"status\":\"idle\"}":current.getCameraUseJson(); }
         @JavascriptInterface
-        public String getDisplayPeersJson() {AudioNodeService.NodeBinder current=binder;return current==null?"[]":current.getDisplayPeersJson();}
+        public String getDisplayPeersJson() {return "[]";}
         @JavascriptInterface
-        public String getDisplayUseJson() {AudioNodeService.NodeBinder current=binder;return current==null?"null":current.getDisplayUseJson();}
+        public String getDisplayUseJson() {AudioNodeService.NodeBinder current=binder;return current==null?"null":OfficeDisplaySession.state(current.displayRuntime());}
         @JavascriptInterface
-        public boolean startDisplayUse(String peer,int width,int height,int refreshMillihertz,int bitrateKbps,boolean automatic) {AudioNodeService.NodeBinder current=binder;return current!=null&&current.startDisplayUse(peer,width,height,refreshMillihertz,bitrateKbps,automatic);}
+        public boolean startDisplayUse(String peer,int width,int height,int refreshMillihertz,int bitrateKbps,boolean automatic) {if (binder==null || !AndroidDisplayUseModule.valid(peer,automatic?0:width,automatic?0:height,automatic?0:refreshMillihertz)) return false;
+            handler.post(() -> {AudioNodeService.NodeBinder owner=binder; if(owner==null || isFinishing() || isDestroyed())return;
+                if(officeDisplay!=null) officeDisplay.close();
+                officeDisplay=new OfficeDisplaySession(MainActivity.this,owner.displayRuntime());
+                officeDisplay.open(peer,automatic?0:width,automatic?0:height,automatic?0:refreshMillihertz,false);
+            }); return true;}
         @JavascriptInterface
-        public boolean stopDisplayUse() {AudioNodeService.NodeBinder current=binder;return current!=null&&current.stopDisplayUse();}
+        public boolean stopDisplayUse() {
+            if (binder == null) return false;
+            handler.post(MainActivity.this::stopOfficeDisplay);
+            return true;
+        }
+        @JavascriptInterface
+        public void setTouchpadSurfaceVisible(boolean visible) {
+            handler.post(() -> {
+                touchpadSurfaceVisible = visible && uiInputActive;
+                updateTouchpadBack();
+            });
+        }
+        @JavascriptInterface
+        public String startTouchpadUse(String peer) {
+            AudioNodeService.NodeBinder current = binder;
+            if (!uiInputActive || current == null) return "Android 节点未就绪";
+            String error = current.startTouchpadUse(peer);
+            if (error.isEmpty()) {
+                tabletTouchpadOpen = true;
+                handler.post(() -> {
+                    if (tabletTouchpadOpen && !uiInputActive) touchpadBack();
+                    else updateTouchpadBack();
+                });
+            }
+            return error;
+        }
+        @JavascriptInterface
+        public String stopTouchpadUse() {
+            tabletTouchpadOpen = false;
+            handler.post(MainActivity.this::updateTouchpadBack);
+            AudioNodeService.NodeBinder current = binder;
+            return current == null ? "节点未连接" : current.stopTouchpadUse();
+        }
+        @JavascriptInterface
+        public String touchpadUseStatus() {
+            AudioNodeService.NodeBinder current = binder;
+            return current == null ? "节点未连接" : current.touchpadUseStatus();
+        }
         @JavascriptInterface
         public boolean startCameraUse(String peer) {AudioNodeService.NodeBinder current=binder;return current!=null&&current.startCameraUse(peer);}
         @JavascriptInterface
@@ -830,7 +957,14 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public boolean startAudioUse(String peer,String direction) { AudioNodeService.NodeBinder current=binder;return current!=null&&current.startAudioUse(peer,direction); }
         @JavascriptInterface
-        public boolean stopAudioUse(String direction) { AudioNodeService.NodeBinder current=binder;return current!=null&&current.stopAudioUse(direction); }
+        public boolean setMix(String route, double gain, boolean muted) {
+            AudioNodeService.NodeBinder current = binder;
+            return current != null && current.setMix(route, gain, muted);
+        }
+        @JavascriptInterface
+        public boolean audioSelfCheck(String route,String request,boolean cancel) {AudioNodeService.NodeBinder current=binder;return current!=null&&current.audioSelfCheck(route,request,cancel);}
+        @JavascriptInterface
+        public boolean stopAudioUse(String direction, String routeId) { AudioNodeService.NodeBinder current=binder;return current!=null&&current.stopAudioUse(direction, routeId); }
 
         @JavascriptInterface
         public boolean startControllerUse(String peerNodeId, String mode) {
@@ -851,9 +985,20 @@ public final class MainActivity extends Activity {
             return "{\"strength\":" + current.hapticsStrength()
                     + ",\"available\":" + current.hapticsAvailable()
                     + ",\"executedFrames\":" + current.hapticsExecutedFrames()
+                    + ",\"rumbleCount\":" + current.hapticsRumbleCount()
                     + ",\"networkActive\":" + current.hapticsNetworkActive() + "}";
         }
 
+        @JavascriptInterface
+        public boolean syncClipboard(String peer){var node=binder;return node!=null && node.syncClipboard(peer);}
+        @JavascriptInterface
+        public boolean getClipboardEnabled(String peer){var node=binder;return node!=null && node.clipboardEnabled(peer);}
+        @JavascriptInterface
+        public boolean setClipboardEnabled(String peer,boolean enabled){var node=binder;return node!=null && node.setClipboardEnabled(peer,enabled);}
+        @JavascriptInterface
+        public int getTouchpadOptions(){AudioNodeService.NodeBinder current=binder;return current==null?-1:current.touchpadOptions();}
+        @JavascriptInterface
+        public boolean setTouchpadOptions(int options){AudioNodeService.NodeBinder current=binder;return current!=null && current.setTouchpadOptions(options);}
         @JavascriptInterface
         public boolean setHapticsStrength(int percent) {
             AudioNodeService.NodeBinder current = binder;
@@ -868,60 +1013,6 @@ public final class MainActivity extends Activity {
                     .edit().putString("v1", layout).commit();
         }
 
-        @JavascriptInterface
-        public String getDisplayStateJson() {
-            return dev.capyio.display.app.DisplayNodeFacade.stateJson(MainActivity.this);
-        }
-
-        @JavascriptInterface
-        public boolean configureDisplayViewing(boolean fullscreen, boolean keepAwake, boolean showStatistics) {
-            return getSharedPreferences("capyio-display-viewing", MODE_PRIVATE).edit()
-                    .putBoolean("fullscreen", fullscreen).putBoolean("keepAwake", keepAwake)
-                    .putBoolean("showStatistics", showStatistics).commit();
-        }
-
-        @JavascriptInterface
-        public boolean openDisplayReceiver() {
-            if (!dev.capyio.display.app.DisplayNodeFacade.inspect(MainActivity.this).canOpen()) return false;
-            handler.post(() -> {
-                if (!isDestroyed() && !isFinishing()) {
-                    dev.capyio.display.app.DisplayNodeFacade.open(MainActivity.this);
-                }
-            });
-            return true;
-        }
-
-        @JavascriptInterface
-        public boolean importDisplayProvisioning() {
-            handler.post(() -> {
-                if (isDestroyed() || isFinishing()) return;
-                Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                        .addCategory(Intent.CATEGORY_OPENABLE)
-                        .setType("application/zip");
-                try {
-                    startActivityForResult(picker, REQUEST_DISPLAY_PROVISIONING);
-                } catch (RuntimeException unavailable) {
-                    Toast.makeText(MainActivity.this, "系统文件选择器不可用", Toast.LENGTH_LONG).show();
-                }
-            });
-            return true;
-        }
-
-        @JavascriptInterface
-        public boolean importPairingInvitation() {
-            handler.post(() -> {
-                if (isDestroyed() || isFinishing()) return;
-                Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                        .addCategory(Intent.CATEGORY_OPENABLE)
-                        .setType("application/octet-stream");
-                try {
-                    startActivityForResult(picker, REQUEST_PAIRING_INVITATION);
-                } catch (RuntimeException unavailable) {
-                    Toast.makeText(MainActivity.this, "系统文件选择器不可用", Toast.LENGTH_LONG).show();
-                }
-            });
-            return true;
-        }
 
         @JavascriptInterface
         public String getDiagnosticsJson() {
@@ -939,10 +1030,78 @@ public final class MainActivity extends Activity {
                         .put("label", "Android 系统")
                         .put("detail", "Android " + Build.VERSION.RELEASE));
                 result.put("checks", checks);
+                org.json.JSONObject readiness = new org.json.JSONObject();
+                readiness.put("schemaVersion", 1);
+                readiness.put("identity", new org.json.JSONObject()
+                        .put("applicationId", BuildConfig.APPLICATION_ID)
+                        .put("version", BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")")
+                        .put("revision", BuildConfig.SOURCE_REVISION)
+                        .put("builtAt", BuildConfig.BUILT_AT)
+                        .put("processId", android.os.Process.myPid()));
+                org.json.JSONArray conditions = new org.json.JSONArray();
+                conditions.put(readinessCheck("node-service", "本机节点服务", binder != null ? "ready" : "blocked",
+                        binder != null ? "界面已绑定节点服务；不代表对端连接或媒体已运行。" : "界面尚未连接节点服务，请返回应用前台后重新检查。", "refresh"));
+                boolean microphone = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+                boolean camera = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+                conditions.put(readinessCheck("microphone-permission", "系统麦克风权限", microphone ? "ready" : "blocked",
+                        microphone ? "系统已允许本应用录音；每次资源使用仍需 CapyIO 授权。" : "未获得系统麦克风权限，尚不能录音。请打开当前应用权限设置允许麦克风，返回后重新检查；配对或资源允许不能代替系统权限。", "permissions"));
+                conditions.put(readinessCheck("camera-permission", "系统摄像头权限", camera ? "ready" : "blocked",
+                        camera ? "系统已允许本应用使用摄像头；不会因检查而打开摄像头。" : "使用相机前请在当前应用的系统权限设置中允许摄像头。", "permissions"));
+                conditions.put(readinessCheck("notification-permission", "前台服务通知", notificationPermissionGranted() ? "ready" : "warning",
+                        notificationPermissionGranted() ? "系统通知权限满足当前版本要求。" : "通知权限未满足，后台共享提示可能受限；请在当前应用设置中检查。", "permissions"));
+                conditions.put(readinessCheck("application-channel", "当前安装包", "ready",
+                        "当前包名：" + BuildConfig.APPLICATION_ID, "refresh"));
+                readiness.put("checks", conditions);
+                result.put("readiness", readiness);
                 return result.toString();
             } catch (org.json.JSONException error) {
                 return "{}";
             }
+        }
+
+        private org.json.JSONObject readinessCheck(String id, String label, String state,
+                String detail, String action) throws org.json.JSONException {
+            return new org.json.JSONObject().put("id", id).put("label", label)
+                    .put("state", state).put("detail", detail).put("action", action);
+        }
+
+        @JavascriptInterface
+        public boolean accessibilityKvmEnabled() {
+            return "ready".equals(accessibilityKvmState());
+        }
+
+        @JavascriptInterface
+        public String accessibilityKvmState() {
+            return CapyAccessibilityKvmService.serviceState(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean openAccessibilitySettings() {
+            Intent settings = new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS);
+            if (android.os.Build.VERSION.SDK_INT < 33) return false;
+            handler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                try {
+                    startActivity(settings);
+                } catch (android.content.ActivityNotFoundException unavailable) {
+                    Toast.makeText(MainActivity.this, "无法打开无障碍设置", Toast.LENGTH_SHORT).show();
+                }
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean openDeviceSettings() {
+            handler.post(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                try {
+                    startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.parse("package:" + getPackageName())));
+                } catch (RuntimeException unavailable) {
+                    Toast.makeText(MainActivity.this, "无法打开本应用设置，请在系统设置中找到当前包名对应的 CapyIO", Toast.LENGTH_LONG).show();
+                }
+            });
+            return true;
         }
 
         @JavascriptInterface
@@ -967,8 +1126,14 @@ public final class MainActivity extends Activity {
                     current.pairingStoreState(),
                     current.pairedPeerCount(),
                     current.discoveryAnnouncing(),
-                    current.authenticatedCatalogConnected(),
+                    current.connectedPeerCount(),
                     current.controlListenPort());
+        }
+
+        @JavascriptInterface
+        public String getRemoteCatalogJson() {
+            AudioNodeService.NodeBinder current = binder;
+            return current == null ? "{\"nodes\":[],\"capabilities\":[]}" : current.getRemoteCatalogJson();
         }
 
         @JavascriptInterface
@@ -984,9 +1149,31 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public boolean connectPairedPeerAt(String host, int port) {
+        public String getEnrollmentStatusJson() {
             AudioNodeService.NodeBinder current = binder;
-            return current != null && current.connectPairedPeerAt(host, port);
+            return current == null ? "{\"phase\":\"idle\",\"message\":\"节点服务尚未就绪\"}" : current.enrollmentStatusJson();
+        }
+
+        @JavascriptInterface
+        public String getEnrollmentAddressesJson() {
+            return AndroidNativeControlListener.interfaces();
+        }
+
+        @JavascriptInterface
+        public String enrollmentActionJson(String request) {
+            AudioNodeService.NodeBinder current = binder;
+            return current == null ? AndroidFilelessPairing.errorStatus("节点服务尚未就绪") : current.enrollmentActionJson(request);
+        }
+
+        @JavascriptInterface
+        public String meshCommand(String request) {
+            AudioNodeService.NodeBinder current = binder;
+            return current == null ? "{\"error\":\"节点服务尚未就绪\"}" : current.meshCommand(request);
+        }
+        @JavascriptInterface
+        public String meshStatus() {
+            AudioNodeService.NodeBinder current = binder;
+            return current == null ? "{}" : current.meshStatus();
         }
 
         @JavascriptInterface
@@ -1125,8 +1312,8 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean configureControllerRoute(String host, int port, String token) {
-            AudioNodeService.NodeBinder current = binder;
-            return current != null && current.configureControllerRoute(host, port, token);
+            // Older WebViews can request a plaintext endpoint. Require the paired Route instead.
+            return false;
         }
 
         @JavascriptInterface
@@ -1277,6 +1464,31 @@ public final class MainActivity extends Activity {
             }
             return true;
         }
+    }
+
+    private String savedScreenOrientationMode() {
+        String mode = getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+                .getString(SCREEN_ORIENTATION_KEY, "auto");
+        return isValidScreenOrientationMode(mode) ? mode : "auto";
+    }
+
+    private static boolean isValidScreenOrientationMode(String mode) {
+        return "auto".equals(mode)
+                || "locked".equals(mode)
+                || "landscape".equals(mode)
+                || "reverse_landscape".equals(mode)
+                || "sensor_landscape".equals(mode);
+    }
+
+    private void applyScreenOrientationLock(String mode) {
+        int requested = switch (mode) {
+            case "locked" -> ActivityInfo.SCREEN_ORIENTATION_LOCKED;
+            case "landscape" -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
+            case "reverse_landscape" -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE;
+            case "sensor_landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+            default -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        };
+        setRequestedOrientation(requested);
     }
 
     private static final class CapabilityViews {

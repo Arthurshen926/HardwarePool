@@ -11,7 +11,7 @@ mod frame;
 mod metrics;
 mod spec;
 
-pub use camera::{CameraControlDescriptor, CameraDescriptor, LensFacing};
+pub use camera::{CameraControlDescriptor, CameraDescriptor, CameraMode, LensFacing};
 pub use error::VideoContractError;
 pub use frame::{VideoFrameDescriptor, VideoFrameFlags};
 pub use metrics::VideoMetrics;

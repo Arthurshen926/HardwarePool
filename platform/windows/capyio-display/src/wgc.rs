@@ -52,8 +52,9 @@ const FRAME_POOL_BUFFERS: i32 = 2;
 ///
 /// There is intentionally no public constructor from HWND, HMONITOR,
 /// `GraphicsCaptureItem`, WindowId or DisplayId.
+#[derive(Clone)]
 pub struct PickerSelectedTarget {
-    item: GraphicsCaptureItem,
+    pub(super) item: GraphicsCaptureItem,
 }
 
 impl PickerSelectedTarget {
@@ -101,7 +102,9 @@ pub async unsafe fn pick_target_for_window(
         .map_err(|error| windows_error("open graphics capture picker", error))?;
     match operation.await {
         Ok(item) => Ok(PickerSelectedTarget { item }),
-        Err(error) if error.code() == E_POINTER => Err(WindowsDisplayError::PickerCancelled),
+        Err(error) if error.code() == E_POINTER || error.code().is_ok() => {
+            Err(WindowsDisplayError::PickerCancelled)
+        }
         Err(error) => Err(windows_error("select graphics capture target", error)),
     }
 }
@@ -150,7 +153,7 @@ where
                         .and_then(windows_future::IAsyncOperation::GetResults)
                         .map(|item| PickerSelectedTarget { item })
                         .map_err(|error| {
-                            if error.code() == E_POINTER {
+                            if error.code() == E_POINTER || error.code().is_ok() {
                                 WindowsDisplayError::PickerCancelled
                             } else {
                                 windows_error("select graphics capture target", error)
@@ -560,7 +563,7 @@ fn size_int32(size: CaptureSize) -> Result<SizeInt32, WindowsDisplayError> {
     })
 }
 
-fn create_d3d_device()
+pub(super) fn create_d3d_device()
 -> Result<(ID3D11Device, ID3D11DeviceContext, IDirect3DDevice), WindowsDisplayError> {
     let mut device = None;
     let mut context = None;
@@ -571,7 +574,8 @@ fn create_d3d_device()
             None::<&IDXGIAdapter>,
             D3D_DRIVER_TYPE_HARDWARE,
             HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT
+                | windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
             None,
             D3D11_SDK_VERSION,
             Some(&mut device),

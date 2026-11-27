@@ -23,12 +23,11 @@ pub fn validate_display_session_control(
     if let Some(caps) = &value.capabilities {
         validate_capabilities(caps)?;
     }
-    if let Some(selection) = &value.selection {
-        if !selection.mode.as_ref().is_some_and(valid_mode)
-            || !(500..=100_000).contains(&selection.bitrate_kbps)
-        {
-            return Err(invalid());
-        }
+    if let Some(selection) = &value.selection
+        && (!selection.mode.as_ref().is_some_and(valid_mode)
+            || !(500..=100_000).contains(&selection.bitrate_kbps))
+    {
+        return Err(invalid());
     }
     if (action == Action::Launch) != (value.launch_record.len() == 176)
         || (action != Action::Launch && !value.launch_record.is_empty())
@@ -73,8 +72,8 @@ fn invalid() -> ProtocolError {
 fn valid_mode(mode: &v1::DisplayStreamMode) -> bool {
     (2..=4096).contains(&mode.width)
         && (2..=4096).contains(&mode.height)
-        && mode.width % 2 == 0
-        && mode.height % 2 == 0
+        && mode.width.is_multiple_of(2)
+        && mode.height.is_multiple_of(2)
         && (1_000..=120_000).contains(&mode.refresh_millihertz)
 }
 
@@ -132,5 +131,5 @@ pub fn negotiate_display_settings(
     {
         return Err(invalid());
     }
-    Ok(requested.clone())
+    Ok(*requested)
 }

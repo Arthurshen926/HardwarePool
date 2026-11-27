@@ -28,6 +28,7 @@ use capyio_protocol::{
 use capyio_runtime::{NodeRuntime, PortLeasePolicy, RuntimeError};
 use thiserror::Error;
 
+pub mod media;
 enum Channel {
     Dialed(AuthenticatedControlClientChannel),
     Accepted(AuthenticatedControlServerChannel),
@@ -35,6 +36,9 @@ enum Channel {
 
 /// No global Node role: dialed/accepted describe this connection only.
 pub struct CatalogControlLink {
+    published: BTreeSet<PortRef>,
+    media: Option<media::Streams>,
+    mesh_owner: Option<mesh::CandidateTicket>,
     instance_id: MessageId,
     channel: Option<Channel>,
     binding: ControlTlsBinding,
@@ -46,6 +50,7 @@ pub struct CatalogControlLink {
 /// One bounded, publication-filtered snapshot. A host must serialize publication
 /// changes with its send queue; preparing does not authorize hardware use.
 pub struct PreparedCatalog {
+    published: BTreeSet<PortRef>,
     instance_id: MessageId,
     binding: ControlTlsBinding,
     local_node_id: NodeId,
@@ -68,7 +73,7 @@ pub enum ReceivedControlMessage {
     Catalog(ReceivedCatalog),
     Heartbeat(ValidatedControlHeartbeat),
     RouteCommand(ValidatedRouteCommand),
-    RouteStatus(ValidatedRouteStatus),
+    RouteStatus(Box<ValidatedRouteStatus>),
     PortLeaseRequest(ReceivedPortLeaseRequest),
     PortLeaseResponse(ValidatedPortLeaseResponse),
 }
@@ -90,8 +95,15 @@ fn valid_controller_offer(offer: &v1::ControllerReceiverOffer) -> bool {
         && offer.token.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+mod mesh;
+pub use mesh::{MeshSessions, SelectedSession};
 mod native_audio;
 pub use native_audio::NativeAudioWorkerPreparation;
+
+pub struct PreparedPortLeaseResponse {
+    instance_id: MessageId,
+    bytes: Vec<u8>,
+}
 
 pub struct ReceivedPortLeaseRequest {
     instance_id: MessageId,
@@ -108,6 +120,18 @@ impl ReceivedPortLeaseRequest {
 }
 
 impl CatalogControlLink {
+    pub fn export_keying_material(
+        &self,
+        output: &mut [u8],
+        label: &[u8],
+        context: &[u8],
+    ) -> Result<(), CatalogLinkError> {
+        match self.channel.as_ref().ok_or(CatalogLinkError::Closed)? {
+            Channel::Dialed(c) => c.export_keying_material(output, label, context)?,
+            Channel::Accepted(c) => c.export_keying_material(output, label, context)?,
+        }
+        Ok(())
+    }
     #[must_use]
     pub const fn tls_binding(&self) -> ControlTlsBinding {
         self.binding
@@ -181,6 +205,9 @@ impl CatalogControlLink {
 
     fn new(channel: Channel, binding: ControlTlsBinding, local: NodeId, peer: NodeId) -> Self {
         Self {
+            published: Default::default(),
+            media: None,
+            mesh_owner: None,
             instance_id: MessageId::new(),
             channel: Some(channel),
             binding,
@@ -290,11 +317,24 @@ impl CatalogControlLink {
         if local.id != self.local_node_id {
             return Err(CatalogLinkError::BindingMismatch);
         }
+        let catalog = capyio_control_host::project_publication_catalog(&local, selected)?;
+        let published = catalog
+            .capabilities
+            .values()
+            .flat_map(|cap| {
+                cap.ports.keys().map(move |&port_id| PortRef {
+                    node_id: local.id,
+                    capability_id: cap.id,
+                    port_id,
+                })
+            })
+            .collect();
         Ok(PreparedCatalog {
+            published,
             instance_id: self.instance_id,
             binding: self.binding,
             local_node_id: local.id,
-            bytes: self.host.encode_local_catalog(&local, selected)?,
+            bytes: capyio_protocol::encode_catalog_snapshot(self.session_id(), &catalog)?,
         })
     }
 
@@ -313,8 +353,14 @@ impl CatalogControlLink {
         };
         if result.is_err() {
             self.close();
+        } else {
+            self.published = catalog.published;
         }
         result.map_err(Into::into)
+    }
+
+    pub fn published_port(&self, port: PortRef) -> bool {
+        self.published.contains(&port)
     }
 
     /// Receives exactly one CatalogSnapshot; unsupported payloads and wrong
@@ -332,17 +378,7 @@ impl CatalogControlLink {
     /// Receives one authenticated catalog or heartbeat frame and validates its
     /// exact Session/Node binding before exposing the typed message.
     pub fn receive_control_message(&mut self) -> Result<ReceivedControlMessage, CatalogLinkError> {
-        let result = match self.channel.as_mut().ok_or(CatalogLinkError::Closed)? {
-            Channel::Dialed(channel) => channel.receive_envelope(),
-            Channel::Accepted(channel) => channel.receive_envelope(),
-        };
-        let bytes = match result {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                self.close();
-                return Err(error.into());
-            }
-        };
+        let bytes = self.receive_message_bytes()?;
         let envelope =
             decode_envelope(&bytes).map_err(|_| CatalogLinkError::InvalidPeerControlMessage)?;
         let message = match envelope.payload {
@@ -351,6 +387,9 @@ impl CatalogControlLink {
                     || value.request_id == 0
                     || value.expected_revision == 0
                     || value.haptics_strength > 100
+                    || value
+                        .touchpad_options
+                        .is_some_and(|v| !capyio_protocol::valid_touchpad_options(v))
                 {
                     return Err(CatalogLinkError::InvalidPeerControlMessage);
                 }
@@ -360,6 +399,9 @@ impl CatalogControlLink {
                 if envelope.session_id != self.binding.session_id.to_string()
                     || value.revision == 0
                     || value.haptics_strength > 100
+                    || value
+                        .touchpad_options
+                        .is_some_and(|v| !capyio_protocol::valid_touchpad_options(v))
                     || value.error.len() > 128
                 {
                     return Err(CatalogLinkError::InvalidPeerControlMessage);
@@ -413,6 +455,22 @@ impl CatalogControlLink {
                         return Err(error.into());
                     }
                 };
+                if (status.audio_failure.is_some() || status.audio_check.is_some())
+                    && (status.session_id != self.binding.session_id
+                        || !((status.route.source.node_id == self.local_node_id
+                            && status.route.sink.node_id == self.peer_node_id)
+                            || (status.route.sink.node_id == self.local_node_id
+                                && status.route.source.node_id == self.peer_node_id)))
+                {
+                    self.close();
+                    return Err(CatalogLinkError::InvalidPeerRoute);
+                }
+                if status.audio_level.is_some()
+                    && (status.route.source.node_id != self.peer_node_id
+                        || status.route.sink.node_id != self.local_node_id)
+                {
+                    return Err(CatalogLinkError::InvalidPeerRoute);
+                }
                 if let Some(offer) = status.native_audio_data.as_deref().copied() {
                     let other = match offer.endpoint {
                         capyio_protocol::NativeAudioEndpoint::Source => status.route.sink.node_id,
@@ -425,10 +483,13 @@ impl CatalogControlLink {
                         return Err(CatalogLinkError::InvalidPeerRoute);
                     }
                 }
-                if status.camera_data.is_some() && (status.route.sink.node_id != self.peer_node_id || status.route.source.node_id != self.local_node_id) {
+                if status.camera_data.is_some()
+                    && (status.route.sink.node_id != self.peer_node_id
+                        || status.route.source.node_id != self.local_node_id)
+                {
                     return Err(CatalogLinkError::InvalidPeerRoute);
                 }
-                ReceivedControlMessage::RouteStatus(status)
+                ReceivedControlMessage::RouteStatus(Box::new(status))
             }
             Some(v1::envelope::Payload::PortLeaseRequest(_)) => {
                 let request = decode_port_lease_request(&bytes)?;
@@ -474,6 +535,7 @@ impl CatalogControlLink {
     }
 
     fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), CatalogLinkError> {
+        self.media_tick()?;
         let result = match self.channel.as_mut().ok_or(CatalogLinkError::Closed)? {
             Channel::Dialed(channel) => channel.send_envelope(bytes),
             Channel::Accepted(channel) => channel.send_envelope(bytes),
@@ -484,8 +546,79 @@ impl CatalogControlLink {
         result.map_err(Into::into)
     }
 
+    /// Called only for a new Route directly requested by the local user.
+    pub fn send_manual_route_proposal(&mut self, route: &Route) -> Result<(), CatalogLinkError> {
+        if !self.encrypted_media() {
+            return self.send_route_status(route);
+        }
+        self.send_bytes(&capyio_protocol::encode_manual_route_proposal(
+            self.binding.session_id,
+            route,
+        )?)
+    }
+
     pub fn send_route_status(&mut self, route: &Route) -> Result<(), CatalogLinkError> {
         self.send_bytes(&encode_route_status(self.binding.session_id, route)?)
+    }
+
+    pub fn send_audio_failure(
+        &mut self,
+        route: &Route,
+        failure: &capyio_protocol::AudioFailure,
+    ) -> Result<(), CatalogLinkError> {
+        if !((route.source.node_id == self.local_node_id
+            && route.sink.node_id == self.peer_node_id)
+            || (route.sink.node_id == self.local_node_id
+                && route.source.node_id == self.peer_node_id))
+        {
+            return Err(CatalogLinkError::InvalidPeerRoute);
+        }
+        self.send_bytes(&capyio_protocol::encode_route_status_with_audio_failure(
+            self.binding.session_id,
+            route,
+            failure,
+        )?)
+    }
+
+    pub fn send_audio_check(
+        &mut self,
+        route: &Route,
+        check: &capyio_protocol::v1::AudioCheck,
+        now_ms: u64,
+    ) -> Result<(), CatalogLinkError> {
+        if route.session_id != self.binding.session_id
+            || !((route.source.node_id == self.local_node_id
+                && route.sink.node_id == self.peer_node_id)
+                || (route.sink.node_id == self.local_node_id
+                    && route.source.node_id == self.peer_node_id))
+            || !matches!(route.authorization, AuthorizationState::Authorized {expires_at_ms: Some(expiry)} if expiry > now_ms)
+        {
+            return Err(CatalogLinkError::InvalidPeerRoute);
+        }
+        self.send_bytes(&capyio_protocol::encode_route_status_with_audio_check(
+            self.binding.session_id,
+            route,
+            check,
+        )?)
+    }
+
+    pub fn send_audio_level(
+        &mut self,
+        route: &Route,
+        level: capyio_protocol::AudioLevel,
+        now_ms: u64,
+    ) -> Result<(), CatalogLinkError> {
+        if route.source.node_id != self.local_node_id
+            || route.sink.node_id != self.peer_node_id
+            || !matches!(route.authorization, AuthorizationState::Authorized {expires_at_ms:Some(expiry)} if expiry > now_ms)
+        {
+            return Err(CatalogLinkError::InvalidPeerRoute);
+        }
+        self.send_bytes(&capyio_protocol::encode_route_status_with_audio_level(
+            self.binding.session_id,
+            route,
+            level,
+        )?)
     }
 
     pub fn send_touchpad_data_offer(
@@ -540,10 +673,23 @@ impl CatalogControlLink {
         )
     }
 
-    pub fn send_camera_data_offer(&mut self, route: &Route, offer: capyio_protocol::CameraDataOffer, now_ms: u64) -> Result<(), CatalogLinkError> {
-        if route.sink.node_id != self.local_node_id || route.source.node_id != self.peer_node_id
-            || !matches!(route.authorization, AuthorizationState::Authorized { expires_at_ms: Some(expiry) } if expiry > now_ms) { return Err(CatalogLinkError::InvalidPeerRoute); }
-        self.send_bytes(&capyio_protocol::encode_route_status_with_camera_data(self.binding.session_id, route, offer)?)
+    pub fn send_camera_data_offer(
+        &mut self,
+        route: &Route,
+        offer: capyio_protocol::CameraDataOffer,
+        now_ms: u64,
+    ) -> Result<(), CatalogLinkError> {
+        if route.sink.node_id != self.local_node_id
+            || route.source.node_id != self.peer_node_id
+            || !matches!(route.authorization, AuthorizationState::Authorized { expires_at_ms: Some(expiry) } if expiry > now_ms)
+        {
+            return Err(CatalogLinkError::InvalidPeerRoute);
+        }
+        self.send_bytes(&capyio_protocol::encode_route_status_with_camera_data(
+            self.binding.session_id,
+            route,
+            offer,
+        )?)
     }
 
     pub fn send_route_command(
@@ -578,13 +724,35 @@ impl CatalogControlLink {
         received: ReceivedPortLeaseRequest,
         now_ms: u64,
     ) -> Result<(), CatalogLinkError> {
+        let response = self.prepare_port_lease_response(runtime, received, now_ms)?;
+        self.send_port_lease_response(response)
+    }
+
+    pub fn prepare_port_lease_response(
+        &mut self,
+        runtime: &mut NodeRuntime,
+        received: ReceivedPortLeaseRequest,
+        now_ms: u64,
+    ) -> Result<PreparedPortLeaseResponse, CatalogLinkError> {
         if received.instance_id != self.instance_id || received.binding != self.binding {
             return Err(CatalogLinkError::BindingMismatch);
         }
         let response = self
             .host
             .handle_port_lease_request(runtime, &received.bytes, now_ms)?;
-        self.send_bytes(&response)
+        Ok(PreparedPortLeaseResponse {
+            instance_id: self.instance_id,
+            bytes: response,
+        })
+    }
+    pub fn send_port_lease_response(
+        &mut self,
+        response: PreparedPortLeaseResponse,
+    ) -> Result<(), CatalogLinkError> {
+        if response.instance_id != self.instance_id {
+            return Err(CatalogLinkError::BindingMismatch);
+        }
+        self.send_bytes(&response.bytes)
     }
 
     /// Mirrors a peer Route proposal/status into this Runtime. A new proposal
@@ -686,6 +854,12 @@ impl CatalogControlLink {
         {
             return Err(CatalogLinkError::BindingMismatch);
         }
+        if matches!(command.action, RouteCommandAction::Stop)
+            && runtime.is_personal_route(command.route_id)
+        {
+            runtime.cancel_personal_route(command.route_id)?;
+            return Ok(runtime.route(command.route_id)?.clone());
+        }
         if matches!(command.action, RouteCommandAction::Start) {
             let route = runtime.route(command.route_id)?;
             let local_endpoint = if route.source.node_id == self.local_node_id {
@@ -750,14 +924,7 @@ impl CatalogControlLink {
         acknowledgement: bool,
     ) -> Result<(), CatalogLinkError> {
         let bytes = encode_control_heartbeat(self.binding.session_id, sequence, acknowledgement)?;
-        let result = match self.channel.as_mut().ok_or(CatalogLinkError::Closed)? {
-            Channel::Dialed(channel) => channel.send_envelope(&bytes),
-            Channel::Accepted(channel) => channel.send_envelope(&bytes),
-        };
-        if result.is_err() {
-            self.close();
-        }
-        result.map_err(Into::into)
+        self.send_bytes(&bytes)
     }
 
     pub fn send_controller_receiver_offer(
@@ -849,6 +1016,7 @@ impl CatalogControlLink {
     }
 
     pub fn close(&mut self) {
+        self.media.take();
         self.channel.take();
     }
 
@@ -866,6 +1034,7 @@ impl CatalogControlLink {
             return Err(CatalogLinkError::BindingMismatch);
         }
         runtime.close_session(self.binding.session_id)?;
+        self.mesh_owner.take();
         Ok(())
     }
 
@@ -876,6 +1045,8 @@ impl CatalogControlLink {
 
 #[derive(Debug, Error)]
 pub enum CatalogLinkError {
+    #[error(transparent)]
+    DataPlane(#[from] capyio_transport::Error),
     #[error("native audio worker is not ready: {0}")]
     NativeAudioNotReady(&'static str),
     #[error("catalog control connection is closed")]

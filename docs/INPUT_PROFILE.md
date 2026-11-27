@@ -1,5 +1,13 @@
 # CapyIO Input and Haptics Profiles
 
+## Edge Flow and touchpad settings
+
+The Edge Flow formats preserve signed relative motion, five button transitions, physical key positions and both wheel axes in 120ths of a detent. Pointer entry selects a normalized position on the destination surface. DeskLayout supplies the shared edge and inverse mapping. Screen locking clears remote focus and held input. Windows initializes Per-Monitor DPI Awareness v2 and anchors the local desk surface to the bounding rectangle of active desktop monitors (offsetting hook coordinates from its top-left corner, confining remote capture inside the primary monitor, and mapping `Event::Enter` across `MOUSEEVENTF_VIRTUALDESK`), updating default local dimensions automatically when monitor geometry changes. Enabling Edge Flow saves a default right-hand placement when the peer has no saved placement. A fresh trusted personal Session restores desired pointer and keyboard Routes once the two input Sinks are published. Explicit disable clears that desire. [ADR 1614](adr/1614-camera-multiclient-ptp-125hz-imu-orientation-and-multimonitor-kvm.md) [ADR 1611](adr/1611-live-hardware-fixes-hifi-audio-and-unified-ux.md)
+
+Android 13+ can project admitted pointer and keyboard Routes with the system-enabled CapyIO accessibility service. Its overlay follows normalized entry and projected motion. Left click, continued drag and wheel become touch gestures. Right/Back, middle/Win and Alt+Tab invoke Back, Home and Recents. A focused editor receives text, navigation and editing shortcuts through the accessibility InputMethod. The Hub opens the system settings and reads ready, unbound or disabled status on return. [ADR 1613](adr/1613-speaker-reassembly-budget-pipelined-touchpad-ack-and-mode-handoff.md) [ADR 1610](adr/1610-android-accessibility-kvm-and-installer-sid-acl.md)
+
+The Android touchpad Source applies a 25–300% gain to single-contact motion and optionally accelerates fast movement. Reversing two-finger translation preserves inter-finger spacing. Settings take effect on a fresh gesture. The VHF lease accepts up to five stable contact IDs. The Android Source refreshes stationary held contacts on compensated monotonic 8 ms (125 Hz) deadlines with fresh timestamps (sustaining the Windows Precision Touchpad `<= 10 ms` multi-contact cadence) using a 24-slot in-flight ACK window, while `capyio-vhf-renew` skips redundant JSON `Renew` round-trips during active frame submissions. Idle polling is 250 ms. [ADR 1614](adr/1614-camera-multiclient-ptp-125hz-imu-orientation-and-multimonitor-kvm.md) [ADR 1613](adr/1613-speaker-reassembly-budget-pipelined-touchpad-ack-and-mode-handoff.md) [ADR 1606](adr/1606-edge-kvm-clipboard-and-android-native-input.md)
+
 > Status: normative pre-alpha semantic contracts for the initial input Profile family.
 
 ## Profile registry
@@ -141,3 +149,21 @@ Serde derives support bounded fixtures and diagnostics only. They are not a
 CapyIO wire contract or a promise that Rust memory layout maps to a HID/DSU
 report. Concrete data planes need independent framing, bounds, authorization,
 replay defense and epoch binding.
+
+## M4 Android controller projection
+
+Windows consumes Android gamepad snapshots over a Route-bound encrypted deadline datagram stream. DS4 and DSU also request a separate motion Source lease. The projection accepts only newer little-endian IMU samples with finite values and positive sensor timestamps. It discards stale motion after 60 ms. Android requests both sensors at 5,000 μs, subtracts bounded stationary gyro zero-bias in sensor coordinates, and rotates raw samples by `Display.getRotation()` into screen coordinates (`+Xs` right, `+Ys` up, `+Zs` out of screen); Android also exposes 1-tap gyro recalibration and manual screen orientation lock. Device scheduling determines the delivered cadence. Gyro scaling and stick deadzone are local Android preferences.
+
+Xbox 360 and DS4 projection use the Rust ViGEmBus client, while DSU serves loopback motion/controller subscribers. Both DS4 and DSU project canonical screen coordinates `(Xs, Ys, Zs)` via the right-handed handheld permutation `(Xc, Yc, Zc) = (+Xs, +Zs, -Ys)` so a flat horizontal tablet rests at `(0, +1g, 0)`. The DS4 extended report carries controller time, gyro and accelerometer fields. Losing the input Route releases the target. Reverse rumble maps the large motor to low-frequency and small motor to high-frequency magnitude. Android controls actuator strength independently of motion. See [ADR 1614](adr/1614-camera-multiclient-ptp-125hz-imu-orientation-and-multimonitor-kvm.md) and [ADR 1608](adr/1608-camera-1080p60-remote-control-fanout-and-rust-gamepad.md).
+
+## Independent personal clipboard
+
+Each direction of clipboard transfer has its own `clipboard-v1` byte Route. On Windows, the user controls peer sync from the Device Inspector. On Android, personal-trust peers default to clipboard-sync enabled unless explicitly opted out per peer; Android observes text and PNG clip changes and re-triggers clipboard sync when `MainActivity` gains window focus to respect foreground clipboard read rules. Both ends continue to support manual sync. The Android application reads or writes under its own UID, subject to focus and sensitive-item restrictions. The clipboard adapter probes its application endpoint independently of the keyboard and pointer adapter. [ADR 1614](adr/1614-camera-multiclient-ptp-125hz-imu-orientation-and-multimonitor-kvm.md) [ADR 1606](adr/1606-edge-kvm-clipboard-and-android-native-input.md)
+
+### Wave 5A Edge Flow
+
+An active personal keyboard or pointer lane sends Alive after 200 ms of idle
+time and releases held input after a 3,000 ms watchdog. Exact shared DIP spans
+take precedence. An eligible surface on the same edge can receive a proportional
+landing outside the shared overlap, with the configured corner guard applied.
+[ADR 1612](adr/1612-microphone-modes-audio-anti-jitter-and-ergonomic-hub.md)

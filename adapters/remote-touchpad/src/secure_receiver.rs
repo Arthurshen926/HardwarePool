@@ -92,6 +92,8 @@ pub struct SecureTouchpadReceiver<F: PrivateTouchpadSinkFactory> {
     clock: Instant,
     last_now_ms: u64,
     frames: u64,
+    contact_frames: [u64; 6],
+    sequence_gaps: u64,
 }
 
 impl<F: PrivateTouchpadSinkFactory> SecureTouchpadReceiver<F>
@@ -117,8 +119,8 @@ where
             touchpad_tls_descriptor(),
             0,
             PrivateTouchpadReceiverLimits {
-                max_packets_per_second: 240,
-                active_idle_timeout_nanos: 2_000_000_000,
+                max_packets_per_second: 400,
+                active_idle_timeout_nanos: 5_000_000_000,
             },
             factory,
         )
@@ -133,6 +135,8 @@ where
             clock: Instant::now(),
             last_now_ms: now,
             frames: 0,
+            contact_frames: [0; 6],
+            sequence_gaps: 0,
         })
     }
 
@@ -167,15 +171,31 @@ where
                         .receive_data(&record, arrival)
                         .map_err(|error| error.to_string())?;
                     self.channel
-                        .send_record(accepted.ack.as_bytes())
+                        .send_record_pipelined(accepted.ack.as_bytes())
                         .map_err(|error| error.to_string())?;
                     self.frames = self.frames.saturating_add(1);
+                    let count = usize::from(accepted.receive.active_contacts);
+                    self.contact_frames[count] = self.contact_frames[count].saturating_add(1);
+                    if !matches!(
+                        accepted.receive.sequence_outcome,
+                        capyio_input::InputSequenceOutcome::InOrder
+                    ) && self.frames > 1
+                    {
+                        self.sequence_gaps = self.sequence_gaps.saturating_add(1);
+                    }
                     Ok(true)
                 }
                 Some(4) => {
                     self.receiver
                         .accept_close(&record)
                         .map_err(|error| error.to_string())?;
+                    eprintln!(
+                        "touchpad closed route={} applied_frames={} contact_frames={:?} sequence_gaps={}",
+                        self.channel.binding().route_id,
+                        self.frames,
+                        self.contact_frames,
+                        self.sequence_gaps
+                    );
                     Ok(false)
                 }
                 _ => Err("unexpected touchpad data record kind".to_owned()),
@@ -199,6 +219,9 @@ where
             return Err("touchpad authorization clock moved backwards".to_owned());
         }
         self.last_now_ms = now;
+        self.channel
+            .refresh_from_route(&admission.route, now)
+            .map_err(|e| e.to_string())?;
         validate_admission(self.channel.binding(), admission, now, self.frames == 0)
     }
 

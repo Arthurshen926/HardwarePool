@@ -1,0 +1,111 @@
+syntax = "proto3";
+package capyio.v2;
+
+// One length-prefixed admission message inside capyio-control/2 (512 byte maximum).
+message Admission {
+  uint32 major = 1;
+  enum Kind { INVALID = 0; BIND = 1; BOUND = 2; SELECT = 3; SELECTED = 4; COMMIT = 5; }
+  Kind kind = 2;
+  bytes sender = 3;
+  bytes recipient = 4;
+  bytes connection = 5;
+  bytes sender_boot = 6;
+  bytes recipient_boot = 7;
+  bytes session = 8;
+  uint64 generation = 9;
+}
+
+// The established catalog and Route payload schema is carried unchanged.
+message Envelope {
+  uint32 major = 1;
+  bytes control_payload = 2;
+  bytes session_id = 3;
+  bytes message_id = 4;
+  oneof transport {
+    StreamOpen stream_open = 67;
+    StreamAccept stream_accept = 68;
+    PathOffer path_offer = 69;
+    PathSwitch path_switch = 70;
+    KeyUpdate key_update = 71;
+    PreemptRoute preempt_route = 72;
+    PreemptResult preempt_result = 73;
+    DisplayQuarterTurn display_quarter_turn = 74;
+    DisplayUseRequest display_use_request = 75;
+    CameraControl camera_control = 76;
+    TouchpadUse touchpad_use = 77;
+  }
+}
+
+enum IntentTrigger { TRIGGER_INVALID = 0; MANUAL = 1; RECONNECT = 2; WAKE = 3; STARTUP = 4; AUTOMATIC_PRESET = 5; }
+enum PreemptOutcome { OUTCOME_INVALID = 0; PREPARED = 1; COMMITTED = 2; CONFLICT = 3; DENIED = 4; CLEANUP_PENDING = 5; FAILED = 6; }
+message PreemptRoute {
+  bytes operation = 1; bytes new_route = 2; Endpoint owner_port = 3;
+  uint64 expected_owner_fence = 4; uint64 expected_new_route_epoch = 5;
+  IntentTrigger trigger = 6; Endpoint source = 7; Endpoint sink = 8;
+  string profile = 9; uint32 profile_major = 10;
+}
+message PreemptResult {
+  bytes operation = 1; bytes new_route = 2; Endpoint owner_port = 3;
+  uint64 owner_fence = 4; PreemptOutcome outcome = 5; optional uint64 new_route_epoch = 6;
+  optional uint64 grant_expires_at_ms = 7;
+}
+
+enum Delivery { DELIVERY_INVALID = 0; ORDERED_RELIABLE = 1; DEADLINE_DATAGRAM = 2; }
+enum Bearer { BEARER_INVALID = 0; ADB_USB = 1; USB_RNDIS = 2; LAN = 3; TAILSCALE = 4; }
+enum Carrier { CARRIER_INVALID = 0; DATAGRAM = 1; FRAMED_STREAM = 2; }
+message Endpoint { bytes node = 1; bytes capability = 2; bytes port = 3; }
+message StreamBinding {
+  bytes route = 1;
+  bytes stream = 2;
+  uint64 epoch = 3;
+  Endpoint source = 4;
+  Endpoint sink = 5;
+  string profile = 6;
+  uint32 profile_major = 7;
+  string format = 8;
+  string qos = 9;
+  Delivery delivery = 10;
+  // Canonical key order makes duplicate Open / Accept byte comparisons stable.
+  repeated FormatParameter format_parameters = 11;
+}
+message FormatParameter { string key = 1; string value = 2; }
+message StreamOpen { StreamBinding binding = 1; fixed64 receive_handle = 2; }
+message StreamAccept { StreamOpen open = 1; fixed64 receive_handle = 2; }
+message Path { uint64 id = 1; Bearer bearer = 2; Carrier carrier = 3; bytes address = 4; uint32 port = 5; }
+message PathOffer { repeated Path paths = 1; fixed64 probe_handle = 2; uint32 usb_role = 3; bool usb_ready = 4; bool android_dials = 5; uint32 probe_generation = 6; }
+message PathSwitch { StreamBinding binding = 1; uint64 revision = 2; uint64 path = 3; bool acknowledgement = 4; }
+message KeyUpdate { StreamBinding binding = 1; uint32 generation = 2; bool acknowledgement = 3; bool request = 4; }
+
+// Only swaps the width and height of the selected office format. The response
+// echoes the same prior epoch. Both sides independently validate their local lease.
+message DisplayQuarterTurn {
+  bytes route = 1;
+  uint64 prior_epoch = 2;
+  bool acknowledged = 3;
+}
+
+// Receiver UI asks its paired Windows peer to initiate the ordinary personal
+// admission path. The receiving Sink is implicit in the authenticated peer.
+message DisplayUseRequest {
+  bool mirror = 1;
+  uint32 width = 2; uint32 height = 3; uint32 refresh_millihz = 4;
+  bytes operation = 5; bool cancel = 6;
+}
+
+// Values are interpreted by kind. Rotation is clockwise degrees, zoom is
+// thousandths of 1x. A reply echoes the request, scope, kind and value.
+message CameraControl {
+  bytes route = 1; uint64 epoch = 2; bytes port = 3; bytes request = 4;
+  enum Kind { UNKNOWN = 0; LENS = 1; ROTATION = 2; MIRROR = 3; ZOOM = 4; TORCH = 5; FOCUS_LOCK = 6; EXPOSURE_LOCK = 7; LIMITS = 8; CAPTURE_RESOLUTION = 9; }
+  Kind kind = 5; uint32 value = 6;
+  enum Result { REQUEST = 0; APPLIED = 1; UNAVAILABLE = 2; }
+  Result result = 7; uint32 max_zoom_milli = 8;
+}
+
+// Session-scoped UI intent. Existing Route admission and leases authorize the data path.
+message TouchpadUse {
+  bytes operation = 1;
+  enum Action { UNKNOWN = 0; START = 1; STOP = 2; ACCEPTED = 3; STOPPED = 4; FAILED = 5; }
+  Action action = 2;
+  string detail = 3;
+}

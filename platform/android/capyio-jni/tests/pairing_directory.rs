@@ -4,7 +4,7 @@ use capyio_android_jni::{
 };
 use capyio_core::NodeId;
 use capyio_pairing::{
-    CertificateFingerprint, CredentialHandle, PairedPeerDirectory, PairedPeerRecord,
+    CertificateFingerprint, CredentialHandle, LegacyPairedPeerDirectory, PairedPeerRecord,
 };
 
 #[test]
@@ -31,7 +31,7 @@ fn active_credential_projection_excludes_revoked_peers() {
     let local = NodeId::new();
     let active = NodeId::new();
     let revoked = NodeId::new();
-    let mut directory = PairedPeerDirectory::new(local).unwrap();
+    let mut directory = LegacyPairedPeerDirectory::new(local).unwrap();
     let record = |node_id, name: &str, handle: String| {
         PairedPeerRecord::new(
             node_id,

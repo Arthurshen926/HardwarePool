@@ -6,6 +6,7 @@
 //! USB/IP, DSU, VIIPER, socket, async-runtime, or driver implementation.
 
 mod common;
+pub mod edge;
 mod error;
 mod formats;
 mod gamepad;

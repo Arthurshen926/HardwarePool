@@ -17,6 +17,7 @@ pub struct UiControllerSettings {
     revision: u64,
     motion_enabled: bool,
     haptics_strength: u32,
+    touchpad_options: Option<u32>,
     pending: bool,
     error: Option<String>,
 }
@@ -44,10 +45,10 @@ pub fn connected(node: &str, session: &str) {
     }
 }
 pub fn disconnected(node: &str, session: &str) {
-    if let Ok(mut peers) = peers().lock() {
-        if peers.get(node).is_some_and(|peer| peer.session == session) {
-            peers.remove(node);
-        }
+    if let Ok(mut peers) = peers().lock()
+        && peers.get(node).is_some_and(|peer| peer.session == session)
+    {
+        peers.remove(node);
     }
 }
 pub fn outgoing(node: &str, session: &str) -> Option<ControllerSettingsRequest> {
@@ -71,6 +72,7 @@ pub fn received(node: &str, session: &str, value: ControllerSettingsState) {
         revision: value.revision,
         motion_enabled: value.motion_enabled,
         haptics_strength: value.haptics_strength,
+        touchpad_options: value.touchpad_options,
         pending: peer.pending.is_some(),
         error: if acknowledged && !value.error.is_empty() {
             Some(value.error)
@@ -79,7 +81,6 @@ pub fn received(node: &str, session: &str, value: ControllerSettingsState) {
         },
     });
 }
-#[tauri::command]
 pub fn get_remote_controller_settings(
     node_id: String,
 ) -> Result<Option<UiControllerSettings>, String> {
@@ -102,14 +103,36 @@ pub fn get_remote_controller_settings(
     }
     Ok(peer.state.clone())
 }
-#[tauri::command]
 pub fn set_remote_controller_settings(
     node_id: String,
     expected_revision: u64,
     motion_enabled: bool,
     haptics_strength: u32,
 ) -> Result<(), String> {
-    if haptics_strength > 100 {
+    queue_settings(
+        node_id,
+        expected_revision,
+        Some((motion_enabled, haptics_strength)),
+        None,
+    )
+}
+pub fn set_remote_touchpad_settings(
+    node_id: String,
+    expected_revision: u64,
+    options: u32,
+) -> Result<(), String> {
+    if !capyio_protocol::valid_touchpad_options(options) {
+        return Err("invalid touchpad preferences".into());
+    }
+    queue_settings(node_id, expected_revision, None, Some(options))
+}
+fn queue_settings(
+    node_id: String,
+    expected_revision: u64,
+    controller: Option<(bool, u32)>,
+    touchpad_options: Option<u32>,
+) -> Result<(), String> {
+    if controller.is_some_and(|(_, strength)| strength > 100) {
         return Err("haptics strength must be 0..100".to_owned());
     }
     let mut peers = peers()
@@ -129,12 +152,22 @@ pub fn set_remote_controller_settings(
     // Do not reuse request 1 after a desktop restart while the owner still
     // advertises an acknowledgement from the previous process/session.
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let clock_id = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)
-        .map_err(|_| "system clock precedes epoch")?.as_micros())
-        .map_err(|_| "settings request clock overflow")?;
+    let clock_id = u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "system clock precedes epoch")?
+            .as_micros(),
+    )
+    .map_err(|_| "settings request clock overflow")?;
     let previous = NEXT.fetch_max(clock_id, Ordering::Relaxed);
     let request_id = NEXT.fetch_add(1, Ordering::Relaxed).max(previous);
+    if touchpad_options.is_some() && state.touchpad_options.is_none() {
+        return Err("peer does not support touchpad preferences".into());
+    }
+    let (motion_enabled, haptics_strength) =
+        controller.unwrap_or((state.motion_enabled, state.haptics_strength));
     peer.queued = Some(ControllerSettingsRequest {
+        touchpad_options,
         request_id,
         expected_revision,
         motion_enabled,
@@ -162,6 +195,7 @@ mod tests {
             node,
             "session-1",
             ControllerSettingsState {
+                touchpad_options: Some(7268),
                 revision: 1,
                 motion_enabled: true,
                 haptics_strength: 70,
@@ -180,6 +214,7 @@ mod tests {
             node,
             "session-1",
             ControllerSettingsState {
+                touchpad_options: Some(7268),
                 revision: 2,
                 motion_enabled: false,
                 haptics_strength: 20,
@@ -208,6 +243,7 @@ mod tests {
             node,
             "old",
             ControllerSettingsState {
+                touchpad_options: Some(7268),
                 revision: 9,
                 motion_enabled: true,
                 haptics_strength: 10,
@@ -224,6 +260,7 @@ mod tests {
             node,
             "new",
             ControllerSettingsState {
+                touchpad_options: Some(7268),
                 revision: 10,
                 motion_enabled: false,
                 haptics_strength: 20,

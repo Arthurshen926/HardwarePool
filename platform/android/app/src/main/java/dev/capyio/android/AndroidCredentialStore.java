@@ -22,6 +22,121 @@ import javax.crypto.spec.GCMParameterSpec;
 
 /** App-private, Android-Keystore-backed storage for bounded control credentials. */
 final class AndroidCredentialStore {
+    static { System.loadLibrary("capyio_android_jni"); }
+
+    /** JNI retains this object while a handshake uses its non-exportable key. */
+    static final class Identity {
+        final byte[] chain;
+        final byte[] spki;
+        private final java.security.PrivateKey key;
+
+        Identity(byte[] chain, byte[] spki, java.security.PrivateKey key) {
+            this.chain = chain;
+            this.spki = spki;
+            this.key = key;
+        }
+
+        public byte[] sign(byte[] message) throws GeneralSecurityException {
+            if (message.length == 0 || message.length > 4096) {
+                throw new GeneralSecurityException("invalid TLS signature input");
+            }
+            java.security.Signature signature = java.security.Signature.getInstance("SHA256withECDSA");
+            signature.initSign(key);
+            signature.update(message);
+            return signature.sign();
+        }
+    }
+
+    private static native byte[] nativeIssue(String nodeId, byte[] point);
+
+    static Identity identity(Context context, String id) throws Exception {
+        synchronized (NodeIdentityStore.class) {
+            return loadIdentity(context, id);
+        }
+    }
+
+    private static Identity loadIdentity(Context context, String id) throws Exception {
+        String alias = "capyio-node-v2-" + java.util.UUID.fromString(id);
+        File root = context.getNoBackupFilesDir();
+        try (java.io.RandomAccessFile guard = new java.io.RandomAccessFile(new File(root, "identity-v2.lock"), "rw");
+             java.nio.channels.FileLock lock = guard.getChannel().lock()) {
+            AtomicFile chain = new AtomicFile(new File(root, "identity-chain-v2"));
+            KeyStore store = KeyStore.getInstance(KEY_STORE);
+            store.load(null);
+            boolean existing = AndroidPairingDirectoryStore.exists(chain);
+            File initializing = new File(root, alias + ".initializing");
+            boolean hasKey = store.containsAlias(alias);
+            if (existing && !hasKey || !existing && hasKey && !initializing.exists()) {
+                throw new GeneralSecurityException("IdentityUnavailable");
+            }
+            if (!existing && !hasKey) {
+                if (!initializing.exists() && !initializing.createNewFile()) throw new IOException("cannot stage identity");
+                java.security.KeyPairGenerator gen = java.security.KeyPairGenerator.getInstance(
+                        KeyProperties.KEY_ALGORITHM_EC, KEY_STORE);
+                gen.initialize(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+                        .setAlgorithmParameterSpec(new java.security.spec.ECGenParameterSpec("secp256r1"))
+                        .setDigests(KeyProperties.DIGEST_SHA256).build());
+                gen.generateKeyPair();
+            }
+            java.security.PrivateKey key = (java.security.PrivateKey) store.getKey(alias, null);
+            android.security.keystore.KeyInfo info = java.security.KeyFactory.getInstance("EC", KEY_STORE)
+                    .getKeySpec(key, android.security.keystore.KeyInfo.class);
+            if (!hardwareBacked(info)) throw new GeneralSecurityException("hardware-backed P-256 key unavailable");
+            java.security.interfaces.ECPublicKey pub = (java.security.interfaces.ECPublicKey) store.getCertificate(alias).getPublicKey();
+            if (!existing) {
+                byte[] point = new byte[65];
+                point[0] = 4;
+                putCoordinate(point, 1, pub.getW().getAffineX());
+                putCoordinate(point, 33, pub.getW().getAffineY());
+                byte[] issued = nativeIssue(id, point);
+                writePublic(chain, issued);
+            }
+            byte[] encoded = AndroidPairingDirectoryStore.readBounded(chain, 8200);
+            if (initializing.exists()) java.nio.file.Files.delete(initializing.toPath());
+            Identity identity = new Identity(encoded, pub.getEncoded(), key);
+            // An alias can still exist after KeyMint invalidates its private key.
+            byte[] nonce = new byte[32];
+            new java.security.SecureRandom().nextBytes(nonce);
+            java.security.Signature verifier = java.security.Signature.getInstance("SHA256withECDSA");
+            verifier.initVerify(pub);
+            verifier.update(nonce);
+            if (!verifier.verify(identity.sign(nonce))) throw new GeneralSecurityException("IdentityUnavailable");
+            return identity;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean hardwareBacked(android.security.keystore.KeyInfo info) {
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            int level = info.getSecurityLevel();
+            return level == KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT || level == KeyProperties.SECURITY_LEVEL_STRONGBOX;
+        }
+        return info.isInsideSecureHardware();
+    }
+
+    private static void putCoordinate(byte[] point, int offset, java.math.BigInteger coordinate) {
+        byte[] bytes = coordinate.toByteArray();
+        int length = Math.min(32, bytes.length);
+        System.arraycopy(bytes, bytes.length - length, point, offset + 32 - length, length);
+    }
+
+    static void writePublic(AtomicFile file, byte[] data) throws IOException {
+        FileOutputStream output = file.startWrite();
+        try {
+            output.write(data);
+            output.getFD().sync();
+            file.finishWrite(output);
+        } catch (IOException e) {
+            file.failWrite(output);
+            throw e;
+        }
+        // AtomicFile reports some rename failures only through Android logs.
+        // The journal may be cleared only after the expected bytes are visible.
+        if (!Arrays.equals(data, AndroidPairingDirectoryStore.readBounded(file, data.length))) {
+            throw new IOException("public record publication failed");
+        }
+    }
+
     private static final String HANDLE_PREFIX = "android-keystore:";
     private static final String KEY_ALIAS_PREFIX = "capyio-control-v1-";
     private static final String KEY_STORE = "AndroidKeyStore";
@@ -67,6 +182,16 @@ final class AndroidCredentialStore {
             writeAtomically(credentialFile(name), envelope.array());
         } catch (GeneralSecurityException | IOException | IllegalArgumentException error) {
             throw new CredentialStoreException("credential protection failed", error);
+        }
+    }
+
+    boolean contains(String handle) throws CredentialStoreException {
+        try (FileInputStream input = new AtomicFile(credentialFile(parseHandle(handle))).openRead()) {
+            return true;
+        } catch (java.io.FileNotFoundException absent) {
+            return false;
+        } catch (IOException error) {
+            throw new CredentialStoreException("credential presence check failed", error);
         }
     }
 

@@ -16,7 +16,7 @@ use capyio_control_tls::{
     AuthenticatedControlServer, ControlTlsEndpoint, ControlTlsNodeBinding, ControlTlsServerIdentity,
 };
 use capyio_pairing::{
-    CertificateFingerprint, CredentialHandle, PairedPeerDirectory, PairedPeerRecord,
+    CertificateFingerprint, CredentialHandle, LegacyPairedPeerDirectory, PairedPeerRecord,
 };
 use capyio_runtime::NodeRuntime;
 use capyio_testkit::windows_node;
@@ -58,6 +58,7 @@ fn android_dials_pinned_windows_and_exchanges_catalog_without_a_route() {
     });
     let link = android
         .dial_paired_catalog_exchange(
+            windows_node().id,
             ControlTlsEndpoint {
                 address,
                 io_timeout: Duration::from_secs(2),
@@ -94,13 +95,14 @@ fn android_dials_pinned_windows_and_exchanges_catalog_without_a_route() {
 fn android_dial_rejects_unpaired_and_invalid_credentials_before_network() {
     let mut android = AndroidCatalogRuntimeV1::new(ANDROID_FIXTURE).unwrap();
     let local = android.snapshot().local_node.id;
-    let empty = PairedPeerDirectory::new(local).unwrap();
+    let empty = LegacyPairedPeerDirectory::new(local).unwrap();
     let endpoint = ControlTlsEndpoint {
         address: "127.0.0.1:9".parse().unwrap(),
         io_timeout: Duration::from_secs(1),
     };
     assert!(matches!(
         android.dial_paired_catalog_exchange(
+            windows_node().id,
             endpoint,
             &empty.encode_json().unwrap(),
             &[],
@@ -115,6 +117,7 @@ fn android_dial_rejects_unpaired_and_invalid_credentials_before_network() {
     );
     assert!(matches!(
         android.dial_paired_catalog_exchange(
+            windows_node().id,
             endpoint,
             &directory.encode_json().unwrap(),
             &[],
@@ -147,6 +150,7 @@ fn android_dial_rejects_wrong_windows_leaf_without_admitting_a_session() {
     let worker = thread::spawn(move || server.accept());
     assert!(matches!(
         android.dial_paired_catalog_exchange(
+            windows_node().id,
             ControlTlsEndpoint {
                 address,
                 io_timeout: Duration::from_secs(2)
@@ -202,6 +206,7 @@ fn dialed_slow_catalog_releases_runtime_and_retains_a_newer_publication_revision
     let android_worker = thread::spawn(move || {
         let (channel, display_name) = authenticate_android_control_dial(
             android_node.id,
+            windows_node().id,
             ControlTlsEndpoint {
                 address,
                 io_timeout: Duration::from_secs(2),
@@ -242,8 +247,8 @@ fn paired_windows_directory(
     local: capyio_core::NodeId,
     windows: capyio_core::NodeId,
     fingerprint: CertificateFingerprint,
-) -> PairedPeerDirectory {
-    let mut directory = PairedPeerDirectory::new(local).unwrap();
+) -> LegacyPairedPeerDirectory {
+    let mut directory = LegacyPairedPeerDirectory::new(local).unwrap();
     directory
         .add(
             PairedPeerRecord::new(

@@ -134,11 +134,18 @@ fn require_live_claim(
     Ok(())
 }
 
-fn local_port(runtime: &capyio_runtime::NodeRuntime, route: &capyio_core::Route) -> Result<PortRef, String> {
+fn local_port(
+    runtime: &capyio_runtime::NodeRuntime,
+    route: &capyio_core::Route,
+) -> Result<PortRef, String> {
     let local = runtime.snapshot().local_node.id;
-    if route.source.node_id == local { Ok(route.source) }
-    else if route.sink.node_id == local { Ok(route.sink) }
-    else { Err("Route has no local endpoint".into()) }
+    if route.source.node_id == local {
+        Ok(route.source)
+    } else if route.sink.node_id == local {
+        Ok(route.sink)
+    } else {
+        Err("Route has no local endpoint".into())
+    }
 }
 
 #[cfg(test)]

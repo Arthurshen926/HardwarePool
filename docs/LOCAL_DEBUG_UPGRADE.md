@@ -1,9 +1,9 @@
 # CapyIO 完整本地调试包：使用、升级与回滚
 
-此包不是生产签名安装器，也未获准公开分发。包含 Android 完整统一 debug
-APK（含显示接收 JNI）、Windows 桌面、音频服务/工作程序、显示工作程序与
-明确列出的显示/Xbox 依赖。驱动、系统相机注册、USB/IP/VIIPER 部署、Broker
-服务配置仍须保留原安装；复制文件不等于安装或验证这些组件。
+此页描述 Integrated 包；独立 Core 文件包见 [Core 说明](CORE_ALPHA_PACKAGE.md)。
+Core 与 Integrated 不支持运行文件原地互换，请使用新的应用目录。
+
+M0 的 Integrated 包包含统一 Android debug APK、Windows 桌面、原生音频服务和工作程序，以及列入清单的用户态辅助工具。APK 的原生库仅含 ARM64 Rust JNI。驱动、系统相机注册与 Broker 服务需要独立部署。本地调试包尚未获准公开分发。
 
 ## 唯一应用入口
 
@@ -35,20 +35,23 @@ install_local_debug_bundle.ps1 的 PackageRoot，安装回原目录；快捷方�
 ```
 
 脚本校验源包及复制后的文件，不启动程序，不覆盖已有目录，不修改配对或系统组件。
-复制失败会保留新目录供排查，不影响原安装。切换版本前停止共享并关闭旧窗口，再用
+复制失败会保留新目录供排查，不影响原安装。切换版本前选择旧程序“节点 → 退出节点（停止共享）”，再用
 原 Windows 账号打开新目录中的 EXE。服务仍指向原配置，不会随文件安装自动迁移。
 这只是本地应用文件安装入口，不是已签名的完整系统安装器。
 
 新电脑先运行 `./check_local_prerequisites.ps1` 获取只读组件报告。报告区分服务状态、
-设备是否被发现及无法读取，不自动安装组件。相机注册、DS4/VIIPER 必须通过应用检查；
+设备是否被发现及无法读取，不自动安装组件。系统相机注册和 VHF 设备状态仍需单独检查；
 设备名称匹配不等于硬件可用。当前包不能替代完整驱动和服务安装器。
 
-先关闭旧 CapyIO 窗口，在包目录运行：
+先在旧 CapyIO 选择“节点 → 退出节点（停止共享）”，在包目录运行：
 
 ```powershell
 .\verify_local_debug_bundle.ps1 -PackageRoot .
 .\capyio-desktop.exe
 ```
+
+关闭窗口只退出 UI，节点仍在后台运行；重开界面接回原节点。升级、回滚、移除前
+必须选择“退出节点”，仅关窗不够。新目录的 UI 不会连接旧目录的 Host。
 
 只启动此 `capyio-desktop.exe`，不要手动启动服务/worker EXE。界面已内嵌，
 不需要 localhost 开发服务器。使用原 Windows 配对账号；如既有驱动要求
@@ -63,26 +66,9 @@ install_local_debug_bundle.ps1 的 PackageRoot，安装回原目录；快捷方�
 
 ## Windows 本地文件升级
 
-### 屏幕共享使用与恢复
+### 屏幕共享状态
 
-1. 两端使用原配对身份连接。若从平板发起，先在 Windows「本机共享」
-   勾选「Windows 扩展屏幕」；已配对不等于已发布显示资源。
-2. 在「跨设备扩展屏」选择节点和“自动”画质。首次资源请求仍需允许；
-   自动模式在启动时选择屏幕比例、最高 60 FPS 和推荐码率，不是网络动态码率。
-3. 任意一端停止：平板点“停止共享”，或 Windows 点“停止共享并恢复桌面”。
-   等待停止完成后再开启下一次；不要单独启动 worker。
-4. 平板按 Home 或锁屏会停止本次显示共享；音频等其它共享不由此操作停止。
-   回到前台后重新开始，不自动恢复屏幕会话。旋转由接收页适配，不切换协商参数。
-5. 网络断开后应退出接收并清理扩展屏。恢复节点连接后重新开始。
-   若提示“停止/恢复未确认”，先检查显示服务和 Windows 显示布局，不视为已恢复成功。
-6. 不要在共享中直接把 Windows 扩展屏改成 120 Hz；当前产品界面只支持
-   30/60 FPS，模式被外部修改会中止本次共享。先停止，再在 CapyIO 调整画质。
-
-接收页统计中的“协商 FPS/码率”是配置，不是实测吞吐；“实测呈现”来自帧计数。
-故障时保留页面错误码；不要通过重配对、卸载或清数据处理普通显示故障。
-
-显示功能本阶段按用户确认收尾，沿用此前出画、持续运行及停止恢复的验收。
-2026-10-01 的 RDP 环境绑定失败不作为新的通过证据；用户明确不再保留单独补测任务。
+M0/M1 的 Windows 节点不发布 GameStream 显示端口。启动屏幕共享会返回 CAPY.DISPLAY.ENGINE_UNAVAILABLE。原生显示引擎将在 M2A 接入。[ADR 1600](adr/1600-v2-personal-mesh-baseline-and-legacy-purge.md)
 
 ### 首次连接与更新后恢复
 
@@ -110,6 +96,16 @@ CapyIO 程序，然后：
 若目标包含已注册的 Broker，脚本拒绝执行：服务工作程序路径/哈希配置必须通过
 另行批准的服务更新流程同步，不能用此文件升级脚本绕过服务边界。
 
+完整 schema-v3 安装目录升级时同步清单中的运行文件哈希，保留原 APK/文档记录，
+另记 runtimeUpgrade 来源。清单与运行文件一起回滚，不把局部升级标成整包重建。
+校验已升级目录时使用 `verify_local_debug_bundle.ps1 -PackageRoot <目录> -AllowRollbackBackups`；
+默认分发包校验仍拒绝备份和其他额外文件。可恢复移除支持已升级目录，恢复时保留
+原归档中的回滚历史，只复制应用清单所列文件到新目录。
+
+此运行文件升级会保留目标原有的 `.ps1` 工具。校验、回滚、移除和恢复应继续使用
+新分发包中的工具路径；本节的相对命令均在新分发包目录执行，不调用旧安装目录
+中的脚本。旧校验器可能不支持 `-AllowRollbackBackups`。
+
 旧文件备份到目标目录 `.capyio-backups/<时间戳>`。复制失败自动尝试恢复；
 如果文件占用导致恢复也失败，关闭占用程序并用保留的备份重试，不删除配对：
 
@@ -135,31 +131,10 @@ CapyIO 程序，然后：
 .\scripts\build_integrated_test_package.ps1 `
   -ExpectedAndroidSignerSha256 '<可信旧APK的64位证书指纹>' `
   -AndroidSdkRoot '<SDK目录>' `
-  -DisplayRuntimeManifest '<显示依赖目录中的package-inputs.json>' `
   -AcknowledgeLocalDebugThirdParty
 ```
 
-脚本默认离线重建第一方产物和含显示 JNI 的完整 APK；显示第三方 stage 及
-Xbox sidecar 必须已按现有记录准备，不隐式下载/重新构建。显式依赖清单格式：
-
-```json
-{
-  "distribution": "local-debug-only",
-  "licenseNotice": "GPL display integration; local debug only; upstream/patch records remain required before any redistribution",
-  "artifacts": [
-    { "file": "libcapyio_display_engine.dll", "sha256": "<64位SHA256>" },
-    { "file": "tools/sunshine_wgc_capture.exe", "sha256": "<64位SHA256>" },
-    { "file": "libgcc_s_seh-1.dll", "sha256": "<64位SHA256>" },
-    { "file": "libstdc++-6.dll", "sha256": "<64位SHA256>" },
-    { "file": "libvpl-2.dll", "sha256": "<64位SHA256>" },
-    { "file": "libwinpthread-1.dll", "sha256": "<64位SHA256>" }
-  ]
-}
-```
-
-清单旁的文件逐个校验；不会扫描复制整目录（避免误带连接配置/凭据）。显示
-worker 固定取本轮 `target/debug/capyio-display-engine-worker.exe`，不取第三方
-stage 中可能过期的 worker。APK 缺少显示 JNI 会直接失败，不交付残缺 APK。
+M0.1 的 Windows 包只从构建目录选取当前 Broker 和原生音频等所需程序。显示引擎在 M0/M1 期间不可用。集成版 Android APK 和 Xbox sidecar 仍使用已准备的第三方构建输入。[ADR 1600](adr/1600-v2-personal-mesh-baseline-and-legacy-purge.md)
 
 如果用 `-UseExistingArtifacts`，只封装已经构建的文件，清单明确记录源码对应
 关系未验证；打包前停止并行构建。输出为新建 `target/integrated-test/CapyIO-debug-*`

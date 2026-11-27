@@ -6,13 +6,16 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     error::Error,
     fmt,
     net::{Ipv4Addr, SocketAddr, TcpListener},
     str::FromStr,
     time::Duration,
 };
+
+#[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+use std::collections::BTreeMap;
 
 use capyio_android_host::{
     AndroidCatalogProjectionError, AndroidMotionAction, AndroidMotionSample, AndroidPointerSample,
@@ -29,7 +32,7 @@ use capyio_core::{CapabilityId, NodeId, PortId, PortRef, RouteId, SessionId, Str
 use capyio_input::{
     InputStreamDescriptor, TouchpadButtonType, TouchpadDescriptor, TouchpadPhysicalSize,
 };
-use capyio_pairing::{PairedPeerDirectory, PairingError};
+use capyio_pairing::{LegacyPairedPeerDirectory, PairingError};
 use capyio_remote_touchpad_adapter::{
     PrivateTouchpadPacketSource, PrivateTouchpadPacketSourceError, PrivateTouchpadPacketV1,
     PrivateTouchpadRouteBinding, PrivateTouchpadTransportCodecV1,
@@ -37,10 +40,11 @@ use capyio_remote_touchpad_adapter::{
 };
 use capyio_runtime::{NodeRuntime, RuntimeError, RuntimeSnapshot};
 
-#[cfg(target_os = "android")]
+#[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
 mod android_ffi;
+#[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+mod audio_lifecycle;
 mod control_exchange;
-mod display_catalog;
 mod touchpad_consent;
 pub use control_exchange::{
     authenticate_android_control_dial, exchange_accepted_android_catalog,
@@ -112,7 +116,7 @@ pub fn canonicalize_android_pairing_directory(
 ) -> Result<Vec<u8>, AndroidPairingDirectoryError> {
     let local_node_id = NodeId::from_str(local_node_id)
         .map_err(|_| AndroidPairingDirectoryError::InvalidLocalNodeId)?;
-    PairedPeerDirectory::decode_json(local_node_id, json)
+    LegacyPairedPeerDirectory::decode_json(local_node_id, json)
         .and_then(|directory| directory.encode_json())
         .map_err(AndroidPairingDirectoryError::Directory)
 }
@@ -123,7 +127,7 @@ pub fn android_pairing_directory_peer_count(
 ) -> Result<usize, AndroidPairingDirectoryError> {
     let local_node_id = NodeId::from_str(local_node_id)
         .map_err(|_| AndroidPairingDirectoryError::InvalidLocalNodeId)?;
-    PairedPeerDirectory::decode_json(local_node_id, json)
+    LegacyPairedPeerDirectory::decode_json(local_node_id, json)
         .map(|directory| directory.peers().len())
         .map_err(AndroidPairingDirectoryError::Directory)
 }
@@ -134,7 +138,7 @@ pub fn android_pairing_directory_active_credential_handles(
 ) -> Result<Vec<String>, AndroidPairingDirectoryError> {
     let local_node_id = NodeId::from_str(local_node_id)
         .map_err(|_| AndroidPairingDirectoryError::InvalidLocalNodeId)?;
-    PairedPeerDirectory::decode_json(local_node_id, json)
+    LegacyPairedPeerDirectory::decode_json(local_node_id, json)
         .map(|directory| {
             directory
                 .active_peers()
@@ -149,7 +153,6 @@ pub enum AndroidControlListenerError {
     InvalidLocalNodeId,
     Pairing(PairingError),
     NoActivePeer,
-    MultipleActivePeers,
     Credential(ControlCredentialError),
     Transport(ControlTlsError),
     Runtime(AndroidCatalogRuntimeError),
@@ -159,7 +162,6 @@ pub enum AndroidControlListenerError {
 pub enum AndroidControlDialError {
     Pairing(PairingError),
     NoActivePeer,
-    MultipleActivePeers,
     Credential(ControlCredentialError),
     Transport(ControlTlsError),
     Runtime(AndroidCatalogRuntimeError),
@@ -170,9 +172,6 @@ impl fmt::Display for AndroidControlDialError {
         match self {
             Self::Pairing(error) => error.fmt(formatter),
             Self::NoActivePeer => formatter.write_str("no active paired peer is configured"),
-            Self::MultipleActivePeers => {
-                formatter.write_str("multiple active peers require an explicit selection")
-            }
             Self::Credential(error) => error.fmt(formatter),
             Self::Transport(error) => error.fmt(formatter),
             Self::Runtime(error) => error.fmt(formatter),
@@ -188,8 +187,6 @@ impl fmt::Display for AndroidControlListenerError {
             Self::InvalidLocalNodeId => formatter.write_str("local Node ID is invalid"),
             Self::Pairing(error) => error.fmt(formatter),
             Self::NoActivePeer => formatter.write_str("no active paired peer is configured"),
-            Self::MultipleActivePeers => formatter
-                .write_str("multiple active paired peers require a listener-selection policy"),
             Self::Credential(error) => error.fmt(formatter),
             Self::Transport(error) => error.fmt(formatter),
             Self::Runtime(error) => error.fmt(formatter),
@@ -209,9 +206,7 @@ impl Error for AndroidControlListenerError {
     }
 }
 
-/// Socket-owning Android control acceptor for the currently supported
-/// single-active-peer policy. It never advertises itself; discovery starts only
-/// after the platform Service has retained this object and its bound port.
+/// Legacy fixture listener bound to an explicitly selected record.
 pub struct AndroidControlListenerV1 {
     server: AuthenticatedControlServer,
     touchpad_identity: ControlTlsServerIdentity,
@@ -222,21 +217,19 @@ impl AndroidControlListenerV1 {
     pub fn from_listener(
         listener: TcpListener,
         local_node_id: &str,
+        peer_id: NodeId,
         directory_json: &[u8],
         encoded_credential: &[u8],
         io_timeout: Duration,
     ) -> Result<Self, AndroidControlListenerError> {
         let local_node_id = NodeId::from_str(local_node_id)
             .map_err(|_| AndroidControlListenerError::InvalidLocalNodeId)?;
-        let directory = PairedPeerDirectory::decode_json(local_node_id, directory_json)
+        let directory = LegacyPairedPeerDirectory::decode_json(local_node_id, directory_json)
             .map_err(AndroidControlListenerError::Pairing)?;
-        let mut active = directory.active_peers();
-        let peer = active
-            .next()
+        let peer = directory
+            .active_peers()
+            .find(|p| p.node_id == peer_id)
             .ok_or(AndroidControlListenerError::NoActivePeer)?;
-        if active.next().is_some() {
-            return Err(AndroidControlListenerError::MultipleActivePeers);
-        }
         let expected_nodes = ControlTlsNodeBinding::new(local_node_id, peer.node_id)
             .map_err(AndroidControlListenerError::Transport)?;
         let bundle = ControlCredentialBundle::decode(encoded_credential)
@@ -415,18 +408,26 @@ impl From<CatalogLinkError> for AndroidCatalogRuntimeError {
     }
 }
 
+#[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
 #[derive(Clone, Debug)]
 struct AndroidAudioUse {
+    adaptive_opus: bool,
+    level: Option<(capyio_protocol::AudioLevel, u64)>,
+    level_sent_at: u64,
+    level_sequence: u64,
     peer_route: capyio_core::Route,
     offer: capyio_protocol::NativeAudioDataOffer,
-    peer_address: String,
+    local_address: std::net::Ipv4Addr,
+    peer_address: std::net::Ipv4Addr,
     local_port: Option<u16>,
     offer_pending: bool,
     observed_state: capyio_core::RouteState,
 }
 
+#[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
 #[derive(Clone, Debug)]
 struct AndroidCameraUse {
+    control: Option<capyio_protocol::v2::CameraControl>,
     route_id: capyio_core::RouteId,
     offer: Option<(capyio_protocol::CameraDataOffer, String, u64)>,
     local_intent: bool,
@@ -434,25 +435,44 @@ struct AndroidCameraUse {
 
 #[derive(Clone, Debug)]
 pub struct AndroidCatalogRuntimeV1 {
-    display_use: display_catalog::DisplayUse,
+    #[cfg(target_os = "android")]
+    edge: android_ffi::EdgeState,
+    #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+    office: android_ffi::OfficeState,
+    #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+    media_fences: capyio_control_link::media::workstation::MediaFenceDirectory,
+    #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
     audio_uses: BTreeMap<capyio_core::RouteId, AndroidAudioUse>,
+    #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
     camera_use: Option<AndroidCameraUse>,
+    #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+    touchpad_use: Option<android_ffi::TabletTouchpad>,
+    #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+    media_streams: BTreeMap<capyio_core::StreamId, android_ffi::AndroidMedia>,
+    #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
     audio_local_intent: BTreeSet<capyio_core::RouteId>,
     audio_status_pending: BTreeSet<capyio_core::RouteId>,
+    #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+    audio_checks: BTreeMap<capyio_core::RouteId, (capyio_protocol::v1::AudioCheck, u64, bool)>,
+    #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
     controller_use: Option<capyio_core::RouteId>,
+    #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
     controller_local_intent: Option<capyio_core::RouteId>,
-    controller_status_pending: Option<capyio_core::RouteId>,
+    #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
     controller_observed_state: Option<(capyio_core::RouteId, capyio_core::RouteState)>,
+    #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
     controller_settings: Option<capyio_protocol::v1::ControllerSettingsState>,
-    controller_settings_request_origin: Option<(capyio_core::SessionId, u64)>,
-    controller_settings_request: Option<(
-        capyio_core::SessionId,
-        capyio_protocol::v1::ControllerSettingsRequest,
-    )>,
-    controller_receiver: Option<(
-        capyio_core::SessionId,
-        capyio_protocol::v1::ControllerReceiverOffer,
-    )>,
+    #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+    controller_settings_request_origin: Option<(capyio_core::SessionId, NodeId, u64)>,
+    #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+    controller_settings_requests:
+        BTreeMap<(capyio_core::SessionId, NodeId), capyio_protocol::v1::ControllerSettingsRequest>,
+    #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+    controller_settings_replies:
+        BTreeMap<(capyio_core::SessionId, NodeId), capyio_protocol::v1::ControllerSettingsState>,
+    #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+    controller_receivers:
+        BTreeMap<(capyio_core::SessionId, NodeId), capyio_protocol::v1::ControllerReceiverOffer>,
     runtime: NodeRuntime,
     touchpad_consent: touchpad_consent::TouchpadConsentGate,
     publication_revision: u64,
@@ -471,8 +491,13 @@ mod connected_catalog_tests {
         assert!(!selected.is_empty());
         assert!(selected.len() < local.capabilities.len());
         for capability in local.capabilities.values() {
-            assert_eq!(selected.contains(&capability.id), capability.ports.values().any(|port|
-                port.direction == capyio_core::PortDirection::Source));
+            assert_eq!(
+                selected.contains(&capability.id),
+                capability
+                    .ports
+                    .values()
+                    .any(|port| port.direction == capyio_core::PortDirection::Source)
+            );
         }
     }
 
@@ -515,6 +540,7 @@ impl AndroidCatalogRuntimeV1 {
     /// remain mandatory before any catalog is applied.
     pub fn dial_paired_catalog_exchange(
         &mut self,
+        peer_id: NodeId,
         endpoint: ControlTlsEndpoint,
         directory_json: &[u8],
         encoded_credential: &[u8],
@@ -522,6 +548,7 @@ impl AndroidCatalogRuntimeV1 {
     ) -> Result<CatalogControlLink, AndroidControlDialError> {
         let (channel, display_name) = authenticate_android_control_dial(
             self.runtime.snapshot().local_node.id,
+            peer_id,
             endpoint,
             directory_json,
             encoded_credential,
@@ -575,12 +602,8 @@ impl AndroidCatalogRuntimeV1 {
         allow: bool,
         now_ms: u64,
     ) -> Result<(), String> {
-        if self.display_use.route == route_id.to_string() {
-            self.touchpad_consent.resolve_bounded(&mut self.runtime,route_id,allow,now_ms,
-                Some(self.display_use.peer_deadline.unwrap_or(now_ms.saturating_add(600_000))))?;
-        } else {
-            self.touchpad_consent.resolve(&mut self.runtime, route_id, allow, now_ms)?;
-        }
+        self.touchpad_consent
+            .resolve(&mut self.runtime, route_id, allow, now_ms)?;
         // Consent may be resolved asynchronously by UI or remembered permission,
         // before any media offer/job exists. Publish the grant independently.
         self.audio_status_pending.insert(route_id);
@@ -588,25 +611,46 @@ impl AndroidCatalogRuntimeV1 {
     }
 
     pub fn new(json: &str) -> Result<Self, AndroidCatalogRuntimeError> {
-        let mut node = decode_android_catalog_json(json)?;
-        display_catalog::install(&mut node);
+        let node = decode_android_catalog_json(json)?;
         Ok(Self {
-            display_use: display_catalog::DisplayUse::default(),
+            #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+            office: Default::default(),
+            #[cfg(target_os = "android")]
+            edge: Default::default(),
             runtime: NodeRuntime::new(node)?,
+            #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+            media_fences: Default::default(),
+            #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
             audio_uses: BTreeMap::new(),
+            #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
             camera_use: None,
+            #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+            touchpad_use: None,
+            #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+            media_streams: Default::default(),
+            #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
             audio_local_intent: BTreeSet::new(),
             audio_status_pending: BTreeSet::new(),
+            #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+            audio_checks: BTreeMap::new(),
             touchpad_consent: touchpad_consent::TouchpadConsentGate::default(),
             publication_revision: 0,
-            controller_receiver: None,
+            #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+            controller_receivers: BTreeMap::new(),
+            #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
             controller_use: None,
+            #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
             controller_local_intent: None,
-            controller_status_pending: None,
+            #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
             controller_observed_state: None,
+            #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
             controller_settings: None,
+            #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
             controller_settings_request_origin: None,
-            controller_settings_request: None,
+            #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+            controller_settings_requests: Default::default(),
+            #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+            controller_settings_replies: Default::default(),
         })
     }
 
@@ -614,8 +658,7 @@ impl AndroidCatalogRuntimeV1 {
         &mut self,
         json: &str,
     ) -> Result<(), AndroidCatalogRuntimeError> {
-        let mut node = decode_android_catalog_json(json)?;
-        display_catalog::install(&mut node);
+        let node = decode_android_catalog_json(json)?;
         let current = self.runtime.snapshot();
         if node.id != current.local_node.id {
             return Err(AndroidCatalogRuntimeError::NodeIdentityChanged);
@@ -632,8 +675,11 @@ impl AndroidCatalogRuntimeV1 {
     /// Host-owned inventory updates remain valid while authenticated peers and
     /// Routes exist; Runtime reconciles only affected local endpoints.
     pub fn replace_catalog(&mut self, json: &str) -> Result<(), AndroidCatalogRuntimeError> {
-        let mut node = decode_android_catalog_json(json)?;
-        display_catalog::install(&mut node);
+        let node = decode_android_catalog_json(json)?;
+        #[cfg(any(test, target_os = "android", feature = "host-jni-test"))]
+        let node = self.office.with_sink(node)?;
+        #[cfg(target_os = "android")]
+        let node = self.edge.catalog(node)?;
         if node.id != self.runtime.snapshot().local_node.id {
             return Err(AndroidCatalogRuntimeError::NodeIdentityChanged);
         }
@@ -656,10 +702,19 @@ impl AndroidCatalogRuntimeV1 {
     /// The publication selector names Sources only; compatible Sinks are
     /// automatically retained by the catalog encoder and must not be selected.
     pub fn published_source_capabilities(&self) -> BTreeSet<CapabilityId> {
-        self.runtime.snapshot().local_node.capabilities.iter()
-            .filter(|(_, capability)| capability.ports.values().any(|port|
-                port.direction == capyio_core::PortDirection::Source))
-            .map(|(id, _)| *id).collect()
+        self.runtime
+            .snapshot()
+            .local_node
+            .capabilities
+            .iter()
+            .filter(|(_, capability)| {
+                capability
+                    .ports
+                    .values()
+                    .any(|port| port.direction == capyio_core::PortDirection::Source)
+            })
+            .map(|(id, _)| *id)
+            .collect()
     }
 
     /// Completes the first catalog exchange for an already mutually

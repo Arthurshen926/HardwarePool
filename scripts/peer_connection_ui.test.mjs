@@ -1,5 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { requiresConnectionAttention } from '../apps/desktop/src/lib/peer-connection.ts';
+
+test('automatic retry pauses for credentials but not temporary network failures', () => {
+  for (const detail of ['invalid peer certificate: BadSignature', 'Windows DPAPI unprotection failed',
+    'credential could not be loaded', 'pairing directory refresh failed', 'peer revoked']) {
+    assert.equal(requiresConnectionAttention(new Error(detail)), true);
+  }
+  for (const detail of ['connection refused', 'os error 10060', 'connection timed out', 'catalog receive failed']) {
+    assert.equal(requiresConnectionAttention(detail), false);
+  }
+});
 import { parsePairedPeers, controlConnectionError } from '../apps/desktop/src/lib/peer-connection.ts';
 
 const peer = { nodeId: '00000000-0000-4000-8000-000000000001', displayName: 'Tablet', revoked: false };
@@ -55,4 +66,11 @@ test('certificate mismatch guidance does not equate matching SID/path with match
   for (const hint of ['对照两端显示的配对时间', '不同进程读取了不同文件', '正常启动的 Windows 窗口', '不要复制 Windows 私钥']) {
     assert.ok(message.includes(hint), message);
   }
+});
+
+test('first trust points to PIN while network failures do not request re-pairing', () => {
+  assert.match(controlConnectionError('unpaired Node'), /连接一台新设备.*PIN/);
+  assert.match(controlConnectionError('os error 10061'), /端口拒绝连接/);
+  assert.match(controlConnectionError('os error 10060'), /先排查网络/);
+  assert.match(controlConnectionError('invalid peer certificate: BadSignature; timeout'), /证书与当前窗口/);
 });

@@ -79,6 +79,11 @@
             android:name="dev.capyio.android.MICROPHONE_LAB_STREAM_EPOCH"
             android:value="${capyioMicrophoneStreamEpoch}" />
 
+        <provider
+            android:name=".EdgeClipboardProvider"
+            android:authorities="dev.capyio.android.clipboard"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
@@ -89,11 +94,17 @@
             </intent-filter>
         </activity>
 
-        <activity
-            android:name="dev.capyio.display.app.DisplayActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize"
-            android:exported="false" />
-
+        <service
+            android:name=".input.CapyAccessibilityKvmService"
+            android:exported="true"
+            android:enabled="@bool/accessibility_kvm_supported"
+            android:label="@string/capy_accessibility_kvm_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/capy_accessibility_kvm" />
+        </service>
         <service
             android:name=".AudioNodeService"
             android:exported="false"

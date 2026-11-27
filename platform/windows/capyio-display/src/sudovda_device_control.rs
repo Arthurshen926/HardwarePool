@@ -272,6 +272,20 @@ impl SudoVdaDeviceController {
         self.inner.remove(identity)
     }
 
+    pub fn watchdog_timeout(&mut self) -> Result<Duration, SudoVdaDeviceControlError> {
+        let mut response = [0; 8];
+        let n = self.inner.transport.call(
+            "query watchdog",
+            crate::sudovda_control::IOCTL_SUDOVDA_GET_WATCHDOG,
+            &[],
+            &mut response,
+        )?;
+        require_exact_length("query watchdog", n, response.len())?;
+        Ok(Duration::from_secs(u64::from(u32::from_le_bytes(
+            response[..4].try_into().expect("watchdog field"),
+        ))))
+    }
+
     pub fn ping(&mut self) -> Result<(), SudoVdaDeviceControlError> {
         self.inner.ping()
     }

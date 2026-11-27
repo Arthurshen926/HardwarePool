@@ -71,5 +71,8 @@ fn automatic_is_a_start_request_not_a_launch_override() {
         Some(SessionId::new()),
         v1::envelope::Payload::DisplaySessionControl(value),
     );
-    assert_eq!(decode_envelope(&encode_envelope_checked(&envelope).unwrap()).unwrap(), envelope);
+    assert_eq!(
+        decode_envelope(&encode_envelope_checked(&envelope).unwrap()).unwrap(),
+        envelope
+    );
 }

@@ -326,6 +326,11 @@ public:
     STDMETHODIMP GetApoNotificationRegistrationInfo(_Out_writes_(*count) APO_NOTIFICATION_DESCRIPTOR** apoNotifications, _Out_ DWORD* count);
     STDMETHODIMP_(void) HandleNotification(_In_ APO_NOTIFICATION* apoNotification);
 
+    STDMETHOD(IsInputFormatSupported)(
+        IAudioMediaType* pOutputFormat,
+        IAudioMediaType* pRequestedInputFormat,
+        IAudioMediaType** ppSupportedInputFormat);
+
     STDMETHOD(IsOutputFormatSupported)(
         IAudioMediaType* pInputFormat,
         IAudioMediaType* pRequestedOutputFormat,
@@ -348,6 +353,7 @@ public:
 private:
     capyio::render_ring::Producer m_renderRing;
     capyio::capture_ring::Consumer m_captureConsumer;
+    capyio::capture_ring::OutputAdapter m_captureOutput;
     MicrophoneBridgeRole m_microphoneBridgeRole = MicrophoneBridgeRole::Detached;
     volatile LONG m_endpointGainMillion;
     wil::com_ptr_nothrow<IAudioEndpointVolume> m_endpointVolume;

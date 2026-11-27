@@ -13,6 +13,51 @@ pub enum LensFacing {
     Unknown,
 }
 
+/// Capture geometries understood by the camera adapter, broker and projection.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraMode {
+    Hd1080p60,
+    Hd1080p30,
+    Hd720p60,
+    #[default]
+    Hd720p30,
+}
+
+impl CameraMode {
+    pub const ALL: [Self; 4] = [
+        Self::Hd1080p60,
+        Self::Hd1080p30,
+        Self::Hd720p60,
+        Self::Hd720p30,
+    ];
+
+    pub const fn dimensions(self) -> (u32, u32, u32) {
+        match self {
+            Self::Hd1080p60 => (1920, 1080, 60),
+            Self::Hd1080p30 => (1920, 1080, 30),
+            Self::Hd720p60 => (1280, 720, 60),
+            Self::Hd720p30 => (1280, 720, 30),
+        }
+    }
+
+    pub fn from_dimensions(width: u32, height: u32, fps: u32) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|mode| mode.dimensions() == (width, height, fps))
+    }
+
+    pub fn spec(self) -> crate::VideoStreamSpec {
+        let (width, height, fps) = self.dimensions();
+        crate::VideoStreamSpec {
+            width,
+            height,
+            frame_rate: crate::FrameRate::new(fps, 1).unwrap(),
+            ..crate::VideoStreamSpec::camera_720p30_nv12()
+        }
+    }
+}
+
 /// Cross-platform camera controls with closed, type-safe semantics.
 ///
 /// Zoom values use thousandths of 1x, so `1000` means 1.0x. Platform-specific

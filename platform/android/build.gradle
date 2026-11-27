@@ -7,8 +7,9 @@ tasks.register('capyioCheck') {
     description = 'Runs the Android node contract, lint, and debug APK build gates.'
     dependsOn ':node-contract:check', ':app:capabilityCompositionTest',
             ':app:audioPeerContractTest',
-            ':app:touchpadTransportContractTest',
-            ':app:displayPrerequisitesContractTest',
+            ':app:controlRecoveryContractTest', ':app:pairingImportContractTest',
+            ':app:touchpadTransportContractTest', ':app:edgeInputContractTest',
+            ':app:displayAvailabilityContractTest',
             ':app:lintDebug', ':app:assembleDebug', ':app:verifyDebugEntrypoints',
-            ':app:verifySharedUiAssets', ':app:assembleDebugAndroidTest'
+            ':app:verifyIntegratedDebugApk', ':app:verifySharedUiAssets', ':app:assembleDebugAndroidTest'
 }

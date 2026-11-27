@@ -170,7 +170,10 @@ final class AndroidCapabilityModules {
                         "Camera Frame Source",
                         CapabilityPortDirection.SOURCE,
                         "capyio.video.frames/1",
-                        List.of("cavc-avc-access-unit-v1"))),
+                        List.of("cavc-avc-access-unit-v1", "cavc-access-unit-v2")),
+                        new CapabilityPortSnapshot("android.camera.control", "Camera Controls",
+                            CapabilityPortDirection.CONTROL, "capyio.control.commands/1",
+                            List.of("camera-settings-v1"))),
                 problemCode);
     }
 

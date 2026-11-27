@@ -29,6 +29,16 @@ public final class AndroidCapabilityModulesContractTest {
     private AndroidCapabilityModulesContractTest() {}
 
     public static void main(String[] args) throws Exception {
+        PcmLevelMeter meter = new PcmLevelMeter();
+        check(!PcmLevelMeter.fresh(meter.sample(), 100));
+        meter.record(new byte[]{0,0,0,0},4,100);
+        check(PcmLevelMeter.peak(meter.sample())==0 && PcmLevelMeter.fresh(meter.sample(),100));
+        meter.record(new byte[]{0,(byte)128,(byte)255,127},4,200);
+        check(PcmLevelMeter.peak(meter.sample())==1000);
+        check(!PcmLevelMeter.fresh(meter.sample(),1201));
+        meter.reset(); check(meter.sample()==0);
+        meter.record(new byte[]{0,64},2,300); check(PcmLevelMeter.peak(meter.sample())==500);
+        meter.record(new byte[]{0},1,400); check(PcmLevelMeter.timestamp(meter.sample())==300);
         exposesTheCompleteNonDisplayMigrationInventory();
         reflectsPermissionAndAudioLifecycleState();
         reflectsGenerationBoundImuLifecycleState();
@@ -381,7 +391,7 @@ public final class AndroidCapabilityModulesContractTest {
                 HardwarePresence.PRESENT).snapshot("test-node");
 
         String json = AndroidUiSnapshotJson.encode(catalog, "16", "0.4.3-dev");
-        check(json.startsWith("{\"backendMode\":\"android_node\",\"schemaVersion\":5,"));
+        check(json.startsWith("{\"backendMode\":\"android_node\",\"schemaVersion\":6,"));
         check(json.contains("\"controlPlane\":{\"schemaVersion\":1,\"simulated\":false"));
         check(json.contains("\"discoveryState\":\"not_started\""));
         check(json.contains("\"pairingState\":\"not_configured\""));
@@ -396,7 +406,7 @@ public final class AndroidCapabilityModulesContractTest {
         check(occurrences(json, "\"selectableForSharing\":true") == 5);
         check(occurrences(json, "\"selectableForSharing\":false") == 2);
         check(occurrences(json, "\"selectedForSharing\":false") == 7);
-        check(json.endsWith("\"imuFixture\":null}"));
+        check(!json.contains("imuFixture"));
         String pairingReady = AndroidUiSnapshotJson.encode(
                 catalog, "16", "0.4.3-dev", java.util.Set.of(), "ready", 0);
         check(pairingReady.contains("\"pairingState\":\"ready\""));
@@ -936,6 +946,14 @@ public final class AndroidCapabilityModulesContractTest {
         AndroidHapticsCommand rumble = AndroidHapticsCommand.rumble(4, 250, 800, 120);
         check(rumble.generation() == 4 && rumble.highFrequency() == 800);
         check(AndroidHapticsCommand.stop(4).stop());
+
+        var record = java.nio.ByteBuffer.allocate(24);
+        record.put(5, (byte) 1).putShort(6, (short) 120)
+                .putShort(16, (short) 16383).putShort(18, (short) 52428);
+        AndroidHapticsCommand admitted = AndroidHapticsCommand.fromAdmittedRecord(4, record.array());
+        check(admitted.equals(rumble) && admitted.amplitude(100) == 204);
+        record.put(5, (byte) 0);
+        check(AndroidHapticsCommand.fromAdmittedRecord(4, record.array()).stop());
         boolean rejected = false;
         try {
             AndroidHapticsCommand.rumble(4, 0, 0, 120);

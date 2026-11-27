@@ -1,5 +1,61 @@
 # CapyIO Architecture
 
+## Office virtual display (M2A)
+
+Office display capture runs on the interactive Windows desktop with a
+verified broker target. A GPU texture survives the last change until the
+100 ms refinement request. Cursor updates run independently of video.
+The Windows or Android Sink owns decoder and presentation lifetime for its
+Route. The UI requests a specific peer, mode and placement. Display has no
+dependency on input capture or injection. [ADR 1605](adr/1605-office-virtual-display-zero-idle-and-hardware-cursor.md)
+
+## Spatial Desk and shell lifecycle (M1.4)
+
+The single-instance Windows shell owns the tray and creates the Spatial Desk
+WebView on demand. Login startup invokes the same shell in hidden mode. It
+starts or reconnects to the headless Node Host through the verified local pipe.
+Closing the window retains the tray. Explicit Node exit waits for the Host
+process to finish draining. Android's Connected Mesh Hub presents the current
+Service and authenticated-peer state. [ADR 1604](adr/1604-spatial-desk-tray-and-android-hub.md)
+
+## Workstation authority (M1.3)
+
+Session 0 owns the VHF file and the SudoVDA device-wide watchdog. DesktopHost owns interactive topology, preset storage and authenticated peer workers. The Port owner serializes takeover and waits for local quiescence before giving another worker delivery authority. See [ADR 1603](adr/1603-zero-uac-broker-preemption-and-spatial-presets.md).
+
+DesktopHost opens both workstation endpoints at ordinary user integrity. The broker keeps each VHF handle and the device-wide SudoVDA watchdog in Session 0. One coordinator in the interactive host resolves broker-owned adapter LUIDs and target IDs against the current CCD topology and submits changed positions together. The broker reconciles its reserved virtual target identities on restart. Monitor control and spatial layout can be exercised independently of the M2A display media engine.
+
+The authenticated control worker owns the local endpoint reservation. The exclusive Port owner compares the observed owner fence, disables the displaced Route's data binding across connections, revokes its claim, and waits for local release before committing a successor. The replacement starts in `Starting` pending Adapter readiness. Windows suspend and resume invalidate existing workstation connections and trigger a fresh admission check.
+
+The v2 Windows Broker owns independently configured camera allocation and native audio listeners. The desktop display engine is unavailable through M1. [ADR 1600](adr/1600-v2-personal-mesh-baseline-and-legacy-purge.md)
+
+ADR 1511 adds explicit service allocation for ordinary-user camera shared memory.
+The service handles allocation only; user processes retain media and camera lifetime.
+The ordinary-user path passed local-lab media validation on 2026-10-04 with the
+explicitly configured service (see ALPHA_GAP_CLOSEOUT_20261003.md). Previously
+packaged installers still require separate service deployment; this is not a
+clean-machine or production installation claim.
+
+ADR 1509 now separates Windows UI and Node Host processes. Normal launch creates
+only a Tauri command proxy; --node-host owns Runtime and platform workers without
+a Tauri app/WebView. Closing UI leaves Host running; reopening reconnects through
+a versioned, bounded, current-user/session named pipe. Explicit node exit joins
+API workers before Runtime teardown. The same binary provides both process modes.
+
+Alpha camera projection and elevation results apply to their recorded builds.
+M0 retains the separate camera allocation handoff. The Windows Node decrypts authorized CDP1 camera units and feeds the user-owned decoder through an inherited pipe. The separate allocation handoff remains in force. [ADR 1602](adr/1602-tri-path-encrypted-capy-data-plane.md)
+
+ADR 1507 adds native pending enrollment journals and explicit idempotent local
+recovery. The process/Service, not the WebView, persists preparation before the
+network worker acknowledges it. Only public peer metadata is journaled outside
+the existing platform-protected credential store.
+
+ADR 1506's opt-in fileless-enrollment implementation is outside deterministic
+Core and outside admitted control Sessions. A Windows process-owned worker and
+the Android Service own the expiring pairing lifecycle and native persistence;
+the shared Vue panel only submits typed actions and reads public state/PIN.
+First trust rejects replacement of an existing pin. Its Alpha interruption and
+single-active-Android-peer limitations are explicit in ADR 1506.
+
 > Version: 0.4-pre-alpha
 > Status: normative for the CapyIO foundation
 
@@ -288,18 +344,7 @@ next bounded connection turn sends it, and the peer atomically replaces only
 the authenticated Node's catalog. Heartbeat and catalog frames may interleave
 without moving socket I/O into UI or hardware callbacks.
 
-On Windows, the headless `CapyIOBroker` service selected by ADR 0033 owns the
-dedicated virtual-speaker Broker, privileged cross-session render mapping and
-child lifecycle. ADR 0034 gives ordinary CapyIO Desktop a bounded local
-start/stop/status boundary; Tauri is not privileged and does not own the
-service Route's lifetime. Its direct supervisor remains a development fallback.
-
-ADR 0040 deliberately splits microphone ownership by privilege. The same
-`CapyIOBroker` service owns the global capture mapping required by AudioDG,
-while an ordinary-user `capyio-microphone-host` owns the user-local MicYou
-configuration and child process. Desktop controls that host through a separate
-bounded owner-scoped pipe and does not stop it on window shutdown. Direct
-desktop supervision remains a development fallback.
+The Windows Broker owns independently configured, SID-scoped audio control and camera allocation. Its package receipt identifies the native audio workers. Ordinary desktop startup loads local identity and capabilities without launching compatibility processes.
 
 ### Protocol
 
@@ -383,11 +428,7 @@ permissions, lifecycle and APIs. Mobile platforms may require in-process work;
 desktop platforms prefer Sidecars for large or failure-prone components.
 The Windows `capyio-process-presence` helper confines bounded owner-PID TCP
 table FFI behind a safe count-only API. It never enters Core or Runtime and does
-not expose peer addresses. The Windows `capyio-micyou-host-config` boundary
-loads only a complete development override or a schema-versioned file below a
-fixed user-local CapyIO path. It is not a WebView filesystem API.
-`capyio-microphone-host` consumes that boundary as the ordinary user and never
-accepts a launch path or endpoint identity from its local control client.
+not expose peer addresses. Native media workers stay behind the service contracts in ADR 1600.
 
 ### UI
 
@@ -401,32 +442,18 @@ Quick Actions select Route Templates. Workspace exposes the technical graph.
 The WebView sees narrow DTO commands only and has no arbitrary shell/filesystem
 power.
 
-The Windows Tauri process owns one `DesktopNodeState` containing the
-`NodeRuntime`, bootstrap Session identity and demo Route allow-list. `DemoLab`
-is consumed only to construct deterministic startup data; background audio,
-microphone, IMU and gamepad workers share the process-owned Runtime directly.
-This removes the test-fixture wrapper from the long-lived host ownership
-boundary so a later authenticated control connection can mutate the same
-Runtime. ADR 1457 now supplies one outbound paired-candidate owner; construction
-still grants no peer trust and opens no socket.
-
-ADR 1400 makes the Vue 3/TypeScript presentation shared across the Windows and
-future Android Tauri shells while keeping each platform's Runtime service,
-permissions, hardware APIs and real-time workers native. `UiSnapshot` schema 5
-projects local and peer Capability catalogs with explicit Port directions plus
-a schema-v1 control-plane readiness record. The record distinguishes discovery
-listener, pairing store, authenticated connection and catalog exchange state;
-zero or stopped state is not presented as an established connection. The
-UI separates the tasks “share local capabilities” and “use peer capabilities”
-without inventing global sender/receiver Node roles. A local Source checkbox is
-publication intent only; Session trust, Route authorization, permission and
-worker lifecycle remain distinct host-owned operations. The current Tauri
-catalog is fixture-backed and must remain labeled simulated until an Adapter
-has actually enumerated the host.
+The headless Windows Node Host owns one `DesktopNodeState` and `NodeRuntime`.
+It loads the installation identity, registers local catalogs and reports startup
+errors to its process owner. Pairing, Session creation and route admission are
+separate operations. The Tauri UI attaches to this host. Snapshot schema 6
+projects real descriptors and owner-qualified remote capabilities. Runtime keeps
+route insertion order independently of its bounded event history. Desktop exposes
+the latest committed event sequence and a content-equality token for its bounded
+connectivity, sharing and audio observations.
+`DemoLab` is a test and explicit CLI fixture.
 
 The Windows control-plane state owns a `DiscoveryIngress` and
-`PairedPeerDirectory` bound to the same local Node ID as its Runtime. Startup
-and demo reset recover the bounded non-secret directory from the current-user
+`PairedPeerDirectory` bound to the same local Node ID as its Runtime. Startup recovers the bounded non-secret directory from the current-user
 Windows store; an absent file remains an empty directory without a write.
 `UiSnapshot` counts and states are derived from this process-owned inventory.
 Construction alone opens no discovery socket or authenticated connection, and
@@ -452,17 +479,9 @@ candidate set before committing process-local intent. A failed projection leaves
 the previous selection unchanged, while deselection remains possible after a
 previously selected Source becomes Offline.
 
-The built-in Controller view is shared presentation code for desktop and a
-future Android host. It emits closed semantic control changes; a trusted host
-owns stream identity, epoch, sequence and complete-state composition. Desktop
-may expose an explicitly simulated Controller source and IPv4-loopback DSU
-diagnostic, but that fixture is not a peer data plane or Runtime Route claim.
-Its Windows status surface may also request one parameter-free read-only host
-preflight. Fixed host configuration probes the pinned VIIPER identity and
-usbip-win2 Xbox export list; the WebView cannot supply an executable, endpoint,
-bus or attachment port and cannot reach any mutation through this command. The
-probe is single-flight and runs outside the shared gamepad-state lock; only its
-finished immutable status projection is published to the UI.
+The built-in Controller view uses the authenticated peer's native gamepad
+Source with the Windows DSU Sink. Its receiver is owned by the authorized
+Route and releases its state on stop or disconnect.
 
 ## 5. Repository module graph
 
@@ -492,16 +511,7 @@ capyio-control-host
    +--- no socket, crypto or platform dependency
 
 capyio-data-plane
-   ^
-   +--- SensorServer protocol Adapter (bounded mapping; transport separate)
-
-Audio Share process Adapter
-   +--- common selected Speaker stream specification and metrics
-   +--- pinned private AdapterManaged TCP/UDP PCM binding
-
-MicYou process Adapter
-   +--- common selected voice-interactive stream specification and metrics
-   +--- pinned private AdapterManaged TCP/UDP microphone binding
+   +--- typed sample and replay contracts
 
 CapyIO audio media seam
    +--- Session/Route/Stream/epoch/exact-spec binding
@@ -512,13 +522,9 @@ CapyIO audio media seam
 capyio-process-presence
    +--- bounded Windows process-owned TCP observation for platform hosts
 
-capyio-micyou-host-config
-   +--- fixed-path trusted MicYou launch configuration and provisioning CLI
-
 capyio-windows-service
-   +--- privileged Speaker/global-ring service host
-   +--- ordinary-user headless microphone-host binary
-   +--- shared bounded local named-pipe transport
+   +--- SID-scoped native audio Route control and verified workers
+   +--- SID-scoped camera ingress allocation
 ```
 
 Dependency rules:
@@ -612,93 +618,13 @@ Dependency rules:
   haptics semantics plus physical five-contact touchpad frames and
   allocation-free fail-safe epoch/sequence guards. It does not inject input,
   implement DSU/VIIPER/HID/USB-IP or depend on a platform SDK.
-- `capyio-windows-input` is the host composition boundary for DSU and VIIPER
-  Projections. The DSU path registers a typed StandardPort IMU sink, owns one
-  bounded IPv4-loopback Worker per Runtime `ExternalProtocol` Route and
-  activates only after bind plus exact-epoch anchor validation. The VIIPER path
-  registers a typed gamepad sink and activates only after provisioning plus
-  initial neutral succeed. Both complete cleanup before Offline/Stopped,
-  retries use a new Route epoch, and unrelated Routes are never mutated as a
-  side effect. The SensorServer-to-DSU executable is an explicit physical-lab
-  surface, not a production UI/data-plane transport.
-- Its optional usbip-win2 owner is also user mode: it launches one absolute
-  pinned CLI directly, never through a shell; accepts only IPv4 loopback and
-  the VIIPER-derived Xbox 360 export; bounds process time/output; attaches with
-  no persistent retry; and retains one exact hub port. A USB/IP-enabled Route
-  does not become Active until attachment succeeds. Stop writes neutral before
-  exact-port detach and owned-bus removal. Driver install/remove, reboot and
-  boot/security policy remain outside the Runtime Route.
-- A separate read-only desktop preflight reuses those bounds but returns only
-  exact Xbox 360 exports and sanitized readiness. Zero matches is not an error,
-  one match is visible as `export_ready`, and multiple matches fail closed. It
-  neither selects an export for attachment nor owns a Route lifecycle.
+- `capyio-windows-input` owns DSU, synthetic touchpad and VHF user-mode boundaries.
+
 - VCamdroid-compatible encoded video remains an `AdapterManaged` private data
   plane until a complete codec/access-unit contract and explicit decode
   Converter produce `capyio.video.frames/1`.
-- The Audio Share Adapter validates and supervises a pinned external executable;
-  its TCP/UDP PCM contract does not become a Core, Protocol or StandardPort
-  dependency.
-- The v0.3.4 CLI may fall back from a requested PCM format to an endpoint's
-  default format. Its `AdapterManaged` Route therefore advertises an explicit
-  private-negotiated format rather than claiming the requested sample format as
-  an observed result.
-- The CapyIO-authored Audio Share-compatible sender additionally binds a common
-  media Route epoch and validates each PCM packet before stripping the metadata
-  its pinned private wire cannot carry. Its backend contract declares exact
-  payload only, partial format mapping and absent common identity/timing.
-- The MicYou backend contract is explicitly opaque: CapyIO binds its process to
-  one conservative voice Route epoch for lifecycle but neither observes nor
-  claims a common media packet. Private PCM/Opus capability is not exact common
-  stream negotiation evidence.
-- Initial Windows audio hosts may observe process-owned established TCP state
-  through the ADR 0038 platform helper. That signal is transport presence only
-  and never imports peer addresses, Windows structs or lifecycle decisions into
-  Core, Runtime or either Adapter.
-- The desktop composition layer maps that bounded process signal onto one
-  Runtime-owned `AdapterManaged` Route. Consecutive receiver observations are
-  required before activation; receiver loss and child exit submit typed
-  `Problem`/`Offline` transitions. The polling cadence and retry decision remain
-  explicit host policy, and unrelated Routes are never mutated as a side
-  effect.
-- The versioned Quick Action projection exposes only a stable action ID,
-  lifecycle state, evidence label and finite start/retry/stop operations. The
-  executable path and endpoint ID remain trusted host configuration. A complete
-  environment override is accepted for development; otherwise the host reads a
-  deny-unknown-fields schema-v1 file at its fixed user-local path. MicYou may
-  show its validated bind IP/port only as phone connection guidance. A
-  host-owned worker polls independently of the WebView. A
-  bounded number of receiver-wait polls transitions a stuck start to a typed,
-  retryable `Offline` Problem and reaps the external process.
-- Every Audio Share start re-probes the pinned CLI and current endpoint
-  inventory. A configured endpoint that disappeared after RDP, hot-plug or
-  audio-service re-enumeration maps to a sanitized, retryable
-  `CAPY.AUDIO_SHARE.ENDPOINT_UNAVAILABLE` Problem; raw endpoint IDs remain
-  trusted host configuration and do not enter the WebView DTO.
-- The MicYou desktop composition registers an Android microphone Source and a
-  Windows `CapyIO Microphone` Sink as an independent `AdapterManaged` Route.
-  Listener readiness leaves it `Starting`; consecutive process-owned phone TCP
-  observations activate it. Active peer loss stops and reaps the receiver
-  before reporting `Offline`, while bounded initial connection wait and
-  explicit retry use typed Problems and fresh epochs without mutating Speaker
-  or IMU Routes. The capture ring may drain only its bounded already committed
-  frames before exact silence. TCP presence is not recorded as PCM evidence.
-- When the ADR 0040 per-user host is present, desktop maps its typed snapshot
-  back through the same `MicYouProcessBoundary` and Runtime Route rather than
-  creating a second lifecycle model. The host independently bounds phone wait
-  and disconnect cleanup; desktop adopts an already-running host and does not
-  stop it during UI shutdown. The local request remains finite
-  `status`/`start`/`stop` and carries no executable or endpoint authority.
-- The MicYou host configuration CLI probes the separately supplied executable,
-  selects an explicit stable endpoint ID and derives its expected name before
-  writing a new file. It never persists a device index and never silently
-  overwrites existing configuration. Every actual start still re-probes the
-  external process and freshly resolves ID to the current index.
-- The desktop may project the freshly enumerated endpoint display names through
-  short-lived opaque selection tokens. Only tokens in the host-owned current
-  generation map back to endpoint IDs; refresh and successful selection
-  invalidate the map. Selection replaces the supervised process configuration
-  only while the Route is inactive and is intentionally session-local until a
-  trusted persistence design exists.
+- Native audio owns bounded packets, a Route-scoped worker and the SID-scoped Broker interface. Legacy external compatibility wrappers are retired in M0.
+
 - Testkit is never a production dependency of Core/Protocol/Runtime/Adapter SDK.
 - Drivers communicate through minimal validated contracts, never Rust memory
   layout or network/wire messages.
@@ -999,49 +925,12 @@ real-time callback never blocks, allocates, performs file/network I/O or owns
 reconnect policy. SysVAD WASAPI loopback is synthetic and is not real-PCM
 evidence; a custom kernel PCM IPC remains a measured fallback only.
 
-The desktop host has two explicit Audio Share launch modes. The legacy mode
-supervises pinned `as-cmd` against one host-enumerated playback endpoint. The
-dedicated-speaker mode supervises the CapyIO-owned render-ring Broker and has no
-endpoint-selection input: `CapyIO Speaker` is the fixed Projection. Trusted
-host configuration selects the mode; the WebView cannot supply executable or
-network configuration.
-
-For the installed dedicated-speaker flow, `CapyIOBroker` is the privileged
-lifecycle owner. CapyIO Desktop sends only bounded `status`, `start` and `stop`
-requests over the local named pipe defined by ADR 0034 and projects the typed
-service snapshot into its existing Runtime Route. Service launch paths and
-network settings remain administrator configuration. Closing the UI does not
-stop a service-owned Route; the legacy direct process path is a development
-fallback when the service boundary is absent.
-
-ADR 1501 adds a separate opt-in SID-scoped native audio Route handoff to the SCM
-host. Unlike the unchanged legacy pipe, this accepts a bounded directional
-Route/Session/media binding and literal endpoints from the configured principal's
-Node Runtime. It reuses the fixed native children without altering their legacy
-configuration. Microphone and speaker have independent ownership; finite grant
-and 15-second renewal deadlines terminate abandoned workers. The Runtime owns
-consent and leases and must stop on revocation/disconnect. This service-boundary
-slice now has desktop per-Route ownership and mono/stereo offer negotiation;
-paired Android deployment and physical media validation remain separate gates.
-
-The microphone projection now has two mutually exclusive producer modes. In
-compatibility mode, privileged `CapyIOBroker` owns only the fixed global
-capture ring while an ordinary-user `capyio-microphone-host` owns the MicYou
-process and ADR 0039 configuration. In native mode, the Broker owns that ring
-and supervises `capyio-native-virtual-microphone` beside the native speaker
-child. The service configuration, not the WebView, fixes both legacy explicit peer
-endpoints; ADR 1501 permits per-launch endpoints only through its separate trusted
-principal handoff. The ring remains single-producer/single-consumer: compatibility and
-native capture producers must never run concurrently. Independent native
-microphone Route control and per-user compatibility-host installation remain
-future work.
-
-ADR 0048 distinguishes native-audio pair readiness from process liveness after
-transactional startup. If exactly one native child exits, the Broker returns to
-`starting` but does not stop the child that still owns the opposite Route. Only
-loss of both children is treated as a terminal pair exit. Automatic
-per-direction restart and direction-specific public diagnostics remain 001G
-work rather than implicit behavior.
+Only the trusted-lab native UDP audio path can be enabled before M1. Camera
+allocation remains available for its scoped Broker contract. Product camera
+startup returns `CAPY.CAMERA.SECURE_TRANSPORT_UNAVAILABLE` before acquiring a
+Route or starting a receiver. The M2A display engine owns future display
+activation. Through M1 both platforms omit a display Port and report
+`CAPY.DISPLAY.ENGINE_UNAVAILABLE` on start.
 
 ## 12. Android boundary
 
@@ -1104,7 +993,7 @@ Android or expose Binder commands to JavaScript.
 ANDROID-A01C2 adds that local host without replacing the proven native audio
 controls. The Activity can reveal the packaged Vue workspace in a WebView and
 return to the native controls with Back. The shared API reports `android_node`,
-projects the service-owned schema-v1 catalog into shared `UiSnapshot` schema 5
+projects the service-owned schema-v1 catalog into shared `UiSnapshot` schema 6
 and does not fabricate a peer catalog or Routes. Later A01D/E slices add only
 closed local lifecycle, state and publication-intent methods. Service state
 notifications refresh the snapshot while platform services continue to own
@@ -1314,8 +1203,7 @@ ADR 0046 connects the speaker half without changing that callback rule. A
 build-time closed lab configuration creates the Android UDP receiver; complete
 packets cross a bounded queue into a separate non-blocking PCM Sink worker and
 then `AudioTrack`. On Windows the protocol-neutral render-ring reader is an
-internal platform crate shared by the Audio Share rollback Broker and a new
-native Broker. The APO and driver still contain no network or packet logic.
+internal platform crate used by the native audio worker. The APO and driver still contain no network or packet logic.
 Controlled physical acceptance now proves both a deterministic native tone and
 ordinary Windows application playback through this composition. The Windows
 service has a separate native launch mode whose readiness record proves only

@@ -27,13 +27,31 @@ impl ExternalNv12FrameIngress {
         stream_epoch: u64,
         capacity: usize,
     ) -> Result<Self, ExternalNv12FrameIngressError> {
+        Self::for_mode(
+            stream_id,
+            stream_epoch,
+            capacity,
+            crate::CameraMode::default(),
+        )
+    }
+
+    pub fn for_mode(
+        stream_id: StreamId,
+        stream_epoch: u64,
+        capacity: usize,
+        mode: crate::CameraMode,
+    ) -> Result<Self, ExternalNv12FrameIngressError> {
         if stream_epoch == 0 {
             return Err(ExternalNv12FrameIngressError::InvalidStreamEpoch);
         }
         Ok(Self {
             stream_id,
             stream_epoch,
-            frames: BoundedFrameQueue::new(capacity, FrameQueueOverflowPolicy::DropOldest)?,
+            frames: BoundedFrameQueue::for_mode(
+                capacity,
+                FrameQueueOverflowPolicy::DropOldest,
+                mode,
+            )?,
             last_accepted_sequence: None,
             last_accepted_timestamp_nanos: None,
         })
@@ -43,7 +61,6 @@ impl ExternalNv12FrameIngress {
         &mut self,
         frame: GeneratedVideoFrame,
     ) -> Result<FrameQueuePushOutcome, ExternalNv12FrameIngressError> {
-        frame.validate(&crate::fixture_stream_spec())?;
         if frame.descriptor.flags.end_of_stream {
             return Err(ExternalNv12FrameIngressError::EndOfStreamUnsupported);
         }

@@ -24,6 +24,7 @@ public final class NativeLanContractTest {
         goldenWireMatchesRustFixture();
         unsignedWireCountersPreserveAllBits();
         fragmentedStereoIsBoundedAndReconstructable();
+        NativeLanPacketReassemblerTest.verify();
         boundedQueueRejectsPressureAndWrongBinding();
         pcmPacketizerMarksDropsAsDiscontinuities();
         malformedWireFailsClosed();
@@ -221,8 +222,11 @@ public final class NativeLanContractTest {
                 new NativeLanPacketReassembler(binding, 2);
         check(reassembler.accept(second).kind == NativeLanPacketReassembler.Kind.PENDING);
         check(reassembler.accept(second).kind == NativeLanPacketReassembler.Kind.DUPLICATE);
+        long before = System.nanoTime() / 1000L;
         NativeLanPacketReassembler.Outcome complete = reassembler.accept(first);
         check(complete.kind == NativeLanPacketReassembler.Kind.COMPLETE);
+        check(complete.packet.arrivalMicros >= before);
+        check(complete.packet.arrivalMicros <= System.nanoTime() / 1000L);
         check(Arrays.equals(complete.packet.payloadCopy(), payload));
         check(reassembler.stats().duplicateFragments == 1);
         check(reassembler.stats().completedPackets == 1);

@@ -21,14 +21,20 @@ public final class UnifiedCameraNodeFacade {
     private static AvcQualityPreset preferredQuality = AvcQualityPreset.BALANCED;
     private static List<CameraSourceSelection> availableSources = List.of();
     private static String inventoryProblemCode;
-    private static CameraTransportEndpoint peerEndpoint;
     private static volatile String transportProblemCode;
     private static CameraRouteBinding routeBinding;
 
-    public static synchronized boolean configureRoute(String host, String stream, long epoch, long expiry) {
-        if (isRunning() || !configurePeer(host)) return false;
-        routeBinding = new CameraRouteBinding(stream,epoch,expiry);
+    public static synchronized boolean configureRoute(String stream, long epoch, long expiry, boolean hevc) {
+        if (isRunning()) return false;
+        routeBinding = new CameraRouteBinding(stream,epoch,expiry,hevc);
         return true;
+    }
+
+    public static synchronized void renewRoute(String stream, long epoch, long expiry) {
+        if (routeBinding != null) {
+            routeBinding.renew(stream, epoch, expiry);
+            CameraCaptureService.renewActiveRoute(stream, epoch, expiry);
+        }
     }
 
     public record Snapshot(
@@ -50,27 +56,9 @@ public final class UnifiedCameraNodeFacade {
 
     private UnifiedCameraNodeFacade() {}
 
-    /** Called by the Node service with the address received over authenticated control. */
-    public static synchronized boolean configurePeer(String host) {
-        if (host == null || host.isEmpty()) {
-            peerEndpoint = null;
-            return true;
-        }
-        try {
-            CameraTransportEndpoint endpoint = CameraTransportEndpoint.fromUserInput(host);
-            if (endpoint.mode() != CameraTransportEndpoint.Mode.TRUSTED_LAN) return false;
-            if (isRunning() && !endpoint.equals(peerEndpoint)) return false;
-            peerEndpoint = endpoint;
-            transportProblemCode = null;
-            return true;
-        } catch (IllegalArgumentException rejected) {
-            return false;
-        }
-    }
-
     public static synchronized void start(Context context) {
-        if (peerEndpoint == null) {
-            transportProblemCode = "CAPY.ANDROID.CAMERA_AUTHENTICATED_PEER_REQUIRED";
+        if (routeBinding == null || !routeBinding.isLive()) {
+            transportProblemCode = "CAPY.CAMERA.AUTHORIZED_ROUTE_REQUIRED";
             return;
         }
         transportProblemCode = null;
@@ -82,7 +70,7 @@ public final class UnifiedCameraNodeFacade {
                 facing,
                 preferredSource,
                 preferredQuality,
-                peerEndpoint, routeBinding);
+                CameraTransportEndpoint.encryptedRoute(), routeBinding);
     }
 
     public static synchronized void stop(Context context) {

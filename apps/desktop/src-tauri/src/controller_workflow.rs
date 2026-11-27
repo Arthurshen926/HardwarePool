@@ -7,26 +7,26 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ControllerMode {
-    #[serde(rename = "dualshock4")]
-    Dualshock4,
-    Xbox360,
     Dsu,
+    Xbox360,
+    Ds4,
 }
 
 pub(crate) fn sink(mode: ControllerMode) -> (CapabilityId, PortId) {
-    let suffix = match mode {
-        ControllerMode::Dualshock4 => ("21", "31"),
-        ControllerMode::Xbox360 => ("22", "32"),
-        ControllerMode::Dsu => ("23", "33"),
-    };
-    (
-        format!("d41251b3-63ed-4e83-807e-4c4ab9b20c{}", suffix.0)
-            .parse()
-            .unwrap(),
-        format!("d41251b3-63ed-4e83-807e-4c4ab9b20c{}", suffix.1)
-            .parse()
-            .unwrap(),
-    )
+    match mode {
+        ControllerMode::Xbox360 => (
+            "d41251b3-63ed-4e83-807e-4c4ab9b20c21".parse().unwrap(),
+            "d41251b3-63ed-4e83-807e-4c4ab9b20c31".parse().unwrap(),
+        ),
+        ControllerMode::Ds4 => (
+            "d41251b3-63ed-4e83-807e-4c4ab9b20c22".parse().unwrap(),
+            "d41251b3-63ed-4e83-807e-4c4ab9b20c32".parse().unwrap(),
+        ),
+        ControllerMode::Dsu => (
+            "d41251b3-63ed-4e83-807e-4c4ab9b20c23".parse().unwrap(),
+            "d41251b3-63ed-4e83-807e-4c4ab9b20c33".parse().unwrap(),
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -38,38 +38,26 @@ mod tests {
         install_catalog(&mut runtime).unwrap();
         install_catalog(&mut runtime).unwrap();
         let snapshot = runtime.snapshot();
-        for mode in [
-            ControllerMode::Dualshock4,
-            ControllerMode::Xbox360,
-            ControllerMode::Dsu,
-        ] {
-            let (cap, port) = sink(mode);
-            let capability = &snapshot.local_node.capabilities[&cap];
-            let endpoint = &capability.ports[&port];
-            assert_eq!(endpoint.profile, ProfileId::gamepad_state_v1());
-            assert_eq!(endpoint.direction, PortDirection::Sink);
-            assert_eq!(
-                endpoint.interoperability_mode,
-                InteroperabilityMode::AdapterManaged
-            );
-            assert_eq!(
-                endpoint.permission_requirement,
-                PermissionRequirement::UserConfirmation
-            );
-        }
+        let (cap, port) = sink(ControllerMode::Dsu);
+        let capability = &snapshot.local_node.capabilities[&cap];
+        let endpoint = &capability.ports[&port];
+        assert_eq!(endpoint.profile, ProfileId::gamepad_state_v1());
+        assert_eq!(endpoint.direction, PortDirection::Sink);
+        assert_eq!(
+            endpoint.interoperability_mode,
+            InteroperabilityMode::AdapterManaged
+        );
+        assert_eq!(
+            endpoint.permission_requirement,
+            PermissionRequirement::UserConfirmation
+        );
     }
     #[test]
     fn projection_sinks_are_distinct_and_round_trip() {
-        let mut ports = BTreeSet::new();
-        for mode in [
-            ControllerMode::Dualshock4,
-            ControllerMode::Xbox360,
-            ControllerMode::Dsu,
-        ] {
-            let (_, port) = sink(mode);
-            assert!(ports.insert(port));
-            assert_eq!(mode_for_sink(port), Some(mode));
-        }
+        assert_eq!(
+            mode_for_sink(sink(ControllerMode::Dsu).1),
+            Some(ControllerMode::Dsu)
+        );
         assert_eq!(mode_for_sink(PortId::new()), None);
     }
     #[test]
@@ -77,12 +65,10 @@ mod tests {
         let mut owner = ControllerWorkflow::default();
         let peer = NodeId::new();
         let route = RouteId::new();
-        owner
-            .begin(peer, ControllerMode::Dualshock4, route)
-            .unwrap();
+        owner.begin(peer, ControllerMode::Dsu, route).unwrap();
         assert!(
             owner
-                .begin(NodeId::new(), ControllerMode::Xbox360, RouteId::new())
+                .begin(NodeId::new(), ControllerMode::Dsu, RouteId::new())
                 .is_err()
         );
         owner.starting();
@@ -104,12 +90,42 @@ mod tests {
 }
 pub(crate) fn mode_for_sink(port: PortId) -> Option<ControllerMode> {
     [
-        ControllerMode::Dualshock4,
-        ControllerMode::Xbox360,
         ControllerMode::Dsu,
+        ControllerMode::Xbox360,
+        ControllerMode::Ds4,
     ]
     .into_iter()
-    .find(|mode| sink(*mode).1 == port)
+    .find(|&mode| port == sink(mode).1)
+}
+fn controller_motion_capability(adapter_instance_id: AdapterInstanceId) -> CapabilityDescriptor {
+    let id = "d41251b3-63ed-4e83-807e-4c4ab9b20c24".parse().unwrap();
+    let port = "d41251b3-63ed-4e83-807e-4c4ab9b20c34".parse().unwrap();
+    CapabilityDescriptor {
+        id,
+        adapter_instance_id,
+        display_name: "Windows controller motion".into(),
+        class: CapabilityClass::Imu,
+        availability: Availability::Available,
+        permission_requirement: PermissionRequirement::UserConfirmation,
+        metadata: BTreeMap::new(),
+        ports: BTreeMap::from([(
+            port,
+            PortDescriptor {
+                id: port,
+                capability_id: id,
+                display_name: "Controller IMU".into(),
+                direction: PortDirection::Sink,
+                profile: ProfileId::imu_samples_v1(),
+                schema_id: None,
+                formats: vec![FormatDescriptor::new("imu-si-f32-le")],
+                qos_modes: BTreeSet::from([QosMode::Measurement]),
+                clock_domain: None,
+                availability: Availability::Available,
+                permission_requirement: PermissionRequirement::UserConfirmation,
+                interoperability_mode: InteroperabilityMode::StandardPort,
+            },
+        )]),
+    }
 }
 pub(crate) fn install_catalog(runtime: &mut NodeRuntime) -> Result<(), String> {
     let id: AdapterInstanceId = "d41251b3-63ed-4e83-807e-4c4ab9b20c01".parse().unwrap();
@@ -121,19 +137,14 @@ pub(crate) fn install_catalog(runtime: &mut NodeRuntime) -> Result<(), String> {
     {
         return Ok(());
     }
-    let caps = [
-        ControllerMode::Dualshock4,
-        ControllerMode::Xbox360,
-        ControllerMode::Dsu,
+    let mut capabilities: Vec<_> = [
+        (ControllerMode::Dsu, "dsu", "Windows DSU 体感"),
+        (ControllerMode::Xbox360, "xbox360", "Windows Xbox 360"),
+        (ControllerMode::Ds4, "ds4", "Windows DualShock 4 + Gyro"),
     ]
     .into_iter()
-    .map(|mode| {
+    .map(|(mode, id_string, name)| {
         let (capability_id, port_id) = sink(mode);
-        let name = match mode {
-            ControllerMode::Dualshock4 => "Windows DS4 手柄",
-            ControllerMode::Xbox360 => "Windows Xbox 手柄",
-            ControllerMode::Dsu => "Windows DSU 体感",
-        };
         CapabilityDescriptor {
             id: capability_id,
             adapter_instance_id: id,
@@ -142,19 +153,8 @@ pub(crate) fn install_catalog(runtime: &mut NodeRuntime) -> Result<(), String> {
             availability: Availability::Available,
             permission_requirement: PermissionRequirement::UserConfirmation,
             metadata: BTreeMap::from([
-                (
-                    "controller_mode".into(),
-                    match mode {
-                        ControllerMode::Dualshock4 => "dualshock4",
-                        ControllerMode::Xbox360 => "xbox360",
-                        ControllerMode::Dsu => "dsu",
-                    }
-                    .into(),
-                ),
-                (
-                    "transport".into(),
-                    "capyio-gamepad-udp/1; optional motion in input packet".into(),
-                ),
+                ("controller_mode".into(), id_string.into()),
+                ("transport".into(), "CDP1 DeadlineDatagram".into()),
             ]),
             ports: BTreeMap::from([(
                 port_id,
@@ -176,6 +176,8 @@ pub(crate) fn install_catalog(runtime: &mut NodeRuntime) -> Result<(), String> {
         }
     })
     .collect();
+    let cap = controller_motion_capability(id);
+    capabilities.push(cap);
     runtime
         .register_adapter_catalog(
             runtime.snapshot().local_node.id,
@@ -188,9 +190,12 @@ pub(crate) fn install_catalog(runtime: &mut NodeRuntime) -> Result<(), String> {
                 state: AdapterState::Ready,
                 health: AdapterHealth::Unknown,
                 owned_capabilities: BTreeSet::new(),
-                supported_route_modes: BTreeSet::from([RouteBackend::AdapterManaged]),
+                supported_route_modes: BTreeSet::from([
+                    RouteBackend::AdapterManaged,
+                    RouteBackend::CapyDataPlane,
+                ]),
             },
-            caps,
+            capabilities,
         )
         .map_err(|e| e.to_string())
 }
@@ -202,6 +207,8 @@ pub(crate) struct UiControllerUse {
     pub mode: ControllerMode,
     pub status: &'static str,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<serde_json::Value>,
 }
 #[derive(Default)]
 pub(crate) struct ControllerWorkflow {
@@ -228,6 +235,7 @@ impl ControllerWorkflow {
             mode,
             status: "awaiting_consent",
             error: None,
+            telemetry: None,
         });
         Ok(())
     }

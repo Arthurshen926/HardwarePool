@@ -43,6 +43,10 @@ It never resizes, rotates, mirrors, changes color, encodes or rewrites QoS.
 The canonical Core format descriptor is `packed-raw-display-v1` with exact
 width, height, reduced frame rate, pixel format, colorimetry and cursor mode.
 
+The office AdapterManaged contract declares the encoded transport parameters
+and the independent cursor binding in [PORT_PROFILES.md](PORT_PROFILES.md).
+Its picker-scoped WGC fallback retains the selected item's composited cursor.
+
 ## Frame and retained-content semantics
 
 Each `DisplayFrameDescriptor` carries `StreamId`, positive epoch, sequence,

@@ -10,6 +10,7 @@ public final class AudioNodeContractTest {
         controlsBothCapabilitiesIndependently();
         rejectsStaleCompletions();
         isolatesFailureAndRetry();
+        completesExplicitStopDespiteConcurrentMediaFailure();
         validatesActualFormatAndProblemBounds();
         System.out.println("Android audio node contract: PASS (" + assertions + " assertions)");
     }
@@ -101,6 +102,26 @@ public final class AudioNodeContractTest {
                 new ActualAudioFormat(48_000, 1, "pcm_s16le", 480)));
         check(controller.snapshot("test-node").speaker().state()
                 == AudioCapabilityState.ACTIVE);
+    }
+
+    private static void completesExplicitStopDespiteConcurrentMediaFailure() {
+        AudioNodeController controller = new AudioNodeController();
+        AudioCapabilityKind kind = AudioCapabilityKind.MICROPHONE_SOURCE;
+        TransitionToken first = controller.beginStart(kind);
+        TransitionToken stop = controller.beginStop(kind);
+        check(!controller.fail(kind, first.generation(), "CAPY.ANDROID.LAN_ROUTE_ENDED"));
+        check(controller.completeStop(kind, stop.generation()));
+        check(controller.snapshot("test-node").microphone().state() == AudioCapabilityState.STOPPED);
+
+        TransitionToken second = controller.beginStart(kind);
+        check(controller.fail(kind, second.generation(), "CAPY.ANDROID.MIC_READ_FAILED"));
+        check(!controller.completeStop(kind, second.generation()));
+        check(controller.snapshot("test-node").microphone().state() == AudioCapabilityState.FAILED);
+        check("CAPY.ANDROID.MIC_READ_FAILED".equals(controller.snapshot("test-node").microphone().problemCode()));
+        TransitionToken retry = controller.beginStart(kind);
+        check(retry.accepted());
+        check(!controller.completeStop(kind, stop.generation()));
+        check(controller.snapshot("test-node").microphone().state() == AudioCapabilityState.STARTING);
     }
 
     private static void validatesActualFormatAndProblemBounds() {

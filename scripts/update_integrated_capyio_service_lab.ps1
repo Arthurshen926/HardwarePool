@@ -1,15 +1,13 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)] [string]$ServiceExecutable,
-    [Parameter(Mandatory = $true)] [string]$SpeakerBroker,
-    [Parameter(Mandatory = $true)] [string]$MicrophoneBroker,
-    [Parameter(Mandatory = $true)] [string]$DisplayConfig,
-    [Parameter(Mandatory = $true)] [string]$DisplayControlUserSid,
-    [Parameter(Mandatory = $true)] [string]$ExpectedOriginalImagePath,
+    [Parameter(Mandatory = $true)] [AllowEmptyString()] [string]$ExpectedOriginalImagePath,
+    [switch]$InstallIfMissing,
     [Parameter(Mandatory = $true)] [string]$EvidenceRoot,
-    [string]$AudioRouteControlUserSid = '',
-    [string]$LocalIpv4 = '100.66.231.100',
-    [string]$AndroidIpv4 = '100.110.59.35'
+    [ValidatePattern('^S-1-(?:5-21|12-1)(?:-\d+){4}$')][string]$AudioRouteControlUserSid,
+    [ValidatePattern('^S-1-(?:5-21|12-1)(?:-\d+){4}$')][string]$CameraIngressUserSid,
+    [ValidatePattern('^S-1-(?:5-21|12-1)(?:-\d+){4}$')][string]$InputControlUserSid,
+    [ValidatePattern('^S-1-(?:5-21|12-1)(?:-\d+){4}$')][string]$MonitorControlUserSid
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,16 +17,23 @@ $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Unified service update requires an elevated Administrator process.'
 }
-if ($DisplayControlUserSid -notmatch '^S-1-(?:\d+-)+\d+$') {
-    throw 'Display control SID is invalid.'
-}
-if ($AudioRouteControlUserSid -and $AudioRouteControlUserSid -notmatch '^S-1-(?:\d+-)+\d+$') {
-    throw 'Audio Route control SID is invalid.'
-}
+if (-not ($AudioRouteControlUserSid -or $CameraIngressUserSid -or $InputControlUserSid -or $MonitorControlUserSid)) { throw 'Select at least one Broker principal.' }
 $serviceExe = (Resolve-Path -LiteralPath $ServiceExecutable -ErrorAction Stop).Path
-$speakerExe = (Resolve-Path -LiteralPath $SpeakerBroker -ErrorAction Stop).Path
-$microphoneExe = (Resolve-Path -LiteralPath $MicrophoneBroker -ErrorAction Stop).Path
-$displayConfigPath = (Resolve-Path -LiteralPath $DisplayConfig -ErrorAction Stop).Path
+$installRoot = Join-Path $env:ProgramW6432 'CapyIO'
+$versionDir = Split-Path -Parent $serviceExe
+if ((Split-Path -Parent $versionDir) -ne $installRoot -or (Split-Path -Leaf $serviceExe) -ne 'capyio-windows-service.exe') {
+    throw 'The SCM image must belong to a version directory under the protected CapyIO installation.'
+}
+foreach ($path in @($installRoot,$versionDir,$serviceExe)) {
+    if ((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Installation path contains a reparse point.' }
+}
+if ($AudioRouteControlUserSid) {
+    foreach ($worker in @('capyio-native-virtual-speaker.exe', 'capyio-native-virtual-microphone.exe', 'windows-installation.json')) {
+        if (-not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $serviceExe) $worker) -PathType Leaf)) {
+            throw "Missing installed audio worker $worker"
+        }
+    }
+}
 $evidence = [IO.Path]::GetFullPath($EvidenceRoot)
 $repositoryTarget = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\target'))
 if (-not $evidence.StartsWith($repositoryTarget + [IO.Path]::DirectorySeparatorChar,
@@ -38,14 +43,18 @@ if (-not $evidence.StartsWith($repositoryTarget + [IO.Path]::DirectorySeparatorC
 New-Item -ItemType Directory -Force -Path $evidence | Out-Null
 
 $original = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
-if ($null -eq $original) { throw "$serviceName is not installed." }
-if ($original.PathName -ne $ExpectedOriginalImagePath) {
+$freshInstall = $null -eq $original
+if ($freshInstall -and (-not $InstallIfMissing -or $ExpectedOriginalImagePath)) {
+    throw 'New service installation requires -InstallIfMissing and an explicitly empty previous ImagePath.'
+}
+if (-not $freshInstall -and $original.PathName -cne $ExpectedOriginalImagePath) {
     throw 'Installed service image path changed after preflight; refusing to update.'
 }
-$originalWasRunning = $original.State -eq 'Running'
+$originalWasRunning = -not $freshInstall -and $original.State -eq 'Running'
 $backup = [ordered]@{
     capturedAtUtc = [DateTime]::UtcNow.ToString('o')
-    name = $original.Name
+    existed = -not $freshInstall
+    name = $serviceName
     state = $original.State
     startMode = $original.StartMode
     startName = $original.StartName
@@ -53,32 +62,23 @@ $backup = [ordered]@{
 }
 $backup | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'original-service.json') -Encoding UTF8
 
-$newArguments = @(
-    '--mode', 'native-speaker',
-    '--broker', $speakerExe,
-    '--bind-ip', $LocalIpv4,
-    '--port', '40101',
-    '--peer-ip', $AndroidIpv4,
-    '--peer-port', '40100',
-    '--microphone-broker', $microphoneExe,
-    '--microphone-bind-ip', $LocalIpv4,
-    '--microphone-port', '40111',
-    '--microphone-peer-ip', $AndroidIpv4,
-    '--microphone-peer-port', '40110',
-    '--single-display-config', $displayConfigPath,
-    '--display-control-user-sid', $DisplayControlUserSid
-)
+$newArguments = @()
+if ($InputControlUserSid) {
+    $newArguments += @('--input-control-user-sid', $InputControlUserSid)
+}
+if ($MonitorControlUserSid) {
+    $newArguments += @('--monitor-control-user-sid', $MonitorControlUserSid)
+}
 if ($AudioRouteControlUserSid) {
     $newArguments += @('--audio-route-control-user-sid', $AudioRouteControlUserSid)
+}
+if ($CameraIngressUserSid) {
+    $newArguments += @('--camera-ingress-user-sid', $CameraIngressUserSid)
 }
 $quote = { param([string]$Value) '"' + $Value.Replace('"', '\"') + '"' }
 $newImagePath = (& $quote $serviceExe) + ' ' + (($newArguments | ForEach-Object { & $quote $_ }) -join ' ')
 
-function Invoke-ServiceControl([string[]]$Arguments) {
-    $output = @(& sc.exe @Arguments 2>&1 | ForEach-Object { $_.ToString() })
-    if ($LASTEXITCODE -ne 0) { throw "sc.exe failed: $($Arguments[0])" }
-    return $output
-}
+. (Join-Path $PSScriptRoot 'windows_service_control.ps1')
 
 function Wait-ServiceState([string]$State, [int]$Seconds) {
     $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
@@ -91,36 +91,49 @@ function Wait-ServiceState([string]$State, [int]$Seconds) {
 }
 
 $updated = $false
+$stoppedByUs = $false
 try {
     if ($originalWasRunning) {
-        Invoke-ServiceControl -Arguments @('stop', $serviceName) | Out-Null
+        Invoke-CapyServiceControl -Arguments @('stop', $serviceName) | Out-Null
         Wait-ServiceState 'Stopped' 30 | Out-Null
+        $stoppedByUs = $true
     }
-    Invoke-ServiceControl -Arguments @('config', $serviceName, 'binPath=', $newImagePath) | Out-Null
+    if ($freshInstall) {
+        Invoke-CapyServiceControl -Arguments @('create', $serviceName, 'binPath=', $newImagePath, 'start=', 'demand', 'obj=', 'LocalSystem') | Out-Null
+    } else {
+        Invoke-CapyServiceControl -Arguments @('config', $serviceName, 'binPath=', $newImagePath) | Out-Null
+    }
     $updated = $true
-    Invoke-ServiceControl -Arguments @('start', $serviceName) | Out-Null
+    Invoke-CapyServiceControl -Arguments @('start', $serviceName) | Out-Null
     $active = Wait-ServiceState 'Running' 30
+    if ($active.PathName -cne $newImagePath) { throw 'Running Broker image differs from expected configuration.' }
     $result = [ordered]@{
         capturedAtUtc = [DateTime]::UtcNow.ToString('o')
         passed = $true
         state = $active.State
         serviceSha256 = (Get-FileHash -LiteralPath $serviceExe -Algorithm SHA256).Hash
-        displayConfigSha256 = (Get-FileHash -LiteralPath $displayConfigPath -Algorithm SHA256).Hash
-        displayControlUserSid = $DisplayControlUserSid
+        inputControlUserSid = $InputControlUserSid
+        monitorControlUserSid = $MonitorControlUserSid
         audioRouteControlUserSid = $AudioRouteControlUserSid
-        localIpv4 = $LocalIpv4
-        androidIpv4 = $AndroidIpv4
+        cameraIngressUserSid = $CameraIngressUserSid
     }
     $result | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'result.json') -Encoding UTF8
 } catch {
     $failure = $_.Exception.Message
-    if ($updated) {
+    if ($updated -or $stoppedByUs) {
         try {
+            $current = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
+            $expected = if ($updated) { $newImagePath } else { $ExpectedOriginalImagePath }
+            if (-not $current -or $current.PathName -cne $expected) { throw 'Broker configuration changed before rollback.' }
             & sc.exe stop $serviceName 2>&1 | Out-Null
             Wait-ServiceState 'Stopped' 30 | Out-Null
-            Invoke-ServiceControl -Arguments @('config', $serviceName, 'binPath=', $original.PathName) | Out-Null
+            if ($freshInstall) {
+                Invoke-CapyServiceControl -Arguments @('delete', $serviceName) | Out-Null
+            } elseif ($updated) {
+                Invoke-CapyServiceControl -Arguments @('config', $serviceName, 'binPath=', $original.PathName) | Out-Null
+            }
             if ($originalWasRunning) {
-                Invoke-ServiceControl -Arguments @('start', $serviceName) | Out-Null
+                Invoke-CapyServiceControl -Arguments @('start', $serviceName) | Out-Null
                 Wait-ServiceState 'Running' 30 | Out-Null
             }
         } catch {

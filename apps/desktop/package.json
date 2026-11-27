@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test": "vitest run",
     "dev": "vite --host 127.0.0.1 --port 1420",
     "dev:web": "vite --host 127.0.0.1 --port 1420",
     "build": "vue-tsc --noEmit && vite build",
@@ -23,8 +24,11 @@
   "devDependencies": {
     "@tauri-apps/cli": "2.11.2",
     "@vitejs/plugin-vue": "6.0.8",
+    "@vue/test-utils": "2.4.6",
+    "happy-dom": "20.8.4",
     "typescript": "6.0.3",
     "vite": "8.0.16",
+    "vitest": "4.1.0",
     "vue-tsc": "3.3.8"
   }
 }

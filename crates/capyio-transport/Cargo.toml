@@ -1,0 +1,13 @@
+[package]
+name = "capyio-transport"
+description = "CDP1 authenticated records, delivery and path selection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+capyio-core = { path = "../capyio-core" }
+ring.workspace = true
+thiserror.workspace = true

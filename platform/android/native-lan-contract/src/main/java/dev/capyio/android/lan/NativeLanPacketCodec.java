@@ -173,6 +173,8 @@ public final class NativeLanPacketCodec {
         public final long firstSampleIndex;
         public final int sampleCount;
         public final boolean discontinuity;
+        /** Local reassembly time in monotonic microseconds. This value is never serialized. */
+        public final long arrivalMicros;
         private final byte[] payload;
 
         public Packet(
@@ -184,6 +186,13 @@ public final class NativeLanPacketCodec {
                 int sampleCount,
                 boolean discontinuity,
                 byte[] payload) {
+            this(streamId, streamEpoch, sequence, sourceTimestampMicros, firstSampleIndex,
+                    sampleCount, discontinuity, payload, 0L);
+        }
+
+        Packet(UUID streamId, int streamEpoch, long sequence, long sourceTimestampMicros,
+                long firstSampleIndex, int sampleCount, boolean discontinuity, byte[] payload,
+                long arrivalMicros) {
             this.streamId = Objects.requireNonNull(streamId, "streamId");
             if (streamEpoch <= 0 || sampleCount <= 0) {
                 throw new IllegalArgumentException("epoch and sample count must be positive");
@@ -194,6 +203,7 @@ public final class NativeLanPacketCodec {
             this.firstSampleIndex = firstSampleIndex;
             this.sampleCount = sampleCount;
             this.discontinuity = discontinuity;
+            this.arrivalMicros = arrivalMicros;
             this.payload = Objects.requireNonNull(payload, "payload").clone();
             fragmentCount(this.payload.length);
         }

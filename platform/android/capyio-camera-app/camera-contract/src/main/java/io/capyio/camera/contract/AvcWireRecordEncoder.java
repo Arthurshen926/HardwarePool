@@ -102,7 +102,8 @@ public final class AvcWireRecordEncoder {
         record.put((byte) codecSpecificLayout.wireValue);
         record.put(new byte[] {1, 1, 1}); // limited-range BT.709 SDR
         record.put((byte) rotationCode(encoderConfig.clockwiseRotationDegrees()));
-        record.put(new byte[] {0, 0});
+        if (encoderConfig.hevc()) record.put(5, (byte)2);
+        record.put(new byte[] {(byte)(encoderConfig.hevc() ? 1 : 0), 0});
         record.putInt(csd0.length);
         record.putInt(csd1.length);
         record.put(csd0);

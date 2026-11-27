@@ -14,7 +14,8 @@ import java.util.Objects;
 public final class CameraTransportEndpoint {
     public enum Mode {
         ADB_REVERSE,
-        TRUSTED_LAN
+        TRUSTED_LAN,
+        CDP1
     }
 
     public static final int PORT = 38_173;
@@ -31,6 +32,10 @@ public final class CameraTransportEndpoint {
         this.mode = Objects.requireNonNull(mode, "mode");
         this.address = address.clone();
         this.host = Objects.requireNonNull(host, "host");
+    }
+
+    public static CameraTransportEndpoint encryptedRoute() {
+        return new CameraTransportEndpoint(Mode.CDP1, new byte[0], "");
     }
 
     public static CameraTransportEndpoint adbReverse() {
@@ -67,18 +72,26 @@ public final class CameraTransportEndpoint {
     }
 
     public String host() {
+        requireSocket();
         return host;
     }
 
     public int port() {
+        requireSocket();
         return PORT;
     }
 
     public byte[] addressBytes() {
+        requireSocket();
         return address.clone();
     }
 
+    private void requireSocket() {
+        if (mode == Mode.CDP1) throw new IllegalStateException("CDP1 carrier belongs to the Node");
+    }
+
     public String modeLabel() {
+        if (mode == Mode.CDP1) return "CDP1";
         return mode == Mode.ADB_REVERSE ? "ADB reverse" : "trusted LAN lab";
     }
 

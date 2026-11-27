@@ -8,7 +8,12 @@ public record AvcEncoderConfig(
         int bitrateBitsPerSecond,
         int clockwiseRotationDegrees,
         int keyFrameIntervalSeconds,
-        int queueCapacity) {
+        int queueCapacity, boolean hevc) {
+    public AvcEncoderConfig(int width, int height, int framesPerSecond, int bitrateBitsPerSecond,
+            int clockwiseRotationDegrees, int keyFrameIntervalSeconds, int queueCapacity) {
+        this(width, height, framesPerSecond, bitrateBitsPerSecond, clockwiseRotationDegrees,
+                keyFrameIntervalSeconds, queueCapacity, false);
+    }
     public static final int MAX_DIMENSION = 4096;
     public static final int MAX_FRAMES_PER_SECOND = 60;
     public static final int MIN_BITRATE_BITS_PER_SECOND = 64_000;

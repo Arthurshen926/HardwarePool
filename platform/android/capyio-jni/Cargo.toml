@@ -9,10 +9,20 @@ license.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+host-jni-test = ["dep:jni", "dep:rustls"]
+
 [dependencies]
+uuid.workspace = true
+capyio-native-audio-lan = { path = "../../../adapters/native-audio-lan", features = ["cdp"] }
+capyio-audio = { path = "../../../crates/capyio-audio" }
+jni = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
 capyio-protocol = { path = "../../../crates/capyio-protocol" }
 capyio-android-host = { path = "../capyio-host" }
 capyio-core = { path = "../../../crates/capyio-core" }
+capyio-android-display = { path = "../capyio-display" }
+capyio-display-transport = { path = "../../../crates/capyio-display-transport" }
 capyio-control-credentials = { path = "../../../crates/capyio-control-credentials" }
 capyio-control-link = { path = "../../../crates/capyio-control-link" }
 capyio-control-tls = { path = "../../../crates/capyio-control-tls" }
@@ -20,15 +30,21 @@ capyio-discovery = { path = "../../../crates/capyio-discovery" }
 capyio-discovery-udp = { path = "../../../crates/capyio-discovery-udp" }
 capyio-input = { path = "../../../crates/capyio-input" }
 capyio-pairing = { path = "../../../crates/capyio-pairing" }
+capyio-enrollment = { path = "../../../crates/capyio-enrollment" }
 capyio-runtime = { path = "../../../crates/capyio-runtime" }
 capyio-remote-touchpad-adapter = { path = "../../../adapters/remote-touchpad" }
 serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
+libc = "=0.2.189"
+capyio-edge-kvm = { path = "../../../adapters/edge-kvm" }
 jni.workspace = true
+rustls.workspace = true
 
 [dev-dependencies]
+jni.workspace = true
+rustls.workspace = true
 capyio-testkit = { path = "../../../crates/capyio-testkit" }
 capyio-protocol = { path = "../../../crates/capyio-protocol" }
 rcgen = { version = "=0.14.5", default-features = false, features = ["ring"] }

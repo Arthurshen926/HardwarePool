@@ -53,4 +53,6 @@
     <string name="camera_notification_streaming">摄像头共享正在运行</string>
     <string name="camera_restarting">正在重启摄像头…</string>
     <string name="camera_settings_selected">已选择摄像头设置。</string>
+    <string name="capy_accessibility_kvm_label">CapyIO 跨屏键鼠</string>
+    <string name="capy_accessibility_kvm_desc">允许已授权的个人电脑通过 CapyIO 控制此设备的指针、手势和键盘。可随时在无障碍设置中关闭。</string>
 </resources>

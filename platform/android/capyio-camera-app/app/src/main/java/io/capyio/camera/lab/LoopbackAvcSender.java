@@ -65,6 +65,9 @@ final class LoopbackAvcSender implements AutoCloseable {
         this.route = route;
         this.listener = Objects.requireNonNull(listener, "listener");
         this.endpoint = Objects.requireNonNull(endpoint, "endpoint");
+        if ((route != null) != (endpoint.mode() == CameraTransportEndpoint.Mode.CDP1)) {
+            throw new IllegalArgumentException("camera transport does not match the Route binding");
+        }
         if (route == null) {
             byte[] streamId = new byte[16];
             new SecureRandom().nextBytes(streamId);
@@ -122,7 +125,7 @@ final class LoopbackAvcSender implements AutoCloseable {
                     break;
                 } catch (IOException error) {
                     lastFailure = error;
-                    if (!running || (endpoint.mode() != CameraTransportEndpoint.Mode.TRUSTED_LAN
+                    if (!running || route != null || (endpoint.mode() != CameraTransportEndpoint.Mode.TRUSTED_LAN
                             && !LoopbackConnectRetryPolicy.shouldRetryAfterFailure(attempt))) {
                         break;
                     }
@@ -148,49 +151,83 @@ final class LoopbackAvcSender implements AutoCloseable {
     }
 
     private void runConnection() throws IOException, InterruptedException {
-        try (Socket connected = new Socket()) {
-            socket = connected;
-            connected.connect(
-                    new InetSocketAddress(
-                            InetAddress.getByAddress(endpoint.addressBytes()),
-                            endpoint.port()),
-                    LoopbackConnectRetryPolicy.CONNECT_TIMEOUT_MILLIS);
-            connected.setTcpNoDelay(true);
-            notifyStatus(endpoint.modeLabel() + " connected", sentAccessUnits);
-            try (BufferedOutputStream output =
-                    new BufferedOutputStream(connected.getOutputStream(), 64 * 1024)) {
-                AvcWireSessionEncoder sessionEncoder =
-                        new AvcWireSessionEncoder(streamKey, encoderConfig);
-                AvcCodecConfig appliedConfig = null;
-                while (running && (route == null || route.isLive())) {
-                    AvcCodecConfig latestConfig = codecConfig.get();
-                    if (latestConfig != null && latestConfig != appliedConfig) {
-                        sessionEncoder.setCodecConfig(latestConfig);
-                        appliedConfig = latestConfig;
-                    }
-                    java.util.Optional<EncodedAvcAccessUnit> queued = accessUnits.poll();
-                    if (queued.isEmpty()) {
-                        TimeUnit.MILLISECONDS.sleep(1);
-                        continue;
-                    }
-                    EncodedAvcAccessUnit unit = queued.orElseThrow();
-                    List<byte[]> records = sessionEncoder.encode(unit);
-                    for (byte[] record : records) {
-                        output.write(record);
-                    }
-                    if (!records.isEmpty()) {
-                        output.flush();
-                        if (!unit.codecConfig() && !unit.endOfStream()) {
-                            sentAccessUnits++;
-                        }
-                        if (sentAccessUnits == 1 || unit.keyFrame() || sentAccessUnits % 30 == 0) {
-                            notifyStatus("sending through " + endpoint.modeLabel(), sentAccessUnits);
-                        }
+        if (route != null) {
+            final String stream = route.streamId().toString();
+            runEncoder(new RecordWriter() {
+                final byte[] empty = new byte[0];
+                boolean pending;
+                long nextPoll;
+                public void write(byte[] record) throws IOException {
+                    if (!running || !route.isLive()) throw new IOException("camera Route ended");
+                    CdpMedia.transform(stream, CdpMedia.CAMERA_SEND, record);
+                    pending = true;
+                }
+                public void flush() { }
+                public void idle() throws IOException {
+                    long now = SystemClock.elapsedRealtime();
+                    if (pending && now >= nextPoll) {
+                        pending = CdpMedia.transform(stream, CdpMedia.CAMERA_POLL, empty)[0] != 0;
+                        nextPoll = now + 20;
                     }
                 }
+                public void finish() throws IOException {
+                    CdpMedia.transform(stream, CdpMedia.CAMERA_FINISH, empty);
+                }
+            });
+            return;
+        }
+        try (Socket connected = new Socket()) {
+            socket = connected;
+            connected.connect(new InetSocketAddress(InetAddress.getByAddress(endpoint.addressBytes()), endpoint.port()),
+                    LoopbackConnectRetryPolicy.CONNECT_TIMEOUT_MILLIS);
+            connected.setTcpNoDelay(true);
+            try (var output = new BufferedOutputStream(connected.getOutputStream(), 64 * 1024)) {
+                runEncoder(new RecordWriter() {
+                    public void write(byte[] record) throws IOException { output.write(record); }
+                    public void flush() throws IOException { output.flush(); }
+                });
             }
-        } finally {
-            socket = null;
+        } finally { socket = null; }
+    }
+
+    private interface RecordWriter {
+        void write(byte[] data) throws IOException;
+        void flush() throws IOException;
+        default void idle() throws IOException {}
+        default void finish() throws IOException {}
+    }
+
+    private void runEncoder(RecordWriter writer) throws IOException, InterruptedException {
+        AvcWireSessionEncoder sessionEncoder =
+                new AvcWireSessionEncoder(streamKey, encoderConfig);
+        AvcCodecConfig appliedConfig = null;
+        while (running && (route == null || route.isLive())) {
+            AvcCodecConfig latestConfig = codecConfig.get();
+            if (latestConfig != null && latestConfig != appliedConfig) {
+                sessionEncoder.setCodecConfig(latestConfig);
+                appliedConfig = latestConfig;
+            }
+            java.util.Optional<EncodedAvcAccessUnit> queued = accessUnits.poll();
+            if (queued.isEmpty()) {
+                writer.idle();
+                TimeUnit.MILLISECONDS.sleep(1);
+                continue;
+            }
+            EncodedAvcAccessUnit unit = queued.orElseThrow();
+            List<byte[]> records = sessionEncoder.encode(unit);
+            for (byte[] record : records) {
+                writer.write(record);
+            }
+            if (unit.endOfStream()) { writer.flush(); writer.finish(); return; }
+            if (!records.isEmpty()) {
+                writer.flush();
+                if (!unit.codecConfig() && !unit.endOfStream()) {
+                    sentAccessUnits++;
+                }
+                if (sentAccessUnits == 1 || unit.keyFrame() || sentAccessUnits % 30 == 0) {
+                    notifyStatus("sending through " + endpoint.modeLabel(), sentAccessUnits);
+                }
+            }
         }
     }
 

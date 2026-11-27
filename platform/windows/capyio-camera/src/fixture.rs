@@ -6,7 +6,6 @@ use capyio_video::{
 use crate::CameraFixtureError;
 
 const FRAME_TIMEBASE_NANOS: u64 = 1_000_000_000;
-const FIXTURE_FRAMES_PER_SECOND: u64 = 30;
 const COLOR_BAR_COUNT: usize = 8;
 const CLOCK_BAND_HEIGHT: usize = 64;
 const CLOCK_MARKER_WIDTH: usize = 32;
@@ -37,6 +36,45 @@ pub struct GeneratedVideoFrame {
 }
 
 impl GeneratedVideoFrame {
+    pub fn fit_camera_mode(
+        mut self,
+        source: crate::CameraMode,
+        output: crate::CameraMode,
+    ) -> Result<Self, CameraFixtureError> {
+        self.validate(&source.spec())?;
+        let (sw, sh, _) = source.dimensions();
+        let (dw, dh, _) = output.dimensions();
+        if source.dimensions().2 != output.dimensions().2 {
+            let fps = u128::from(output.dimensions().2);
+            let seq = u128::from(self.descriptor.sequence);
+            self.descriptor.duration_nanos =
+                (((seq + 1) * 1_000_000_000 / fps) - (seq * 1_000_000_000 / fps)) as u64;
+        }
+        if sw == dw && sh == dh {
+            return Ok(self);
+        }
+        let (sw, sh, dw, dh) = (sw as usize, sh as usize, dw as usize, dh as usize);
+        let mut pixels = vec![0; dw * dh * 3 / 2];
+        let (y, uv) = self.payload.split_at(sw * sh);
+        let (out_y, out_uv) = pixels.split_at_mut(dw * dh);
+        for (row, line) in out_y.chunks_exact_mut(dw).enumerate() {
+            let offset = row * sh / dh * sw;
+            for (x, dst) in line.iter_mut().enumerate() {
+                *dst = y[offset + x * sw / dw];
+            }
+        }
+        for (row, line) in out_uv.chunks_exact_mut(dw).enumerate() {
+            let offset = row * sh / dh * sw;
+            for (x, pair) in line.chunks_exact_mut(2).enumerate() {
+                let pos = offset + 2 * (x * sw / dw);
+                pair.copy_from_slice(&uv[pos..pos + 2]);
+            }
+        }
+        self.descriptor.payload_bytes = pixels.len() as u64;
+        self.payload = pixels;
+        Ok(self)
+    }
+
     pub fn validate(&self, selected: &VideoStreamSpec) -> Result<(), CameraFixtureError> {
         self.descriptor.validate(selected)?;
         let actual = self.payload.len();
@@ -52,6 +90,7 @@ impl GeneratedVideoFrame {
 
 #[derive(Clone, Debug)]
 pub struct DeterministicNv12Source {
+    mode: crate::CameraMode,
     stream_id: StreamId,
     stream_epoch: u64,
     next_sequence: u64,
@@ -78,16 +117,32 @@ impl DeterministicNv12Source {
         next_sequence: u64,
         next_source_timestamp_nanos: u64,
     ) -> Result<Self, CameraFixtureError> {
+        Self::for_mode(
+            stream_id,
+            stream_epoch,
+            next_sequence,
+            next_source_timestamp_nanos,
+            crate::CameraMode::default(),
+        )
+    }
+
+    pub fn for_mode(
+        stream_id: StreamId,
+        stream_epoch: u64,
+        next_sequence: u64,
+        next_source_timestamp_nanos: u64,
+        mode: crate::CameraMode,
+    ) -> Result<Self, CameraFixtureError> {
         if stream_epoch == 0 {
             return Err(CameraFixtureError::InvalidStreamEpoch);
         }
-        fixture_stream_spec().validate()?;
+
         let following_sequence = next_sequence
             .checked_add(1)
             .ok_or(CameraFixtureError::SequenceExhausted)?;
-        let timestamp_offset =
-            timeline_offset_nanos(next_sequence).ok_or(CameraFixtureError::TimestampOverflow)?;
-        let following_offset = timeline_offset_nanos(following_sequence)
+        let timestamp_offset = timeline_offset_nanos(next_sequence, mode)
+            .ok_or(CameraFixtureError::TimestampOverflow)?;
+        let following_offset = timeline_offset_nanos(following_sequence, mode)
             .ok_or(CameraFixtureError::TimestampOverflow)?;
         let duration_nanos = following_offset
             .checked_sub(timestamp_offset)
@@ -96,6 +151,7 @@ impl DeterministicNv12Source {
             .checked_add(duration_nanos)
             .ok_or(CameraFixtureError::TimestampOverflow)?;
         Ok(Self {
+            mode,
             stream_id,
             stream_epoch,
             next_sequence,
@@ -113,9 +169,9 @@ impl DeterministicNv12Source {
         let following_sequence = sequence
             .checked_add(1)
             .ok_or(CameraFixtureError::SequenceExhausted)?;
-        let timestamp_offset =
-            timeline_offset_nanos(sequence).ok_or(CameraFixtureError::TimestampOverflow)?;
-        let following_offset = timeline_offset_nanos(following_sequence)
+        let timestamp_offset = timeline_offset_nanos(sequence, self.mode)
+            .ok_or(CameraFixtureError::TimestampOverflow)?;
+        let following_offset = timeline_offset_nanos(following_sequence, self.mode)
             .ok_or(CameraFixtureError::TimestampOverflow)?;
         let source_timestamp_nanos = self.next_source_timestamp_nanos;
         let duration_nanos = following_offset
@@ -125,7 +181,7 @@ impl DeterministicNv12Source {
             .checked_add(duration_nanos)
             .ok_or(CameraFixtureError::TimestampOverflow)?;
 
-        let selected = fixture_stream_spec();
+        let selected = self.mode.spec();
         let payload = render_nv12(sequence, &selected);
         let descriptor = VideoFrameDescriptor {
             stream_id: self.stream_id,
@@ -148,9 +204,9 @@ impl DeterministicNv12Source {
     }
 }
 
-fn timeline_offset_nanos(sequence: u64) -> Option<u64> {
+fn timeline_offset_nanos(sequence: u64, mode: crate::CameraMode) -> Option<u64> {
     let offset = u128::from(sequence).checked_mul(u128::from(FRAME_TIMEBASE_NANOS))?
-        / u128::from(FIXTURE_FRAMES_PER_SECOND);
+        / u128::from(mode.dimensions().2);
     u64::try_from(offset).ok()
 }
 
@@ -165,19 +221,20 @@ fn render_nv12(sequence: u64, selected: &VideoStreamSpec) -> Vec<u8> {
     let mut payload = vec![0_u8; payload_bytes];
     let (luma, chroma) = payload.split_at_mut(luma_bytes);
 
-    for row in luma.chunks_exact_mut(width) {
-        for (x, sample) in row.iter_mut().enumerate() {
-            let bar = x * COLOR_BAR_COUNT / width;
-            *sample = COLOR_BARS_YUV[bar].0;
-        }
+    let (luma_row, other_luma) = luma.split_at_mut(width);
+    let (chroma_row, other_chroma) = chroma.split_at_mut(width);
+    for (x, sample) in luma_row.iter_mut().enumerate() {
+        *sample = COLOR_BARS_YUV[x * COLOR_BAR_COUNT / width].0;
     }
-
-    for row in chroma.chunks_exact_mut(width) {
-        for x in (0..width).step_by(2) {
-            let bar = x * COLOR_BAR_COUNT / width;
-            row[x] = COLOR_BARS_YUV[bar].1;
-            row[x + 1] = COLOR_BARS_YUV[bar].2;
-        }
+    for (x, pair) in chroma_row.chunks_exact_mut(2).enumerate() {
+        let (_, u, v) = COLOR_BARS_YUV[2 * x * COLOR_BAR_COUNT / width];
+        pair.copy_from_slice(&[u, v]);
+    }
+    for row in other_luma.chunks_exact_mut(width) {
+        row.copy_from_slice(luma_row);
+    }
+    for row in other_chroma.chunks_exact_mut(width) {
+        row.copy_from_slice(chroma_row);
     }
 
     overlay_moving_clock(luma, chroma, width, height, sequence);

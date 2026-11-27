@@ -1,17 +1,10 @@
 # CapyIO Android Node
 
-`CAPY-AUDIO-NATIVE-001C` introduced the first CapyIO-owned Android application
-shell. One platform-managed service owns an independent microphone Source and
-speaker Sink. `001D1/001D2` add the approved network permission, bounded UDP
-codec, packetizer, queues, reassembler and one-shot sender/receiver workers.
-ADRs 0046 and 0047 connect the Speaker Sink and microphone Source to that
-media-worker composition. Exact-device native packet/render acceptance has
-passed in both directions; subjective quality, lifecycle qualification and
-safe compatibility rollback remain before the external applications can be
-removed.
-
-The Android host will provide the phone's microphone, speaker and explicitly
-shared camera while reusing the shared Rust Core, Protocol and Runtime.
+M0 ships one application ID, `dev.capyio.android`. One service owns the native
+catalog, permissions, resource selection and runtime lifecycle. The display
+facade reports `CAPY.DISPLAY.ENGINE_UNAVAILABLE` through M1. The APK contains
+the shared Vue UI and the ARM64 Rust JNI library. Run the offline `capyioCheck`
+gate to build, lint and verify the package contents without installing it.
 
 The Node Service also owns the local Source publication selection. Before any
 future transport call, a pure contract projector revalidates the complete
@@ -255,8 +248,11 @@ without repeating manual ADB commands:
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File `
   scripts/connect_android_touchpad_lab.ps1 `
-  -AdbSerial 100.66.157.119:44801
+  -AdbSerial $env:CAPYIO_ADB_SERIAL
 ```
+
+Set `CAPYIO_ADB_SERIAL` to the explicitly selected device serial or wireless-debug
+endpoint from the current ADB device list before running this command.
 
 The helper verifies the exact ADB endpoint, installed app version, loopback
 listener, reverse mapping, established connection and top-resumed Activity. It

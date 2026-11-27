@@ -1,3 +1,6 @@
+import { routeHasCapability } from './route-capability';
+import { AudioTargetPreferences } from './audio-experience';
+import { windowsAudioPeers, windowsAudioUses } from './windows-audio-experience';
 import { invoke } from "@tauri-apps/api/core";
 
 import { BrowserMockCapyIOApi } from "./mock";
@@ -7,17 +10,28 @@ import { parseDiscoveryInterfaces } from "./discovery-interfaces";
 import { parseDiscoveryCandidates } from "./discovery-candidates";
 import { parsePairedPeers } from "./peer-connection";
 import { parseResourceRequests } from "./resource-consent";
-import type { CapyIOApi, GamepadControlUpdate, QuickActionOperation, TouchpadControlUpdate, UiAndroidAudioState, UiAndroidCameraSettings, UiAudioEndpointCatalog, UiGamepadState, UiLiveImu, UiQuickAction, UiSnapshot, UiTouchpadState, WindowsControllerKind } from "./types";
+import { parseNativeReadiness } from './device-readiness';
+import type { AccessibilityKvmState, CapyIOApi, GamepadControlUpdate, QuickActionOperation, ScreenOrientationLock, TouchpadControlUpdate, UiAndroidAudioState, UiAndroidCameraSettings, UiGamepadState, UiQuickAction, UiSnapshot, UiTouchpadState } from "./types";
 
 declare global {
   interface Window {
     CapyIOAndroid?: {
       openNativeDiagnostics(): boolean;
+      accessibilityKvmEnabled?(): boolean;
+      accessibilityKvmState?(): AccessibilityKvmState;
+      openAccessibilitySettings?(): boolean;
+      openDeviceSettings?(): boolean;
       getDiagnosticsJson?(): string;
       getSnapshotJson(): string;
       getResourceRequestsJson?(): string;
       getPairedPeersJson?(): string;
-      connectPairedPeerAt?(host: string, port: number): boolean;
+      getRemoteCatalogJson?(): string;
+      getEnrollmentStatusJson?(): string;
+      getEnrollmentAddressesJson?(): string;
+      enrollmentActionJson?(request: string): string;
+      meshCommand?(request: string): string;
+      meshStatus?(): string;
+      setCameraPowerSaving?(enabled: boolean): boolean;
       getControlConnectionFailure?(): string;
       resolveResourceRequest?(routeId: string, allow: boolean): boolean;
       resolveResourceRequestRemembered?(routeId: string, allow: boolean, remember: boolean): boolean;
@@ -28,26 +42,32 @@ declare global {
       getControllerPeersJson?(): string;
       getAudioPeersJson?(): string;
       getAudioUsesJson?(): string;
+      setMix?(route:string,gain:number,muted:boolean):boolean;
+      audioSelfCheck?(routeId: string, requestId: string, cancel: boolean): boolean;
       getCameraPeersJson?(): string;
       getCameraUseJson?(): string;
       startCameraUse?(peerNodeId: string): boolean;
       stopCameraUse?(): boolean;
       startAudioUse?(peerNodeId: string, direction: string): boolean;
-      stopAudioUse?(direction: string): boolean;
+      stopAudioUse?(direction: string, routeId: string): boolean;
       startControllerUse?(peerNodeId: string, mode: string): boolean;
       stopControllerUse?(): boolean;
+      setTouchpadSurfaceVisible?(visible: boolean): void;
+      startTouchpadUse?(peerNodeId: string): string;
+      stopTouchpadUse?(): string;
+      touchpadUseStatus?(): string;
       getTouchpadStateJson(): string;
+      syncClipboard?(peer:string):boolean;
+      getClipboardEnabled?(peer:string):boolean;
+      setClipboardEnabled?(peer:string,enabled:boolean):boolean;
+      getTouchpadOptions?():number;
+      setTouchpadOptions?(options:number):boolean;
       getAudioStateJson(): string;
       getAudioPeerSettingsJson?(direction: string): string;
-      getDisplayStateJson?(): string;
       getDisplayPeersJson?(): string;
       getDisplayUseJson?(): string;
       startDisplayUse?(peerNodeId: string, width: number, height: number, refreshMillihertz: number, bitrateKbps: number, automatic: boolean): boolean;
       stopDisplayUse?(): boolean;
-      importDisplayProvisioning?(): boolean;
-      importPairingInvitation?(): boolean;
-      openDisplayReceiver?(): boolean;
-      configureDisplayViewing?(fullscreen: boolean, keepAwake: boolean, showStatistics: boolean): boolean;
       configureAudioPeer?(direction: string, host: string, localPort: number, peerPort: number, trustedLabConfirmed: boolean): boolean;
       getCameraSettingsJson(): string;
       setLocalCapabilityShared(capabilityId: string, selected: boolean): boolean;
@@ -58,8 +78,13 @@ declare global {
       configureControllerRoute(host: string, port: number, token: string): boolean;
       updateTouchpad(encodedContacts: string): boolean;
       setTouchpadImmersive?(active: boolean): boolean;
+      openOfficeDisplay?(peer: string): boolean;
       getGamepadLayout?(): string;
       getGamepadMotionSettings?(): string;
+      calibrateGamepadGyro?(): boolean;
+      getScreenOrientationLock?(): string;
+      setScreenOrientationLock?(mode: string): boolean;
+      setGamepadTuning?(deadzone: number, gyro: number): boolean;
       setGamepadMotionEnabled?(enabled: boolean): boolean;
       setControllerMode?(mode: 'touch' | 'motion' | 'stopped'): boolean;
       getHapticsSettings?(): string;
@@ -75,22 +100,45 @@ declare global {
   }
 }
 
-class AndroidNodeCapyIOApi implements CapyIOApi {
+class AndroidNodeCapyIOApi extends AudioTargetPreferences implements CapyIOApi {
+  async audioSelfCheck(routeId: string, requestId: string, cancel: boolean): Promise<void> {
+    if (window.CapyIOAndroid?.audioSelfCheck?.(routeId,requestId,cancel)!==true) throw Error('自检申请未被接受，请确认两端均为新版且此路音频已授权。');
+  }
+  async openDeviceSettings(): Promise<void> {
+    if (window.CapyIOAndroid?.openDeviceSettings?.() !== true) throw new Error('无法打开本应用设置。请在系统设置中找到当前包名对应的 CapyIO，处理权限后返回重新检查。');
+  }
+  setTouchpadSurfaceVisible(visible: boolean) {
+    window.CapyIOAndroid?.setTouchpadSurfaceVisible?.(visible);
+  }
+  async startTouchpadUse(peerNodeId: string) {
+    const error = window.CapyIOAndroid?.startTouchpadUse?.(peerNodeId) ?? 'Android 触控板接口不可用';
+    if (error) throw new Error(error);
+  }
+  async stopTouchpadUse() {
+    const error = window.CapyIOAndroid?.stopTouchpadUse?.() ?? 'Android 触控板接口不可用';
+    if (error) throw new Error(error);
+  }
+  async touchpadUseStatus() { return window.CapyIOAndroid?.touchpadUseStatus?.() ?? ''; }
   async getCameraPeers(): ReturnType<CapyIOApi['getCameraPeers']> { return JSON.parse(window.CapyIOAndroid?.getCameraPeersJson?.() ?? '[]'); }
   async getCameraUse(): ReturnType<CapyIOApi['getCameraUse']> { return JSON.parse(window.CapyIOAndroid?.getCameraUseJson?.() ?? 'null'); }
   async startCameraUse(peerNodeId: string): Promise<void> {
-    if (window.CapyIOAndroid?.startCameraUse?.(peerNodeId) !== true) throw new Error('相机申请未被接受，请检查节点连接和相机资源。');
+    if (window.CapyIOAndroid?.startCameraUse?.(peerNodeId) !== true) throw new Error('CAPY.CAMERA.ROUTE_START_FAILED');
   }
   async stopCameraUse(): Promise<void> {
     if (window.CapyIOAndroid?.stopCameraUse?.() !== true) throw new Error('未能提交相机停止请求。');
   }
   async getAudioPeers(): ReturnType<CapyIOApi['getAudioPeers']> { return JSON.parse(window.CapyIOAndroid?.getAudioPeersJson?.() ?? '[]'); }
+  async getMixer() {
+    const [uses,peers]=await Promise.all([this.getAudioUses(),this.getAudioPeers()]);
+    return uses.flatMap(u=>u.mix && u.routeId ? [{...u.mix,routeId:u.routeId,peerNodeId:u.peerNodeId,name:[peers.find(p=>p.nodeId===u.peerNodeId)?.displayName??u.peerNodeId,u.sourceName].filter(Boolean).join(" · ")}] : []);
+  }
+  async setMix(route:string,gain:number,muted:boolean) {if(!window.CapyIOAndroid?.setMix?.(route,gain,muted))throw Error('混音通路已结束');}
   async getAudioUses(): ReturnType<CapyIOApi['getAudioUses']> { return JSON.parse(window.CapyIOAndroid?.getAudioUsesJson?.() ?? '[]'); }
   async startAudioUse(peerNodeId: string, direction: import('./types').AudioUseDirection): Promise<void> {
     if (window.CapyIOAndroid?.startAudioUse?.(peerNodeId, direction) !== true) throw new Error('音频申请未被接受，请检查节点连接、资源发布和应用版本。');
   }
-  async stopAudioUse(direction: import('./types').AudioUseDirection): Promise<void> {
-    if (window.CapyIOAndroid?.stopAudioUse?.(direction) !== true) throw new Error('未能提交音频停止请求。');
+  async stopAudioUse(direction: import('./types').AudioUseDirection, routeId?: string): Promise<void> {
+    if (window.CapyIOAndroid?.stopAudioUse?.(direction, routeId ?? "") !== true) throw new Error('未能提交音频停止请求。');
   }
   async getControllerPeers(): ReturnType<CapyIOApi['getControllerPeers']> { return JSON.parse(window.CapyIOAndroid?.getControllerPeersJson?.() ?? '[]'); }
   async getControllerUse(): ReturnType<CapyIOApi['getControllerUse']> { return JSON.parse(window.CapyIOAndroid?.getControllerUseJson?.() ?? 'null'); }
@@ -100,13 +148,29 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
   async stopControllerUse(): Promise<void> {
     if (window.CapyIOAndroid?.stopControllerUse?.() !== true) throw new Error('手柄停止请求未被接受。');
   }
+  async sendPeerClipboard(peer:string){if(!window.CapyIOAndroid?.syncClipboard?.(peer))throw new Error('此设备没有可用的剪贴板发送连接');}
+  async accessibilityKvmState(): Promise<AccessibilityKvmState> {
+    return window.CapyIOAndroid?.accessibilityKvmState?.() ??
+      (await this.accessibilityKvmEnabled() ? 'ready' : 'disabled');
+  }
+  async accessibilityKvmEnabled() { return window.CapyIOAndroid?.accessibilityKvmEnabled?.() ?? false; }
+  async openAccessibilitySettings() {
+    if (!window.CapyIOAndroid?.openAccessibilitySettings?.()) throw new Error('无法打开跨屏键鼠设置，需要 Android 13 或更高版本。');
+  }
+  async getPeerClipboardEnabled(peer:string){return window.CapyIOAndroid?.getClipboardEnabled?.(peer)??false;}
+  async setPeerClipboardEnabled(peer:string,enabled:boolean){if(!window.CapyIOAndroid?.setClipboardEnabled?.(peer,enabled))throw new Error('剪贴板设置保存失败');}
+  async getTouchpadPreferences(){const options=window.CapyIOAndroid?.getTouchpadOptions?.();return options!==undefined && options>=0?{options,revision:0}:null;}
+  async setTouchpadPreferences(_peer:string|undefined,_revision:number,options:number){if(!window.CapyIOAndroid?.setTouchpadOptions?.(options))throw new Error('触控板设置保存失败');}
   async getRemoteControllerSettings(_nodeId: string) { return null; }
   async setRemoteControllerSettings(_nodeId: string, _expectedRevision: number, _motionEnabled: boolean, _hapticsStrength: number): Promise<void> { throw new Error('当前节点拥有本地手柄设置，请使用本地设置'); }
   async getHapticsSettings() {
     const value = JSON.parse(window.CapyIOAndroid?.getHapticsSettings?.() ?? 'null');
     if (value === null) return null;
     if (!Number.isInteger(value.strength) || value.strength < 0 || value.strength > 100 || typeof value.available !== 'boolean') throw new Error('振动设置无效');
-    return { strength: value.strength as number, available: value.available as boolean };
+    return { strength: value.strength as number, available: value.available as boolean,
+      networkActive: value.networkActive === true,
+      executedFrames: Number.isSafeInteger(value.executedFrames) ? value.executedFrames as number : undefined,
+      rumbleCount: Number.isSafeInteger(value.rumbleCount) ? value.rumbleCount as number : undefined };
   }
   async setHapticsStrength(percent: number): Promise<void> {
     if (window.CapyIOAndroid?.setHapticsStrength?.(percent) !== true) throw new Error('无法保存振动强度');
@@ -115,10 +179,31 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
     const value = JSON.parse(window.CapyIOAndroid?.getGamepadMotionSettings?.() ?? 'null');
     if (value === null) return null;
     if (typeof value.enabled !== 'boolean' || typeof value.available !== 'boolean' || typeof value.independentActive !== 'boolean') throw new Error('手柄体感状态无效');
-    return { enabled: value.enabled as boolean, available: value.available as boolean, independentActive: value.independentActive as boolean };
+    return {
+      enabled: value.enabled as boolean,
+      available: value.available as boolean,
+      calibrated: value.calibrated === true,
+      independentActive: value.independentActive as boolean,
+      deadzone: Number(value.deadzone ?? 0),
+      gyroPercent: Number(value.gyroPercent ?? 100),
+    };
+  }
+  async setGamepadTuning(deadzone: number, gyro: number) {
+    if (!window.CapyIOAndroid?.setGamepadTuning?.(deadzone, gyro)) throw new Error('手柄参数未保存');
   }
   async setGamepadMotionEnabled(enabled: boolean): Promise<void> {
     if (window.CapyIOAndroid?.setGamepadMotionEnabled?.(enabled) !== true) throw new Error('无法启用体感，请检查加速度计和陀螺仪是否可用。');
+  }
+  async calibrateGamepadGyro(): Promise<void> {
+    if (window.CapyIOAndroid?.calibrateGamepadGyro?.() !== true) throw new Error('无法发起陀螺仪零偏校准，请检查服务连接。');
+  }
+  async getScreenOrientationLock(): Promise<ScreenOrientationLock> {
+    const value = window.CapyIOAndroid?.getScreenOrientationLock?.();
+    if (value === 'locked' || value === 'landscape' || value === 'reverse_landscape' || value === 'sensor_landscape') return value;
+    return 'auto';
+  }
+  async setScreenOrientationLock(mode: ScreenOrientationLock): Promise<void> {
+    if (window.CapyIOAndroid?.setScreenOrientationLock?.(mode) !== true) throw new Error('无法更新屏幕方向锁定设置。');
   }
   async setAndroidControllerMode(mode: 'touch' | 'motion' | 'stopped'): Promise<void> {
     if (window.CapyIOAndroid?.setControllerMode?.(mode) !== true) throw new Error('手柄模式切换未被 Android 接受，请检查应用版本和运行状态。');
@@ -130,6 +215,9 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
   async setGamepadImmersive(active: boolean): Promise<void> {
     // Reuse the host's input-surface system-bars/keep-awake presentation only.
     window.CapyIOAndroid?.setTouchpadImmersive?.(active);
+  }
+  async openOfficeDisplay(peer = ''): Promise<void> {
+    if (!window.CapyIOAndroid?.openOfficeDisplay?.(peer)) throw new Error("显示接收窗口需要已启动的节点服务。");
   }
   async getBackgroundWaitingEnabled(): Promise<boolean> {
     return window.CapyIOAndroid?.getBackgroundWaitingEnabled?.() === true;
@@ -157,7 +245,7 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
   }
   async getPairedPeers() {
     const encoded = window.CapyIOAndroid?.getPairedPeersJson?.() ?? "[]";
-    if (encoded.length > 16384) throw new Error("已配对设备列表过大");
+    if (encoded.length > 65536) throw new Error("已配对设备列表过大");
     return parsePairedPeers(JSON.parse(encoded));
   }
   checkPairedCredential(): Promise<void> { return this.readOnly(); }
@@ -165,28 +253,50 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
   async getDiscoveryInterfaces() { return []; }
   connectDiscoveredPeer(): Promise<void> { return this.readOnly(); }
   async connectPairedPeerAt(nodeId: string, host: string, port: number): Promise<void> {
-    const peers = await this.getPairedPeers();
-    if (peers.filter(peer => !peer.revoked).length !== 1
-      || !peers.some(peer => peer.nodeId === nodeId && !peer.revoked)) {
-      throw new Error("Android 当前只支持向唯一已配对设备发起连接。");
-    }
-    if (!window.CapyIOAndroid?.connectPairedPeerAt?.(host, port)) {
-      throw new Error("无法排队连接：检查节点服务、配对凭据、地址或现有连接。");
-    }
+    this.meshCommand({ action: 'connect', nodeId, host, port });
   }
+  private meshCommand(request: Record<string, unknown>) {
+    const response = window.CapyIOAndroid?.meshCommand?.(JSON.stringify(request));
+    if (!response) throw new Error("节点服务未就绪");
+    const result = JSON.parse(response);
+    if (result.error) throw new Error(result.error);
+  }
+  async getMeshStatus(): ReturnType<NonNullable<CapyIOApi['getMeshStatus']>> {
+    const result = JSON.parse(window.CapyIOAndroid?.meshStatus?.() ?? '{}');
+    if (result.storeState === 'RePairRequired') throw new Error('RePairRequired');
+    if (result.storeState === 'IdentityUnavailable') throw new Error('Android 硬件密钥不可用');
+    if (result.storeState === 'failed') throw new Error('节点身份或配对目录不可用');
+    if (!Array.isArray(result.peers)) throw new Error("节点服务未就绪");
+    return result;
+  }
+  async getAutoConnect() { return (await this.getMeshStatus()).autoConnect; }
+  async setCameraPowerSaving(enabled: boolean) {
+    if (!window.CapyIOAndroid?.setCameraPowerSaving?.(enabled)) throw new Error('Android 省电界面不可用');
+  }
+  async setAutoConnect(enabled: boolean) { this.meshCommand({action: 'auto', enabled}); }
+  async resetV2Pairing() { this.meshCommand({action: 'reset'}); }
+  async setPeerTrustedPersonal(nodeId: string, expectedRevision: number, trustedPersonal: boolean) {
+    this.meshCommand({action: 'trust', nodeId, expectedRevision, trustedPersonal});
+  }
+  async connectPeerNow(nodeId: string) { this.meshCommand({action: 'connect', nodeId}); }
   async getControlConnectionFailure(): Promise<string | null> {
     return window.CapyIOAndroid?.getControlConnectionFailure?.() ?? null;
   }
   startPairedListener(): Promise<number> { return this.readOnly(); }
   stopPairedListener(): Promise<void> { return this.readOnly(); }
   async getPairedListenerStatus(): Promise<null> { return null; }
-  disconnectPeer(): Promise<void> { return this.readOnly(); }
+  async disconnectPeer(nodeId: string) { this.meshCommand({action: "disconnect", nodeId}); }
   createPairingInvitation(): Promise<string> { return Promise.reject(new Error("请在 Windows 端生成配对邀请。")); }
-  async importPairingInvitation(): Promise<void> {
-    if (!window.CapyIOAndroid?.importPairingInvitation?.()) {
-      throw new Error("当前 APK 不支持导入配对邀请。");
-    }
+  async getEnrollmentStatus(): Promise<import('./types').UiEnrollmentStatus> {
+    return JSON.parse(window.CapyIOAndroid?.getEnrollmentStatusJson?.() ?? '{"phase":"unavailable","message":"请更新配套 Android APK"}');
   }
+  async getEnrollmentAddresses(): Promise<string[]> { return JSON.parse(window.CapyIOAndroid?.getEnrollmentAddressesJson?.() ?? '[]'); }
+  async enrollmentAction(request: import('./types').UiEnrollmentRequest): Promise<import('./types').UiEnrollmentStatus> {
+    const result = window.CapyIOAndroid?.enrollmentActionJson?.(JSON.stringify(request));
+    if (!result) throw new Error('请更新配套 Android APK');
+    return JSON.parse(result);
+  }
+  async importPairingInvitation(): Promise<void> { throw new Error("请使用 PIN 配对。"); }
   async getDisplayPeers(): Promise<import("./types").UiDisplayPeer[]> {
     return JSON.parse(window.CapyIOAndroid?.getDisplayPeersJson?.() ?? '[]');
   }
@@ -195,7 +305,7 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
   }
   async startDisplayUse(peerNodeId: string, selection: import("./types").UiDisplaySelection): Promise<void> {
     if (!window.CapyIOAndroid?.startDisplayUse?.(peerNodeId, selection.width, selection.height, selection.refreshMillihertz, selection.bitrateKbps, selection.automatic ?? false)) {
-      throw new Error('无法发起显示共享，请确认节点已连接且两端均为配套新版。');
+      throw new Error('Android 显示接收器未就绪，请检查节点和显示模式。');
     }
   }
   async stopDisplayUse(): Promise<void> {
@@ -204,29 +314,6 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
   async getDisplaySenderState(): Promise<import("./types").UiDisplaySenderState | null> { return null; }
   async startDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { throw new Error("本机不提供 Windows 显示发送控制。"); }
   async stopDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { throw new Error("本机不提供 Windows 显示发送控制。"); }
-  async getDisplayReceiverState(): Promise<import("./types").UiDisplayReceiverState | null> {
-    const encoded = window.CapyIOAndroid?.getDisplayStateJson?.();
-    if (!encoded) return null;
-    if (encoded.length > 2048) throw new Error("Display status exceeds its bound");
-    const state = JSON.parse(encoded) as import("./types").UiDisplayReceiverState;
-    if (state.schemaVersion !== 1 || !["unconfigured", "cpd1", "gamestream"].includes(state.transport)
-        || typeof state.configurationPresent !== "boolean" || typeof state.nativeClientAvailable !== "boolean"
-        || typeof state.canOpen !== "boolean" || typeof state.problemCode !== "string") {
-      throw new Error("Invalid display receiver status");
-    }
-    return state;
-  }
-  async openDisplayReceiver(options?: import("./types").UiDisplayViewingOptions): Promise<void> {
-    if (options && !window.CapyIOAndroid?.configureDisplayViewing?.(options.fullscreen, options.keepAwake, options.showStatistics)) {
-      throw new Error("请更新配套 APK 后使用显示接收设置。");
-    }
-    if (!window.CapyIOAndroid?.openDisplayReceiver?.()) throw new Error("显示接收配置或原生组件尚未就绪，请刷新检查。");
-  }
-  async importDisplayProvisioning(): Promise<void> {
-    if (!window.CapyIOAndroid?.importDisplayProvisioning?.()) {
-      throw new Error("当前 APK 不支持从系统文件选择器导入显示连接包。");
-    }
-  }
   async getDiagnostics() {
     const encoded = window.CapyIOAndroid?.getDiagnosticsJson?.();
     if (!encoded) return { backend: "Android Node", version: "旧版 APK", revision: "未提供", builtAt: "未提供", checks: [{ label: "版本检查", detail: "请更新 APK 以读取原生构建标识。" }] };
@@ -238,18 +325,19 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
       || !value.checks.every(check => check && typeof check.label === "string" && typeof check.detail === "string")) {
       throw new Error("Android diagnostics returned an incompatible response");
     }
+    parseNativeReadiness(value.readiness);
     return value;
   }
   async getSnapshot(): Promise<UiSnapshot> {
     const encoded = window.CapyIOAndroid?.getSnapshotJson();
     if (!encoded) throw new Error("Android observer bridge is unavailable");
     const snapshot = JSON.parse(encoded) as UiSnapshot;
-    if (snapshot.schemaVersion !== 5
+    if (snapshot.schemaVersion !== 6
       || snapshot.backendMode !== "android_node"
       || snapshot.controlPlane?.schemaVersion !== 1
       || typeof snapshot.controlPlane.simulated !== "boolean"
       || !["not_started", "listening", "simulated"].includes(snapshot.controlPlane.discoveryState)
-      || !["not_configured", "ready", "failed", "simulated"].includes(snapshot.controlPlane.pairingState)
+      || !["not_configured", "ready", "IdentityUnavailable", "RePairRequired", "failed", "simulated"].includes(snapshot.controlPlane.pairingState)
       || !["not_connected", "connected", "simulated"].includes(snapshot.controlPlane.transportState)
       || !["not_connected", "active", "simulated"].includes(snapshot.controlPlane.catalogExchangeState)
       || typeof snapshot.controlPlane.discoveredCandidateCount !== "number"
@@ -264,13 +352,18 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
       || !Array.isArray(snapshot.warnings)) {
       throw new Error("Android observer returned an incompatible snapshot");
     }
+    const remoteJson = window.CapyIOAndroid?.getRemoteCatalogJson?.();
+    if (remoteJson) {
+      const remote = JSON.parse(remoteJson) as Pick<UiSnapshot, 'nodes' | 'capabilities'>;
+      snapshot.nodes.push(...remote.nodes);
+      snapshot.capabilities.push(...remote.capabilities);
+    }
     return snapshot;
   }
 
   startDiscovery(): Promise<UiSnapshot> { return this.readOnly(); }
   stopDiscovery(): Promise<UiSnapshot> { return this.readOnly(); }
 
-  setRoute(): Promise<UiSnapshot> { return this.readOnly(); }
   async setLocalCapabilityShared(capabilityId: string, selected: boolean): Promise<UiSnapshot> {
     if (!window.CapyIOAndroid?.setLocalCapabilityShared(capabilityId, selected)) {
       throw new Error("Android rejected the sharing selection");
@@ -278,10 +371,7 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
     return this.getSnapshot();
   }
   setRemoteCapabilityUse(): Promise<UiSnapshot> { return this.readOnly(); }
-  resetDemo(): Promise<UiSnapshot> { return this.readOnly(); }
-  getLiveImu(): Promise<UiLiveImu | null> { return Promise.resolve(null); }
-  startLiveImu(): Promise<UiLiveImu> { return this.readOnly(); }
-  stopLiveImu(): Promise<UiLiveImu> { return this.readOnly(); }
+
   async getGamepadState(): Promise<UiGamepadState | null> {
     const encoded = window.CapyIOAndroid?.getGamepadStateJson();
     if (!encoded) return null;
@@ -294,11 +384,7 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
     }
     return state;
   }
-  refreshWindowsGamepadPreflight(): Promise<UiGamepadState> { return this.readOnly(); }
-  startWindowsGamepadProjection(): Promise<UiGamepadState> { return this.readOnly(); }
-  startControllerHost(): Promise<UiGamepadState> { return this.readOnly(); }
-  stopControllerHost(): Promise<UiGamepadState> { return this.readOnly(); }
-  stopWindowsGamepadProjection(): Promise<UiGamepadState> { return this.readOnly(); }
+
   async updateGamepadState(update: GamepadControlUpdate): Promise<UiGamepadState> {
     const bridge = window.CapyIOAndroid;
     if (!bridge) throw new Error("Android gamepad bridge is unavailable");
@@ -325,10 +411,7 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
     if (!state) throw new Error("Android gamepad state became unavailable");
     return state;
   }
-  startGamepadDsu(): Promise<UiGamepadState> { return this.readOnly(); }
-  stopGamepadDsu(): Promise<UiGamepadState> { return this.readOnly(); }
-  startAndroidGamepad(): Promise<UiGamepadState> { return this.readOnly(); }
-  stopAndroidGamepad(): Promise<UiGamepadState> { return this.readOnly(); }
+
   async configureAndroidController(
     host: string, port: number, token: string,
   ): Promise<UiGamepadState> {
@@ -443,20 +526,58 @@ class AndroidNodeCapyIOApi implements CapyIOApi {
       availableOperations: [],
     };
   }
-  getAudioEndpoints(): Promise<UiAudioEndpointCatalog | null> { return Promise.resolve(null); }
-  selectAudioEndpoint(): Promise<UiQuickAction> { return this.readOnly(); }
 
   private readOnly<T>(): Promise<T> {
     return Promise.reject(new Error("This operation is unavailable on the Android Node backend"));
   }
 }
 
-class TauriCapyIOApi implements CapyIOApi {
+class TauriCapyIOApi extends AudioTargetPreferences implements CapyIOApi {
+  workstation: import('./workstation').WorkstationApi = {
+    getEdgePreferences:peer=>invoke('get_edge_preferences',{peer}),
+    setEdgePreferences:(peer,preferences)=>invoke('set_edge_preferences',{peer,preferences}),
+    setEdgeFlow:(peer,start,clipboardOnly=false,lanes)=>invoke('set_edge_flow',{peer,start,clipboardOnly,pointer:lanes?.pointer,keyboard:lanes?.keyboard}),
+    getEdgeLiveStatus:peer=>invoke('get_edge_live_status',{peer}),
+    toggleEdgeTarget:(peer,lane)=>invoke('toggle_edge_target',{peer,lane}),
+    syncEdgeClipboard:peer=>invoke('sync_edge_clipboard',{peer}),
+    getDeskState: id => invoke('get_desk_state', {id}),
+    saveLayout: (layout, expectedRevision) => invoke('save_desk_layout', {layout, expectedRevision}),
+    savePreset: (preset, expectedRevision, layoutDraft) => invoke('save_preset', {preset, expectedRevision, layoutDraft}),
+    applyPreset: (id, expectedRevision, operationId, trigger) => invoke('apply_preset', {id, expectedRevision, operationId, trigger}),
+    preempt: (intent, expectedOwnerFence, operationId) => invoke('preempt_remote_capability', {intent, expectedOwnerFence, operationId}),
+  };
+  getLoginAutostart() { return invoke<boolean>('get_login_autostart'); }
+  setLoginAutostart(enabled: boolean) { return invoke<boolean>('set_login_autostart', {enabled}); }
+  getAutoConnect() { return invoke<boolean>("get_auto_connect"); }
+  setAutoConnect(enabled: boolean) { return invoke<void>("set_auto_connect", { enabled }); }
+  connectPeerNow(nodeId: string) { return invoke<void>("connect_peer_now", { nodeId }); }
+  resetV2Pairing() { return invoke<void>("reset_v2_pairing"); }
+  setPeerTrustedPersonal(nodeId: string, expectedRevision: number, trustedPersonal: boolean) {
+    return invoke<void>("set_peer_trusted_personal", { nodeId, expectedRevision, trustedPersonal });
+  }
+  getMeshStatus() { return invoke<Awaited<ReturnType<NonNullable<CapyIOApi["getMeshStatus"]>>>>("get_mesh_status"); }
+  audioSelfCheck(routeId: string, requestId: string, cancel: boolean): Promise<void> {return invoke('audio_self_check',{routeId,requestId,cancel});}
+  async openDeviceSettings(): Promise<void> { throw new Error('请在对应设备的系统设置中处理权限。'); }
+  async getTouchpadPreferences(peer?:string){const s=peer?await this.getRemoteControllerSettings(peer):null;return s?.touchpadOptions!=null?{options:s.touchpadOptions,revision:s.revision,pending:s.pending,error:s.error}:null;}
+  async setTouchpadPreferences(peer:string|undefined,revision:number,options:number){await invoke('set_remote_touchpad_settings',{peer,revision,options});}
+  virtualAudioStatus(routeId: string) {
+    return invoke<import('./types').VirtualAudioStatus | null>('virtual_audio_status',{routeId});
+  }
+  changeVirtualAudio(routeId: string, change: import('./types').VirtualAudioChange) {
+    return invoke<void>('virtual_audio_change',{routeId,...change});
+  }
+  getCameraPreview(routeId?: string) {
+    return invoke<import('./types').CameraPreview>('get_camera_preview', {routeId});
+  }
+  controlCamera(routeId: string, kind: number, value: number): Promise<number> {
+    return invoke('camera_control', { routeId, kind, value });
+  }
   getRemoteControllerSettings(nodeId: string): ReturnType<CapyIOApi['getRemoteControllerSettings']> { return invoke('get_remote_controller_settings', { nodeId }); }
   setRemoteControllerSettings(nodeId: string, expectedRevision: number, motionEnabled: boolean, hapticsStrength: number): Promise<void> { return invoke('set_remote_controller_settings', { nodeId, expectedRevision, motionEnabled, hapticsStrength }); }
   async getGamepadMotionSettings() { return null; }
   async getHapticsSettings() { return null; }
   async setHapticsStrength(_percent: number): Promise<void> { throw new Error('请在振动设备所在节点设置强度'); }
+  async setGamepadTuning(_deadzone: number, _gyro: number): Promise<void> { throw new Error('请在手柄所在节点设置'); }
   async setGamepadMotionEnabled(_enabled: boolean): Promise<void> { throw new Error('请在手柄所在节点设置体感'); }
   async setAndroidControllerMode(_mode: 'touch' | 'motion' | 'stopped'): Promise<void> { throw new Error('请在 Android 手柄页选择发送模式'); }
   async getGamepadLayout(): Promise<string | null> { return localStorage.getItem('capyio.gamepad-layout.v1'); }
@@ -477,16 +598,37 @@ class TauriCapyIOApi implements CapyIOApi {
   async getCameraUse(): ReturnType<CapyIOApi['getCameraUse']> { return null; }
   async startCameraUse(): Promise<void> { throw new Error('Windows 请在远程资源中选择具体相机。'); }
   async stopCameraUse(): Promise<void> { throw new Error('Windows 请在远程资源中停止具体相机。'); }
-  async getAudioPeers(): ReturnType<CapyIOApi['getAudioPeers']> { return []; }
-  async getAudioUses(): ReturnType<CapyIOApi['getAudioUses']> { return []; }
-  async startAudioUse(): Promise<void> { throw new Error('Windows 请在远程资源中选择具体麦克风或扬声器。'); }
-  async stopAudioUse(): Promise<void> { throw new Error('Windows 请在远程资源中停止具体音频资源。'); }
+  async getAudioPeers(): ReturnType<CapyIOApi['getAudioPeers']> { return windowsAudioPeers(await this.getSnapshot()); }
+  async getMixer():Promise<import('./audio-mixer').MixerRow[]> {return invoke('audio_mix_rows');}
+  async setMix(routeId:string,gain:number,muted:boolean):Promise<void> {return invoke('audio_mix_change',{routeId,gain,muted});}
+  async audioProcesses():Promise<{pid:number;name:string}[]> {return invoke('audio_processes');}
+  async startHubAudio(peer:string,capability:string,source:import('./audio-mixer').AudioHubSource):Promise<void> {return invoke('start_audio_hub',{peer,capability,source});}
+  async stopHubAudio(routeId:string):Promise<void> {return invoke('stop_audio_hub',{routeId});}
+  async getAudioUses(): ReturnType<CapyIOApi['getAudioUses']> { return windowsAudioUses(await this.getSnapshot()); }
+  async startAudioUse(peerNodeId: string, direction: import('./types').AudioUseDirection): Promise<void> {
+    const snapshot = await this.getSnapshot();
+    const cap = snapshot.capabilities.find(c => !c.local && c.nodeId === peerNodeId && c.capabilityClass === direction && !c.simulated && c.inventorySource === 'authenticated_peer_catalog');
+    if (!cap || !windowsAudioPeers(snapshot).some(p=>p.nodeId===peerNodeId && p.directions.includes(direction))) throw Error('目标设备当前不可用，请重新连接并刷新资源。');
+    await this.setRemoteCapabilityUse(cap.nodeId, cap.id, true);
+  }
+  async stopAudioUse(direction: import('./types').AudioUseDirection, routeId?: string): Promise<void> {
+    const snapshot = await this.getSnapshot();
+    const use = windowsAudioUses(snapshot).find(u=>u.direction===direction && (!routeId || u.routeId===routeId) && !['idle','failed'].includes(u.status));
+    if (!use) return;
+    const route = snapshot.routes.find(entry => entry.id === use.routeId);
+    const cap = route && snapshot.capabilities.find(c => !c.local && c.nodeId === use.peerNodeId && routeHasCapability(route, c));
+    if (!cap) throw Error('资源目录已变化，请在资源详情中停止当前使用。');
+    await this.setRemoteCapabilityUse(cap.nodeId, cap.id, false);
+  }
   async getControllerPeers(): ReturnType<CapyIOApi['getControllerPeers']> { return []; } // Windows uses its complete Runtime snapshot.
   startControllerUse(peerNodeId: string, mode: import('./types').ControllerUseMode): Promise<void> { return invoke('start_controller_use', { peerNodeId, mode }); }
   stopControllerUse(): Promise<void> { return invoke('stop_controller_use'); }
   async getResourceRequests() { return parseResourceRequests(await invoke('get_resource_requests')); }
   async resolveResourceRequest(routeId: string, allow: boolean, remember = false): Promise<void> { return invoke('resolve_resource_request', { routeId, allow, remember }); }
   async getPairedPeers() { return parsePairedPeers(await invoke("get_paired_peers")); }
+  getEnrollmentStatus(): Promise<import('./types').UiEnrollmentStatus> { return invoke('enrollment_status'); }
+  async getEnrollmentAddresses(): Promise<string[]> { return (await this.getDiscoveryInterfaces()).map(item => item.ipv4); }
+  enrollmentAction(request: import('./types').UiEnrollmentRequest): Promise<import('./types').UiEnrollmentStatus> { return invoke('enrollment_action', { request }); }
   checkPairedCredential(nodeId: string): Promise<void> {
     return invoke("check_paired_credential", { request: { nodeId } });
   }
@@ -506,11 +648,13 @@ class TauriCapyIOApi implements CapyIOApi {
   startDisplayUse(peerNodeId: string, selection: import("./types").UiDisplaySelection): Promise<void> {
     return invoke('start_display_use', { peerNodeId, ...selection });
   }
-  stopDisplayUse(): Promise<void> { return invoke('stop_display_use'); }
+  getDisplayOutputs(): Promise<{selected: string | null; secondary: string[]}> { return invoke('get_display_outputs'); }
+  setDisplayOutput(output: string | null): Promise<void> { return invoke('set_display_output', {output}); }
+  stopDisplayUse(operationId?: string): Promise<void> { return invoke('stop_display_use', {operationId}); }
   async getDisplaySenderState(): Promise<import("./types").UiDisplaySenderState | null> { return parseDisplaySenderState(await invoke("get_display_sender_state")); }
   async startDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { return parseDisplaySenderState(await invoke("start_display_sender")); }
   async stopDisplaySender(): Promise<import("./types").UiDisplaySenderState | null> { return parseDisplaySenderState(await invoke("stop_display_sender")); }
-  getDiagnostics() { return invoke<import("./types").UiDiagnostics>("get_diagnostics"); }
+  async getDiagnostics() { const value = await invoke<import("./types").UiDiagnostics>("get_diagnostics"); parseNativeReadiness(value.readiness); return value; }
   getSnapshot(): Promise<UiSnapshot> {
     return invoke<UiSnapshot>("get_snapshot");
   }
@@ -523,66 +667,24 @@ class TauriCapyIOApi implements CapyIOApi {
     return invoke<UiSnapshot>("stop_discovery");
   }
 
-  setRoute(routeId: string, active: boolean): Promise<UiSnapshot> {
-    return invoke<UiSnapshot>("set_route", {
-      request: { routeId, active },
-    });
-  }
-
   setLocalCapabilityShared(capabilityId: string, selected: boolean): Promise<UiSnapshot> {
     return invoke<UiSnapshot>("set_local_capability_shared", {
       request: { capabilityId, selected },
     });
   }
 
-  setRemoteCapabilityUse(capabilityId: string, active: boolean): Promise<UiSnapshot> {
+  setRemoteCapabilityUse(peerNodeId: string, capabilityId: string, active: boolean): Promise<UiSnapshot> {
     return invoke<UiSnapshot>("set_remote_capability_use", {
-      request: { capabilityId, active },
+      request: { peerNodeId, capabilityId, active },
     });
   }
 
-  resetDemo(): Promise<UiSnapshot> {
-    return invoke<UiSnapshot>("reset_demo");
+  getGamepadState(): Promise<null> {
+    return Promise.resolve(null);
   }
 
-  getLiveImu(): Promise<UiLiveImu> {
-    return invoke<UiLiveImu>("get_live_imu");
-  }
-
-  startLiveImu(ip: string, port: number): Promise<UiLiveImu> {
-    return invoke<UiLiveImu>("start_live_imu", { request: { ip, port } });
-  }
-
-  stopLiveImu(): Promise<UiLiveImu> {
-    return invoke<UiLiveImu>("stop_live_imu");
-  }
-
-  getGamepadState(): Promise<UiGamepadState> {
-    return invoke<UiGamepadState>("get_gamepad_state");
-  }
-
-  refreshWindowsGamepadPreflight(controllerKind: WindowsControllerKind): Promise<UiGamepadState> {
-    return invoke<UiGamepadState>("refresh_windows_gamepad_preflight", { request: { controllerKind } });
-  }
-
-  startWindowsGamepadProjection(controllerKind: WindowsControllerKind): Promise<UiGamepadState> {
-    return invoke<UiGamepadState>("start_windows_gamepad_projection", { request: { controllerKind } });
-  }
-
-  startControllerHost(controllerKind: WindowsControllerKind, port: number): Promise<UiGamepadState> {
-    return invoke<UiGamepadState>("start_controller_host", { request: { controllerKind, port } });
-  }
-
-  stopControllerHost(): Promise<UiGamepadState> {
-    return invoke<UiGamepadState>("stop_controller_host");
-  }
-
-  stopWindowsGamepadProjection(): Promise<UiGamepadState> {
-    return invoke<UiGamepadState>("stop_windows_gamepad_projection");
-  }
-
-  updateGamepadState(update: GamepadControlUpdate): Promise<UiGamepadState> {
-    return invoke<UiGamepadState>("update_gamepad_state", { request: update });
+  updateGamepadState(): Promise<UiGamepadState> {
+    return Promise.reject(new Error("手柄输入由 Android 节点提供"));
   }
 
   getTouchpadState(): Promise<UiTouchpadState | null> {
@@ -591,22 +693,6 @@ class TauriCapyIOApi implements CapyIOApi {
 
   updateTouchpadState(): Promise<UiTouchpadState> {
     return Promise.reject(new Error("Touchpad surface is available in the Android shared UI"));
-  }
-
-  startGamepadDsu(port: number, mode: import("./types").DsuProjectionMode): Promise<UiGamepadState> {
-    return invoke<UiGamepadState>("start_gamepad_dsu", { request: { port, mode } });
-  }
-
-  stopGamepadDsu(): Promise<UiGamepadState> {
-    return invoke<UiGamepadState>("stop_gamepad_dsu");
-  }
-
-  startAndroidGamepad(port: number): Promise<UiGamepadState> {
-    return invoke<UiGamepadState>("start_android_gamepad", { request: { port } });
-  }
-
-  stopAndroidGamepad(): Promise<UiGamepadState> {
-    return invoke<UiGamepadState>("stop_android_gamepad");
   }
 
   configureAndroidController(): Promise<UiGamepadState> {
@@ -623,16 +709,10 @@ class TauriCapyIOApi implements CapyIOApi {
     });
   }
 
-  getAudioEndpoints(): Promise<UiAudioEndpointCatalog> {
-    return invoke<UiAudioEndpointCatalog>("get_audio_endpoints");
-  }
-
   getAndroidAudioState(): Promise<UiAndroidAudioState | null> {
     return Promise.resolve(null);
   }
-  getDisplayReceiverState(): Promise<import("./types").UiDisplayReceiverState | null> { return Promise.resolve(null); }
-  importDisplayProvisioning(): Promise<void> { return Promise.reject(new Error("请在 Android 设备上导入显示连接包。")); }
-  openDisplayReceiver(): Promise<void> { return Promise.reject(new Error("当前平台没有 Android 显示接收页。")); }
+
   async getAndroidAudioPeerSettings() { return null; }
   configureAndroidAudioPeer(): Promise<void> {
     return Promise.reject(new Error("请在 Android 设备上配置本机音频连接。"));
@@ -643,11 +723,6 @@ class TauriCapyIOApi implements CapyIOApi {
   selectAndroidCameraSource(): Promise<UiAndroidCameraSettings> { return Promise.reject(new Error("Android camera settings require the Android backend")); }
   selectAndroidCameraQuality(): Promise<UiAndroidCameraSettings> { return Promise.reject(new Error("Android camera settings require the Android backend")); }
 
-  selectAudioEndpoint(actionId: string, selectionToken: string): Promise<UiQuickAction> {
-    return invoke<UiQuickAction>("select_audio_endpoint", {
-      request: { actionId, selectionToken },
-    });
-  }
 }
 
 export function createCapyIOApi(): CapyIOApi {

@@ -1,3 +1,4 @@
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use windows::Win32::{
     Devices::Display::{
@@ -11,7 +12,10 @@ use windows::Win32::{
         DISPLAYCONFIG_PATH_ACTIVE, DISPLAYCONFIG_PATH_MODE_IDX_INVALID, EnumDisplayMonitors,
         GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
     },
-    UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+    UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+        SetThreadDpiAwarenessContext,
+    },
 };
 use windows::core::BOOL;
 
@@ -19,6 +23,8 @@ use crate::{DisplayTopologyError, IddConnectedMonitor, IddMonitorIdentity, IddMo
 
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 const SNAPSHOT_ATTEMPTS: usize = 4;
+const STABILIZATION: Duration = Duration::from_millis(4000);
+const POSITION_POLL: Duration = Duration::from_millis(100);
 
 /// Fixes display coordinates before this process creates or validates an IDD
 /// monitor. Mature capture engines opt into per-monitor DPI awareness; doing
@@ -110,7 +116,7 @@ pub fn verify_owned_windows_display_output(
     expected_mode: IddMonitorMode,
 ) -> Result<VerifiedWindowsDisplayOutput, DisplayOutputBindingError> {
     expected_mode
-        .validate()
+        .validate_desktop()
         .map_err(|_| DisplayOutputBindingError::InvalidMode)?;
     let first = resolve_snapshot(monitor, expected_mode, &query_path_snapshots(monitor)?)?;
     if !desktop_monitor_is_independent(first.gdi_device_name()) {
@@ -209,27 +215,7 @@ pub fn activate_owned_windows_display_output(
                 status: apply,
             });
         }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
-        let mut position_staged = false;
-        loop {
-            let active_name = query_path_snapshots(monitor)?
-                .into_iter()
-                .find(|path| path.active && path.target_available)
-                .map(|path| path.gdi_device_name);
-            if let Some(active_name) = active_name.as_deref() {
-                if !position_staged {
-                    ensure_independent_desktop_position(active_name, monitor)?;
-                    position_staged = true;
-                }
-                if desktop_monitor_is_independent(active_name) {
-                    return Ok(());
-                }
-            }
-            if std::time::Instant::now() >= deadline {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
+        return stabilize_desktop_position(monitor, None);
     }
     if last_validation_status == 0 {
         Err(DisplayOutputBindingError::DesktopMonitorUnavailable)
@@ -248,7 +234,7 @@ pub fn configure_owned_windows_display_output(
     monitor: IddConnectedMonitor,
     mode: IddMonitorMode,
 ) -> Result<(), DisplayOutputBindingError> {
-    mode.validate()
+    mode.validate_desktop()
         .map_err(|_| DisplayOutputBindingError::InvalidMode)?;
     if !mode.refresh_millihz.is_multiple_of(1000) {
         return Err(DisplayOutputBindingError::InvalidMode);
@@ -272,7 +258,62 @@ pub fn configure_owned_windows_display_output(
         )
         .map_err(map_topology_error)?;
     }
-    ensure_independent_desktop_position(&path.gdi_device_name, monitor)
+    stabilize_desktop_position(monitor, Some(mode))
+}
+
+fn stabilize_desktop_position(
+    monitor: IddConnectedMonitor,
+    mode: Option<IddMonitorMode>,
+) -> Result<(), DisplayOutputBindingError> {
+    let deadline = Instant::now() + STABILIZATION;
+    retry_desktop_position(
+        || {
+            let snapshots = query_path_snapshots(monitor)?;
+            let mut active = snapshots.iter().filter(|p| p.active && p.target_available);
+            let Some(path) = active.next() else {
+                return Ok(false);
+            };
+            if active.next().is_some() {
+                return Err(DisplayOutputBindingError::AmbiguousOwnedPath);
+            }
+            let name = &path.gdi_device_name;
+            if !desktop_monitor_is_independent(name) {
+                ensure_independent_desktop_position(name, monitor)?;
+                if !desktop_monitor_is_independent(name) {
+                    return Ok(false);
+                }
+            }
+            if mode.is_some_and(|expected| path.mode != Some(expected)) {
+                return Err(DisplayOutputBindingError::ModeMismatch);
+            }
+            Ok(true)
+        },
+        || {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            std::thread::sleep(POSITION_POLL.min(remaining));
+            true
+        },
+    )
+}
+
+fn retry_desktop_position(
+    mut attempt: impl FnMut() -> Result<bool, DisplayOutputBindingError>,
+    mut wait: impl FnMut() -> bool,
+) -> Result<(), DisplayOutputBindingError> {
+    let mut last_error = DisplayOutputBindingError::DesktopMonitorUnavailable;
+    loop {
+        match attempt() {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => last_error = error,
+        }
+        if !wait() {
+            return Err(last_error);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -350,8 +391,17 @@ fn desktop_monitor_inventory(expected_name: &str) -> DesktopMonitorInventory {
         expected: None,
         others: Vec::new(),
     };
+    // GDI monitor rectangles use the caller's DPI context.
+    let previous =
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    if previous.0.is_null() {
+        return DesktopMonitorInventory {
+            expected: None,
+            others: Vec::new(),
+        };
+    }
     // SAFETY: callback state is valid for this synchronous enumeration.
-    let _ = unsafe {
+    let enumerated = unsafe {
         EnumDisplayMonitors(
             None,
             None,
@@ -359,6 +409,13 @@ fn desktop_monitor_inventory(expected_name: &str) -> DesktopMonitorInventory {
             LPARAM((&raw mut state).cast::<()>() as isize),
         )
     };
+    unsafe { SetThreadDpiAwarenessContext(previous) };
+    if !enumerated.as_bool() {
+        return DesktopMonitorInventory {
+            expected: None,
+            others: Vec::new(),
+        };
+    }
     DesktopMonitorInventory {
         expected: state.expected,
         others: state.others,
@@ -642,11 +699,17 @@ fn query_path_snapshots(
 
 fn query_display_inventory()
 -> Result<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>), DisplayOutputBindingError> {
+    display_inventory(QDC_ALL_PATHS)
+}
+fn display_inventory(
+    flags: windows::Win32::Devices::Display::QUERY_DISPLAY_CONFIG_FLAGS,
+) -> Result<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>), DisplayOutputBindingError>
+{
     for _ in 0..SNAPSHOT_ATTEMPTS {
         let mut path_count = 0;
         let mut mode_count = 0;
         let status =
-            unsafe { GetDisplayConfigBufferSizes(QDC_ALL_PATHS, &mut path_count, &mut mode_count) };
+            unsafe { GetDisplayConfigBufferSizes(flags, &mut path_count, &mut mode_count) };
         if status.0 != 0 {
             return Err(DisplayOutputBindingError::Win32 {
                 operation: "size display binding inventory",
@@ -657,7 +720,7 @@ fn query_display_inventory()
         let mut modes = vec![Default::default(); mode_count as usize];
         let status = unsafe {
             QueryDisplayConfig(
-                QDC_ALL_PATHS,
+                flags,
                 &mut path_count,
                 paths.as_mut_ptr(),
                 &mut mode_count,
@@ -679,6 +742,114 @@ fn query_display_inventory()
         return Ok((paths, modes));
     }
     Err(DisplayOutputBindingError::UnstableBinding)
+}
+
+/// Move only independently addressable active sources belonging to verified
+/// broker leases. Validate against the current physical desktop in one CCD transaction.
+pub fn position_owned_outputs(
+    _session: crate::VerifiedInteractiveDisplaySession,
+    targets: &[(IddConnectedMonitor, capyio_core::workstation::Rect)],
+) -> Result<(), DisplayOutputBindingError> {
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let (paths, mut modes) =
+        display_inventory(windows::Win32::Devices::Display::QDC_ONLY_ACTIVE_PATHS)?;
+    let mut owned = std::collections::BTreeSet::new();
+    for &(target, rect) in targets {
+        let mut matches = paths.iter().filter(|p| {
+            p.targetInfo.adapterId.LowPart == target.adapter_luid_low
+                && p.targetInfo.adapterId.HighPart == target.adapter_luid_high
+                && p.targetInfo.id == target.target_id
+                && p.targetInfo.targetAvailable.as_bool()
+        });
+        let path = matches
+            .next()
+            .ok_or(DisplayOutputBindingError::MissingOwnedPath)?;
+        if matches.next().is_some() {
+            return Err(DisplayOutputBindingError::AmbiguousOwnedPath);
+        }
+        let mode = path_mode(path, &modes)?;
+        if (
+            i32::try_from(mode.width).ok(),
+            i32::try_from(mode.height).ok(),
+        ) != (Some(rect.width), Some(rect.height))
+        {
+            return Err(DisplayOutputBindingError::ModeMismatch);
+        }
+        // Non-virtual-mode-aware CCD uses modeInfoIdx for this union.
+        let index = unsafe { path.sourceInfo.Anonymous.modeInfoIdx };
+        if !owned.insert(index)
+            || paths
+                .iter()
+                .filter(|p| unsafe { p.sourceInfo.Anonymous.modeInfoIdx } == index)
+                .count()
+                != 1
+        {
+            return Err(DisplayOutputBindingError::AmbiguousOwnedPath);
+        }
+        modes[index as usize].Anonymous.sourceMode.position = windows::Win32::Foundation::POINTL {
+            x: rect.x,
+            y: rect.y,
+        };
+    }
+    // Include physical monitors and pre-existing cloned paths in the overlap check.
+    let mut seen = std::collections::BTreeSet::new();
+    let mut placed = Vec::new();
+    for path in &paths {
+        let idx = unsafe { path.sourceInfo.Anonymous.modeInfoIdx };
+        if !seen.insert(idx) {
+            continue;
+        }
+        let mode = modes
+            .get(idx as usize)
+            .filter(|m| m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+            .ok_or(DisplayOutputBindingError::InvalidSourceMode)?;
+        let src = unsafe { mode.Anonymous.sourceMode };
+        let rect = DesktopRect {
+            left: src.position.x,
+            top: src.position.y,
+            right: src
+                .position
+                .x
+                .checked_add(
+                    i32::try_from(src.width)
+                        .map_err(|_| DisplayOutputBindingError::InvalidSourceMode)?,
+                )
+                .ok_or(DisplayOutputBindingError::InvalidSourceMode)?,
+            bottom: src
+                .position
+                .y
+                .checked_add(
+                    i32::try_from(src.height)
+                        .map_err(|_| DisplayOutputBindingError::InvalidSourceMode)?,
+                )
+                .ok_or(DisplayOutputBindingError::InvalidSourceMode)?,
+        };
+        if placed
+            .iter()
+            .any(|&(other, moved)| (moved || owned.contains(&idx)) && rect.overlaps(other))
+        {
+            return Err(DisplayOutputBindingError::DesktopMonitorUnavailable);
+        }
+        placed.push((rect, owned.contains(&idx)));
+    }
+    for flag in [SDC_VALIDATE, SDC_APPLY] {
+        let status = unsafe {
+            SetDisplayConfig(
+                Some(&paths),
+                Some(&modes),
+                flag | SDC_USE_SUPPLIED_DISPLAY_CONFIG,
+            )
+        };
+        if status != 0 {
+            return Err(DisplayOutputBindingError::Win32 {
+                operation: "position workstation displays",
+                status,
+            });
+        }
+    }
+    Ok(())
 }
 
 fn map_topology_error(error: DisplayTopologyError) -> DisplayOutputBindingError {
@@ -940,6 +1111,44 @@ mod tests {
         };
         assert!(!first.overlaps(right));
         assert!(first.overlaps(overlapping));
+    }
+
+    #[test]
+    fn stabilization_retries_overlap_and_transient_position_errors() {
+        let mut samples = [
+            Ok(false),
+            Err(DisplayOutputBindingError::Win32 {
+                operation: "position",
+                status: 87,
+            }),
+            Ok(false),
+            Ok(true),
+        ]
+        .into_iter();
+        let mut waits = 0;
+        retry_desktop_position(
+            || samples.next().unwrap(),
+            || {
+                waits += 1;
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(waits, 3);
+        retry_desktop_position(|| Ok(true), || panic!("fast path must not wait")).unwrap();
+    }
+
+    #[test]
+    fn stabilization_timeout_keeps_last_position_failure() {
+        let error = DisplayOutputBindingError::Win32 {
+            operation: "position",
+            status: 87,
+        };
+        assert_eq!(
+            retry_desktop_position(|| Err(error.clone()), || false),
+            Err(error)
+        );
+        assert_eq!(STABILIZATION, POSITION_POLL * 40);
     }
 
     #[test]

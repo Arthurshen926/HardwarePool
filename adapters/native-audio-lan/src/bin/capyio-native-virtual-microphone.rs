@@ -37,11 +37,17 @@ fn windows_main() -> Result<(), String> {
             .try_into()
             .map_err(|_| "local clock overflow".to_owned())
     };
-    let args = env::args().skip(1).take(9).collect::<Vec<_>>();
+    let mut arguments = env::args().skip(1).peekable();
+    let inherited = arguments.peek().is_some_and(|s| s == "--cdp1-pipe");
+    if inherited {
+        arguments.next();
+    }
+    let args = arguments.take(9).collect::<Vec<_>>();
     let launch = NativeMicrophoneLaunch::parse(&args, wall_ms()?)?;
     let deadline = launch.deadline(wall_ms()?, Instant::now())?;
     let peer = launch.peer;
-    let mut endpoint = NativeLanUdpEndpoint::bind(
+    let mut endpoint = NativeLanUdpEndpoint::for_worker(
+        inherited,
         launch.local.into(),
         NativeLanEndpointConfig {
             peer: peer.into(),

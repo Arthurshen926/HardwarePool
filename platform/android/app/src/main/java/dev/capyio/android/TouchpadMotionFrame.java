@@ -78,6 +78,9 @@ final class TouchpadMotionFrame {
     static List<TouchpadMotionFrame> sequence(
             List<TouchpadContactSnapshot> previous,
             List<TouchpadContactSnapshot> current) {
+        if (previous.equals(current)) {
+            return List.of(arrays(current.isEmpty() ? ACTION_CANCEL : ACTION_MOVE, 0, current));
+        }
         Map<Integer, TouchpadContactSnapshot> before = index(previous);
         Map<Integer, TouchpadContactSnapshot> after = index(current);
         ArrayList<Integer> added = new ArrayList<>();

@@ -22,7 +22,7 @@ InstallDir "$LOCALAPPDATA\CapyIO\Applications\${BUILD_ID}"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 !define MUI_WELCOMEPAGE_TITLE "CapyIO local test application"
-!define MUI_WELCOMEPAGE_TEXT "Installs application files for this Windows account only.$\r$\n$\r$\nThis unsigned local test build is not a public release. Existing drivers, Broker service configuration, camera registration and VIIPER remain prerequisites. They are NOT installed or changed here.$\r$\n$\r$\nPairing and settings are preserved. Close the old CapyIO window before switching versions."
+!define MUI_WELCOMEPAGE_TEXT "Installs application files for this Windows account only.$\r$\n$\r$\nThis unsigned local test build is not a public release. Drivers, Broker service configuration and camera registration remain external prerequisites. Display/gamepad backends are optional. They are NOT installed or changed here.$\r$\n$\r$\nPairing and settings are preserved. Use Node > Exit node before switching versions. Closing the window leaves the node running."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES

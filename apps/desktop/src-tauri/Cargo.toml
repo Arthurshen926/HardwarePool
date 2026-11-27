@@ -17,9 +17,17 @@ path = "src/main.rs"
 [build-dependencies]
 tauri-build = { version = "2.6.2", features = [] }
 
+[features]
+camera-local-lab = []
+touchpad-observer-lab = []
+
 [dependencies]
+capyio-native-audio-lan = { path = "../../../adapters/native-audio-lan", features = ["cdp"] }
+capyio-windows-audio-hub = { path = "../../../platform/windows/audio-hub" }
+capyio-transport = { path = "../../../crates/capyio-transport" }
+capyio-edge-kvm = { path = "../../../adapters/edge-kvm" }
+capyio-display-transport = { path = "../../../crates/capyio-display-transport" }
 capyio-audio = { path = "../../../crates/capyio-audio" }
-capyio-audio-share-adapter = { path = "../../../adapters/audio-share" }
 capyio-control-host = { path = "../../../crates/capyio-control-host" }
 capyio-control-credentials = { path = "../../../crates/capyio-control-credentials" }
 capyio-control-link = { path = "../../../crates/capyio-control-link" }
@@ -30,15 +38,11 @@ capyio-discovery = { path = "../../../crates/capyio-discovery" }
 capyio-discovery-udp = { path = "../../../crates/capyio-discovery-udp" }
 capyio-dsu-adapter = { path = "../../../adapters/dsu" }
 capyio-input = { path = "../../../crates/capyio-input" }
-capyio-micyou-adapter = { path = "../../../adapters/micyou" }
-capyio-micyou-host-config = { path = "../../../platform/windows/micyou-host-config" }
 capyio-pairing = { path = "../../../crates/capyio-pairing" }
+capyio-enrollment = { path = "../../../crates/capyio-enrollment" }
 capyio-protocol = { path = "../../../crates/capyio-protocol" }
 capyio-runtime = { path = "../../../crates/capyio-runtime" }
 capyio-remote-touchpad-adapter = { path = "../../../adapters/remote-touchpad", features = ["tls"] }
-capyio-sensor-server-adapter = { path = "../../../adapters/sensor-server" }
-capyio-testkit = { path = "../../../crates/capyio-testkit" }
-capyio-viiper-adapter = { path = "../../../adapters/viiper" }
 capyio-windows-input = { path = "../../../platform/windows/capyio-input" }
 capyio-windows-pairing-store = { path = "../../../platform/windows/capyio-pairing-store" }
 capyio-windows-service = { path = "../../../platform/windows/capyio-service" }
@@ -49,15 +53,27 @@ tauri = { version = "2.11.2", features = [] }
 rcgen = { version = "=0.14.5", default-features = false, features = ["ring"] }
 
 [target.'cfg(windows)'.dependencies]
+capyio-windows-camera-share = { path = "../../../platform/windows/capyio-camera-share" }
+capyio-vcamdroid-adapter = { path = "../../../adapters/vcamdroid" }
+capyio-windows-display = { path = "../../../platform/windows/capyio-display" }
+tauri = { version = "2.11.2", features = ["tray-icon"] }
 windows-sys = { workspace = true, features = [
+    "Win32_System_Power",
+    "Win32_System_Console",
+    "Win32_System_Registry",
     "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Security",
     "Win32_System_Threading",
+    "Win32_System_SystemInformation",
+    "Wdk_System_SystemServices",
+    "Win32_System_RemoteDesktop",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]
-capyio-windows-camera-share = { path = "../../../platform/windows/capyio-camera-share" }
-tungstenite.workspace = true
+capyio-android-host = { path = "../../../platform/android/capyio-host" }
+capyio-testkit = { path = "../../../crates/capyio-testkit" }

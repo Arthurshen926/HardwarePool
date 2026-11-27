@@ -50,6 +50,7 @@ pub struct AvcStreamKey {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AvcConfig {
+    pub hevc: bool,
     pub width: u16,
     pub height: u16,
     pub frames_per_second: u16,
@@ -235,7 +236,10 @@ pub fn encode_config(stream: AvcStreamKey, config: &AvcConfig) -> Result<Vec<u8>
     record.push(config.codec_specific_layout as u8);
     record.extend_from_slice(&[1, 1, 1]); // limited-range BT.709 SDR
     record.push(rotation_code(config.clockwise_rotation_degrees)?);
-    record.extend_from_slice(&[0, 0]);
+    if config.hevc {
+        record[5] = 2;
+    }
+    record.extend_from_slice(&[u8::from(config.hevc), 0]);
     record.extend_from_slice(&(config.csd0.len() as u32).to_be_bytes());
     record.extend_from_slice(&(config.csd1.len() as u32).to_be_bytes());
     record.extend_from_slice(&config.csd0);
@@ -281,7 +285,9 @@ pub fn decode_record(input: &[u8]) -> Result<AvcRecord, AvcWireError> {
     if input[0..4] != MAGIC {
         return Err(AvcWireError::Invalid("magic does not match CAVC"));
     }
-    if input[4] != AVC_WIRE_MAJOR || input[5] > AVC_WIRE_MINOR {
+    if input[4] != AVC_WIRE_MAJOR
+        || (input[5] > AVC_WIRE_MINOR && !(input[5] == 2 && input[6] == KIND_CONFIG))
+    {
         return Err(AvcWireError::Invalid("wire version is unsupported"));
     }
     let wire_minor = input[5];
@@ -346,7 +352,7 @@ fn decode_config(
     if payload.len() < CONFIG_PAYLOAD_HEADER_BYTES {
         return Err(AvcWireError::Invalid("config payload header is truncated"));
     }
-    if read_u16(payload, 6) != 0 || payload[18..20] != [0, 0] {
+    if read_u16(payload, 6) != 0 || payload[18..20] != [u8::from(wire_minor == 2), 0] {
         return Err(AvcWireError::Invalid("config reserved bits are non-zero"));
     }
     if wire_minor == 0 && payload[17] != 0 {
@@ -372,6 +378,7 @@ fn decode_config(
     }
     let csd1_offset = CONFIG_PAYLOAD_HEADER_BYTES + csd0_len;
     let config = AvcConfig {
+        hevc: wire_minor == 2,
         width: read_u16(payload, 0),
         height: read_u16(payload, 2),
         frames_per_second: read_u16(payload, 4),
@@ -573,6 +580,23 @@ mod tests {
     );
 
     #[test]
+    fn hevc_config_requires_new_version_and_codec_discriminator() {
+        let stream = test_stream();
+        let mut config = test_config();
+        config.hevc = true;
+        config.csd0 = vec![0, 0, 0, 1, 0x40, 1, 0x0c];
+        config.csd1.clear();
+        let mut record = encode_config(stream, &config).unwrap();
+        assert_eq!(record[5], 2);
+        assert_eq!(
+            decode_record(&record).unwrap(),
+            AvcRecord::Config { stream, config }
+        );
+        record[5] = 1;
+        assert!(decode_record(&record).is_err());
+    }
+
+    #[test]
     fn golden_config_and_access_unit_are_stable() {
         let stream = test_stream();
         let config = test_config();
@@ -752,6 +776,7 @@ mod tests {
 
     fn test_config() -> AvcConfig {
         AvcConfig {
+            hevc: false,
             width: 1280,
             height: 720,
             frames_per_second: 30,

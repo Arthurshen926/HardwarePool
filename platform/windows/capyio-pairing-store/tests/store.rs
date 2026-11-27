@@ -3,7 +3,7 @@ use std::{fs, path::PathBuf};
 use capyio_control_credentials::ControlCredentialBundle;
 use capyio_core::NodeId;
 use capyio_pairing::{
-    CertificateFingerprint, CredentialHandle, PairedPeerDirectory, PairedPeerRecord,
+    CertificateFingerprint, CredentialHandle, LegacyPairedPeerDirectory, PairedPeerRecord,
 };
 use capyio_windows_pairing_store::{PairingStoreError, WindowsPairingStore};
 
@@ -56,7 +56,7 @@ fn directory_replacement_is_complete_and_owner_validated() {
     let local = NodeId::new();
     let peer = NodeId::new();
     let store = WindowsPairingStore::from_local_app_data(&temp.0, local).unwrap();
-    let mut first = PairedPeerDirectory::new(local).unwrap();
+    let mut first = LegacyPairedPeerDirectory::new(local).unwrap();
     first.add(record(peer, handle('a'))).unwrap();
     store.commit_directory(&first).unwrap();
     assert_eq!(
@@ -69,10 +69,10 @@ fn directory_replacement_is_complete_and_owner_validated() {
             .node_id,
         peer
     );
-    let second = PairedPeerDirectory::new(local).unwrap();
+    let second = LegacyPairedPeerDirectory::new(local).unwrap();
     store.commit_directory(&second).unwrap();
     assert_eq!(store.load_directory().unwrap().peers().len(), 0);
-    let wrong_owner = PairedPeerDirectory::new(peer).unwrap();
+    let wrong_owner = LegacyPairedPeerDirectory::new(peer).unwrap();
     let mut wrong_owner = wrong_owner;
     wrong_owner.add(record(local, handle('b'))).unwrap();
     assert!(store.commit_directory(&wrong_owner).is_err());

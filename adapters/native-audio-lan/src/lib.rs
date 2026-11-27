@@ -6,6 +6,9 @@
 //! executes only on media worker threads: platform audio callbacks hand off to
 //! fixed-capacity queues and never call these sockets directly.
 
+pub mod adaptive;
+#[cfg(feature = "cdp")]
+pub mod cdp;
 mod codec;
 mod endpoint;
 mod error;

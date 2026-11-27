@@ -17,7 +17,7 @@ public final class BoundedAvcAccessUnitQueue {
     private final EncodedAvcAccessUnit[] slots;
     private final ReentrantLock lock = new ReentrantLock();
     private int head;
-    private int size;
+    private volatile int size;
 
     public BoundedAvcAccessUnitQueue(int capacity) {
         if (capacity <= 0 || capacity > AvcEncoderConfig.MAX_QUEUE_CAPACITY) {
@@ -52,7 +52,9 @@ public final class BoundedAvcAccessUnitQueue {
     }
 
     public Optional<EncodedAvcAccessUnit> poll() {
-        if (!lock.tryLock()) {
+        // An empty worker poll need not contend with the non-waiting codec
+        // producer. A concurrent offer is visible on the next poll.
+        if (size == 0 || !lock.tryLock()) {
             return Optional.empty();
         }
         try {

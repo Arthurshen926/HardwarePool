@@ -19,7 +19,7 @@ use capyio_control_tls::{
 };
 use capyio_core::{CapabilityId, NodeDescriptor, PortDirection, SessionId, SessionState};
 use capyio_pairing::{
-    CertificateFingerprint, CredentialHandle, PairedPeerDirectory, PairedPeerRecord,
+    CertificateFingerprint, CredentialHandle, LegacyPairedPeerDirectory, PairedPeerRecord,
 };
 use capyio_runtime::NodeRuntime;
 use capyio_testkit::windows_node;
@@ -31,13 +31,14 @@ use rcgen::{
 const ANDROID_FIXTURE: &str = include_str!("../../fixtures/android-core-catalog-v1.json");
 
 #[test]
-fn listener_requires_exactly_one_active_paired_peer() {
+fn legacy_listener_requires_an_explicit_active_peer() {
     let local = capyio_core::NodeId::new();
-    let empty = PairedPeerDirectory::new(local).unwrap();
+    let empty = LegacyPairedPeerDirectory::new(local).unwrap();
     assert!(matches!(
         AndroidControlListenerV1::from_listener(
             TcpListener::bind("127.0.0.1:0").unwrap(),
             &local.to_string(),
+            capyio_core::NodeId::new(),
             &empty.encode_json().unwrap(),
             &[],
             Duration::from_secs(1),
@@ -45,7 +46,7 @@ fn listener_requires_exactly_one_active_paired_peer() {
         Err(AndroidControlListenerError::NoActivePeer)
     ));
 
-    let mut multiple = PairedPeerDirectory::new(local).unwrap();
+    let mut multiple = LegacyPairedPeerDirectory::new(local).unwrap();
     for (index, byte) in [1_u8, 2].into_iter().enumerate() {
         multiple
             .add(
@@ -69,11 +70,12 @@ fn listener_requires_exactly_one_active_paired_peer() {
         AndroidControlListenerV1::from_listener(
             TcpListener::bind("127.0.0.1:0").unwrap(),
             &local.to_string(),
+            capyio_core::NodeId::new(),
             &multiple.encode_json().unwrap(),
             &[],
             Duration::from_secs(1),
         ),
-        Err(AndroidControlListenerError::MultipleActivePeers)
+        Err(AndroidControlListenerError::NoActivePeer)
     ));
 }
 
@@ -85,7 +87,7 @@ fn accepted_authenticated_peer_exchanges_catalogs_and_remains_owned() {
     let expected = ControlTlsNodeBinding::new(android_node.id, windows_node.id).unwrap();
     let (server_identity, client_identity, server_bundle) = identities();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut directory = PairedPeerDirectory::new(android_node.id).unwrap();
+    let mut directory = LegacyPairedPeerDirectory::new(android_node.id).unwrap();
     directory
         .add(
             PairedPeerRecord::new(
@@ -102,6 +104,7 @@ fn accepted_authenticated_peer_exchanges_catalogs_and_remains_owned() {
     let listener = AndroidControlListenerV1::from_listener(
         listener,
         &android_node.id.to_string(),
+        windows_node.id,
         &directory.encode_json().unwrap(),
         &server_bundle.encode().unwrap(),
         Duration::from_secs(2),

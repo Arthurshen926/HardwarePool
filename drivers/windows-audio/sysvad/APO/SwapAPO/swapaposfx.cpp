@@ -21,6 +21,7 @@
 
 #include "SwapAPO.h"
 #include <devicetopology.h>
+#include <ksmedia.h>
 #include <CustomPropKeys.h>
 #include <propvarutil.h>
 
@@ -39,6 +40,15 @@ MicrophoneBridgeRole GetMicrophoneBridgeRole(IMMDevice* endpoint)
     if (endpoint == nullptr)
     {
         return MicrophoneBridgeRole::Detached;
+    }
+
+    wil::com_ptr_nothrow<IMMEndpoint> direction;
+    EDataFlow flow;
+    if (SUCCEEDED(endpoint->QueryInterface(IID_PPV_ARGS(direction.put()))) &&
+        SUCCEEDED(direction->GetDataFlow(&flow)))
+    {
+        return flow == eCapture ? MicrophoneBridgeRole::CaptureConsumer
+                                : MicrophoneBridgeRole::Detached;
     }
 
     wil::com_ptr_nothrow<IPropertyStore> store;
@@ -71,6 +81,16 @@ MicrophoneBridgeRole GetMicrophoneBridgeRole(IMMDevice* endpoint)
     }
     PropVariantClear(&value);
     return role;
+}
+
+bool CaptureOutputFormat(const UNCOMPRESSEDAUDIOFORMAT& format)
+{
+    return IsEqualGUID(format.guidFormatType, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT) &&
+        format.dwBytesPerSampleContainer == sizeof(float) &&
+        format.dwValidBitsPerSample == 32 &&
+        (format.dwSamplesPerFrame == 1 || format.dwSamplesPerFrame == 2) &&
+        (format.fFramesPerSecond == 16000 || format.fFramesPerSecond == 24000 ||
+         format.fFramesPerSecond == 44100 || format.fFramesPerSecond == 48000);
 }
 }
 
@@ -163,23 +183,18 @@ STDMETHODIMP_(void) CSwapAPOSFX::APOProcess(
             pf32OutputFrames = reinterpret_cast<FLOAT32*>(ppOutputConnections[0]->pBuffer);
             ATLASSERT( IS_VALID_TYPED_WRITE_POINTER(pf32OutputFrames) );
 
-            if (BUFFER_SILENT == ppInputConnections[0]->u32BufferFlags)
-            {
-                WriteSilence( pf32InputFrames,
-                              ppInputConnections[0]->u32ValidFrameCount,
-                              GetSamplesPerFrame() );
-            }
-
             const UINT32 frameCount = ppInputConnections[0]->u32ValidFrameCount;
             if (m_microphoneBridgeRole == MicrophoneBridgeRole::CaptureConsumer)
             {
-                const std::uint32_t copied = m_captureConsumer.TryRead(
-                    pf32OutputFrames,
-                    frameCount);
-                ppOutputConnections[0]->u32BufferFlags =
-                    copied == 0 ? BUFFER_SILENT : BUFFER_VALID;
+                const bool valid = m_captureOutput.Read(m_captureConsumer, pf32OutputFrames, frameCount);
+                ppOutputConnections[0]->u32BufferFlags = valid ? BUFFER_VALID : BUFFER_SILENT;
                 ppOutputConnections[0]->u32ValidFrameCount = frameCount;
                 break;
+            }
+
+            if (BUFFER_SILENT == ppInputConnections[0]->u32BufferFlags)
+            {
+                WriteSilence(pf32InputFrames, frameCount, GetSamplesPerFrame());
             }
 
             // The producer performs one bounded copy into pre-mapped shared
@@ -287,27 +302,8 @@ STDMETHODIMP CSwapAPOSFX::LockForProcess(UINT32 u32NumInputConnections,
     HRESULT hr = S_OK;
     UNCOMPRESSEDAUDIOFORMAT inputFormat = {};
 
-    // The capture consumer replaces the synthetic SysVAD input with frames
-    // from the shared microphone ring. CBaseAudioProcessingObject assumes an
-    // in-place DSP and rejects graphs whose driver-side and engine-side sample
-    // containers differ, even though this APO never consumes the former. Keep
-    // this exception restricted to the fixed mono 48 kHz capture contract.
-    if (m_microphoneBridgeRole == MicrophoneBridgeRole::Detached &&
-        u32NumOutputConnections == 1 &&
-        ppOutputConnections != nullptr &&
-        ppOutputConnections[0] != nullptr &&
-        ppOutputConnections[0]->pFormat != nullptr)
-    {
-        UNCOMPRESSEDAUDIOFORMAT candidateOutput = {};
-        if (SUCCEEDED(ppOutputConnections[0]->pFormat->GetUncompressedAudioFormat(
-                &candidateOutput)) &&
-            candidateOutput.dwSamplesPerFrame == capyio::capture_ring::kChannels &&
-            static_cast<std::uint32_t>(candidateOutput.fFramesPerSecond) ==
-                capyio::capture_ring::kSampleRate)
-        {
-            m_microphoneBridgeRole = MicrophoneBridgeRole::CaptureConsumer;
-        }
-    }
+    // Capture replaces the SysVAD input. The input connection supplies
+    // timing only, so its sample container need not match the output buffer.
     if (m_microphoneBridgeRole == MicrophoneBridgeRole::CaptureConsumer)
     {
         UNCOMPRESSEDAUDIOFORMAT outputFormat = {};
@@ -322,16 +318,13 @@ STDMETHODIMP CSwapAPOSFX::LockForProcess(UINT32 u32NumInputConnections,
                      ppOutputConnections[0]->pFormat == nullptr);
         RETURN_IF_FAILED(
             ppOutputConnections[0]->pFormat->GetUncompressedAudioFormat(&outputFormat));
-        RETURN_HR_IF(APOERR_INVALID_CONNECTION_FORMAT,
-                     outputFormat.dwSamplesPerFrame != capyio::capture_ring::kChannels ||
-                     static_cast<std::uint32_t>(outputFormat.fFramesPerSecond) !=
-                         capyio::capture_ring::kSampleRate);
+        RETURN_HR_IF(APOERR_INVALID_CONNECTION_FORMAT, !CaptureOutputFormat(outputFormat));
 
         m_u32SamplesPerFrame = outputFormat.dwSamplesPerFrame;
+        m_captureOutput.Reset(static_cast<std::uint32_t>(outputFormat.fFramesPerSecond),
+                              outputFormat.dwSamplesPerFrame);
+        m_captureConsumer.Attach(capyio::capture_ring::kSampleRate, capyio::capture_ring::kChannels);
         m_bIsLocked = true;
-        m_captureConsumer.Attach(
-            static_cast<std::uint32_t>(outputFormat.fFramesPerSecond),
-            outputFormat.dwSamplesPerFrame);
         return S_OK;
     }
 
@@ -369,18 +362,8 @@ STDMETHODIMP CSwapAPOSFX::LockForProcess(UINT32 u32NumInputConnections,
     // open/validation work is deliberately outside APOProcess.
     if (SUCCEEDED(ppInputConnections[0]->pFormat->GetUncompressedAudioFormat(&inputFormat)))
     {
-        if (m_microphoneBridgeRole == MicrophoneBridgeRole::CaptureConsumer)
-        {
-            m_captureConsumer.Attach(
-                static_cast<std::uint32_t>(inputFormat.fFramesPerSecond),
-                inputFormat.dwSamplesPerFrame);
-        }
-        else
-        {
-            m_renderRing.Attach(
-                static_cast<std::uint32_t>(inputFormat.fFramesPerSecond),
-                inputFormat.dwSamplesPerFrame);
-        }
+        m_renderRing.Attach(static_cast<std::uint32_t>(inputFormat.fFramesPerSecond),
+                            inputFormat.dwSamplesPerFrame);
     }
 
 Exit:
@@ -407,6 +390,31 @@ STDMETHODIMP CSwapAPOSFX::UnlockForProcess()
     return CBaseAudioProcessingObject::UnlockForProcess();
 }
 
+STDMETHODIMP CSwapAPOSFX::IsInputFormatSupported(
+    IAudioMediaType* pOutputFormat,
+    IAudioMediaType* pRequestedInputFormat,
+    IAudioMediaType** ppSupportedInputFormat)
+{
+    if (m_microphoneBridgeRole == MicrophoneBridgeRole::CaptureConsumer &&
+        pRequestedInputFormat != nullptr && ppSupportedInputFormat != nullptr)
+    {
+        UNCOMPRESSEDAUDIOFORMAT input = {};
+        if (SUCCEEDED(pRequestedInputFormat->GetUncompressedAudioFormat(&input)) &&
+            (CaptureOutputFormat(input) ||
+             (IsEqualGUID(input.guidFormatType, KSDATAFORMAT_SUBTYPE_PCM) &&
+              input.fFramesPerSecond == capyio::capture_ring::kSampleRate &&
+              input.dwSamplesPerFrame == capyio::capture_ring::kChannels &&
+              input.dwBytesPerSampleContainer == 2 && input.dwValidBitsPerSample == 16)))
+        {
+            *ppSupportedInputFormat = pRequestedInputFormat;
+            (*ppSupportedInputFormat)->AddRef();
+            return S_OK;
+        }
+    }
+    return CBaseAudioProcessingObject::IsInputFormatSupported(
+        pOutputFormat, pRequestedInputFormat, ppSupportedInputFormat);
+}
+
 STDMETHODIMP CSwapAPOSFX::IsOutputFormatSupported(
     IAudioMediaType* pInputFormat,
     IAudioMediaType* pRequestedOutputFormat,
@@ -418,18 +426,10 @@ STDMETHODIMP CSwapAPOSFX::IsOutputFormatSupported(
                  ppSupportedOutputFormat == nullptr);
     *ppSupportedOutputFormat = nullptr;
 
-    // A capture MFX sits between the driver's fixed 16-bit PCM device format
-    // and the Audio Engine's 32-bit float mix format. The base APO helper only
-    // accepts an in-place format pair and therefore rejects this valid graph
-    // before LockForProcess. CapyIO replaces the synthetic driver frames, so
-    // accept only the project's fixed mono 48 kHz engine-side contract here.
     UNCOMPRESSEDAUDIOFORMAT outputFormat = {};
-    if ((m_microphoneBridgeRole == MicrophoneBridgeRole::CaptureConsumer ||
-         m_microphoneBridgeRole == MicrophoneBridgeRole::Detached) &&
+    if (m_microphoneBridgeRole == MicrophoneBridgeRole::CaptureConsumer &&
         SUCCEEDED(pRequestedOutputFormat->GetUncompressedAudioFormat(&outputFormat)) &&
-        outputFormat.dwSamplesPerFrame == capyio::capture_ring::kChannels &&
-        static_cast<std::uint32_t>(outputFormat.fFramesPerSecond) ==
-            capyio::capture_ring::kSampleRate)
+        CaptureOutputFormat(outputFormat))
     {
         *ppSupportedOutputFormat = pRequestedOutputFormat;
         (*ppSupportedOutputFormat)->AddRef();
@@ -545,6 +545,7 @@ HRESULT CSwapAPOSFX::Initialize(UINT32 cbDataSize, BYTE* pbyData)
         processingMode != AUDIO_SIGNALPROCESSINGMODE_RAW            &&
         processingMode != AUDIO_SIGNALPROCESSINGMODE_COMMUNICATIONS &&
         processingMode != AUDIO_SIGNALPROCESSINGMODE_SPEECH         &&
+        processingMode != AUDIO_SIGNALPROCESSINGMODE_FAR_FIELD_SPEECH &&
         processingMode != AUDIO_SIGNALPROCESSINGMODE_MEDIA          &&
         processingMode != AUDIO_SIGNALPROCESSINGMODE_MOVIE          &&
         processingMode != AUDIO_SIGNALPROCESSINGMODE_NOTIFICATION)

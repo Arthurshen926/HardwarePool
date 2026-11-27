@@ -243,6 +243,15 @@ public final class CaptureStateMachineContractTest {
     }
 
     private static void cameraTransportEndpointIsClosedAndLiteralOnly() {
+        CameraTransportEndpoint encrypted = CameraTransportEndpoint.encryptedRoute();
+        expect(CameraTransportEndpoint.Mode.CDP1, encrypted.mode());
+        expectThrows(() -> CameraTransportEndpoint.fromUserInput("cdp1"));
+        try {
+            encrypted.addressBytes();
+            throw new AssertionError("encrypted Route exposed a socket address");
+        } catch (IllegalStateException expected) {
+            expect("CDP1", encrypted.modeLabel());
+        }
         CameraTransportEndpoint adb = CameraTransportEndpoint.fromUserInput("  ");
         expect(CameraTransportEndpoint.Mode.ADB_REVERSE, adb.mode());
         expect("127.0.0.1", adb.host());

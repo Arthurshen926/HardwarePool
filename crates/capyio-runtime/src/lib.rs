@@ -20,5 +20,5 @@ pub use operation::{
     HostOperationCompletion, HostOperationFailure, HostOperationFailureCode, HostOperationOutput,
     OperationId, OperationRecord, OperationRegistry, OperationStatus, OperationUpdate,
 };
-pub use runtime::NodeRuntime;
+pub use runtime::{NodeRuntime, PersonalPolicy, PreemptOutcome, PreemptResult, PreemptRoute};
 pub use snapshot::RuntimeSnapshot;

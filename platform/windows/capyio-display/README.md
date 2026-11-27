@@ -22,8 +22,8 @@ capture a real display or retain personal screen content.
 
 The same crate also contains the user-mode side of the Windows virtual-monitor
 lab. `IddFrameBrokerMapping` opens the fixed, versioned IDD frame mapping,
-copies only validated newest-frame snapshots, converts BGRA to NV12 and feeds
-the in-box Media Foundation H.264 encoder. Codec, TLS and reconnect policy stay
+accepts validated newest-frame snapshots. NV12 conversion and the in-box
+Media Foundation encoder remain independently testable primitives. Codec, TLS and reconnect policy stay
 outside the UMDF/IDD driver.
 
 `IddDeviceController` discovers exactly one present CapyIO 0.2.0 control
@@ -41,16 +41,9 @@ IOCTL; callers use `disconnect_all`, while crash recovery starts from the
 driver inventory. Automated tests use fake IOCTL and mapping backends and never
 mutate an installed display device.
 
-`capyio-display-lab-sender` is an evidence binary, not a production service. It
-keeps one authenticated TLS 1.3 listener and the IDD mapping alive across
-sequential Android receiver connections. Set the optional bounded
-`CAPYIO_DISPLAY_MAX_CONNECTIONS` value to `1..=16` to exercise reconnect; its
-default remains one connection. Every accepted socket performs fresh mutual
-TLS and exact Session/Route/stream/epoch/format binding, and every connection
-gets a new encoder pipeline so decoder configuration and a key-frame boundary
-are emitted again. Process supervision, credential provisioning/rotation,
-concurrent receivers and unbounded availability remain outside this lab
-binary.
+The CPU-copy sender prototype has been retired. M0 retains WGC, NV12,
+IDD control and handoff, SudoVDA leases, and interactive topology helpers.
+The product omits routable display Ports until M2A demonstrates presentation.
 
 `capyio-display-topology-lab` is a Windows CCD/DisplayConfig evidence tool for
 the virtual-monitor path. It resolves the exact adapter output by the closed

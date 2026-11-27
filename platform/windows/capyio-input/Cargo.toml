@@ -7,23 +7,31 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+capyio-edge-kvm = { path = "../../../adapters/edge-kvm" }
 capyio-core = { path = "../../../crates/capyio-core" }
 capyio-data-plane = { path = "../../../crates/capyio-data-plane" }
 capyio-dsu-adapter = { path = "../../../adapters/dsu" }
 capyio-input = { path = "../../../crates/capyio-input" }
 capyio-runtime = { path = "../../../crates/capyio-runtime" }
-capyio-sensor-server-adapter = { path = "../../../adapters/sensor-server" }
-capyio-viiper-adapter = { path = "../../../adapters/viiper" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_LibraryLoader",
     "Win32_System_IO",
+    "Win32_System_Shutdown",
+    "Win32_System_Threading",
     "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
     "Win32_UI_Input_Pointer",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -31,4 +39,3 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 capyio-core = { path = "../../../crates/capyio-core" }
 capyio-testkit = { path = "../../../crates/capyio-testkit" }
-tungstenite.workspace = true

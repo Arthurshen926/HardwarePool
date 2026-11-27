@@ -159,6 +159,7 @@ pub struct MfAvcDecoder {
     frame_duration_100ns: i64,
     packed_frame_bytes: usize,
     output_stride: usize,
+    coded_height: usize,
     sequence_header: Vec<u8>,
     needs_sequence_header: bool,
     drained: bool,
@@ -168,11 +169,27 @@ pub struct MfAvcDecoder {
 }
 
 impl MfAvcDecoder {
+    pub fn hevc_available() -> bool {
+        use windows::Win32::Media::MediaFoundation::CLSID_MSH265DecoderMFT;
+        let Ok(_runtime) = MediaFoundationRuntime::startup() else {
+            return false;
+        };
+        let decoder: windows::core::Result<IMFTransform> =
+            unsafe { CoCreateInstance(&CLSID_MSH265DecoderMFT, None, CLSCTX_INPROC_SERVER) };
+        decoder.is_ok()
+    }
+
     pub fn new(config: &AvcConfig) -> Result<Self, MfAvcDecoderError> {
         let validated = ValidatedConfig::new(config)?;
         let runtime = MediaFoundationRuntime::startup()?;
+        use windows::Win32::Media::MediaFoundation::{CLSID_MSH265DecoderMFT, MFVideoFormat_HEVC};
+        let (class, subtype) = if config.hevc {
+            (CLSID_MSH265DecoderMFT, MFVideoFormat_HEVC)
+        } else {
+            (CMSH264DecoderMFT, MFVideoFormat_H264)
+        };
         let transform: IMFTransform = unsafe {
-            CoCreateInstance(&CMSH264DecoderMFT, None, CLSCTX_INPROC_SERVER)
+            CoCreateInstance(&class, None, CLSCTX_INPROC_SERVER)
                 .map_err(|error| MfAvcDecoderError::windows("CoCreateInstance", error))?
         };
         let low_latency_enabled = enable_low_latency(&transform)?;
@@ -184,7 +201,7 @@ impl MfAvcDecoder {
                 .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
                 .map_err(|error| MfAvcDecoderError::windows("input.SetGUID(major)", error))?;
             input_type
-                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
+                .SetGUID(&MF_MT_SUBTYPE, &subtype)
                 .map_err(|error| MfAvcDecoderError::windows("input.SetGUID(subtype)", error))?;
             input_type
                 .SetUINT64(
@@ -221,7 +238,7 @@ impl MfAvcDecoder {
                 .map_err(|error| MfAvcDecoderError::windows("SetInputType", error))?;
         }
 
-        let (output_type, output_stride) =
+        let (output_type, output_stride, coded_height) =
             select_nv12_output_type(&transform, validated.width, validated.height)?;
         unsafe {
             transform
@@ -243,6 +260,7 @@ impl MfAvcDecoder {
             frame_duration_100ns: validated.frame_duration_100ns,
             packed_frame_bytes: validated.packed_frame_bytes,
             output_stride,
+            coded_height,
             sequence_header: validated.sequence_header,
             needs_sequence_header: true,
             drained: false,
@@ -446,7 +464,7 @@ impl MfAvcDecoder {
                         "decoder exceeded the bounded output stream-change count",
                     ));
                 }
-                let (output_type, output_stride) =
+                let (output_type, output_stride, coded_height) =
                     select_nv12_output_type(self.transform(), self.width, self.height)?;
                 unsafe {
                     self.transform()
@@ -456,6 +474,7 @@ impl MfAvcDecoder {
                         })?;
                 }
                 self.output_stride = output_stride;
+                self.coded_height = coded_height;
                 self.process_one_output_with_stream_changes(stream_changes + 1)
             }
             Err(error) => Err(MfAvcDecoderError::windows("ProcessOutput", error)),
@@ -486,6 +505,7 @@ impl MfAvcDecoder {
             self.width as usize,
             self.height as usize,
             self.output_stride,
+            self.coded_height,
             self.packed_frame_bytes,
         )?;
         self.latency_stats.observe(pending.submitted_at.elapsed());
@@ -597,7 +617,14 @@ fn select_nv12_output_type(
     transform: &IMFTransform,
     expected_width: u32,
     expected_height: u32,
-) -> Result<(windows::Win32::Media::MediaFoundation::IMFMediaType, usize), MfAvcDecoderError> {
+) -> Result<
+    (
+        windows::Win32::Media::MediaFoundation::IMFMediaType,
+        usize,
+        usize,
+    ),
+    MfAvcDecoderError,
+> {
     for index in 0..64 {
         let media_type = match unsafe { transform.GetOutputAvailableType(OUTPUT_STREAM_ID, index) }
         {
@@ -612,9 +639,32 @@ fn select_nv12_output_type(
         if subtype != MFVideoFormat_NV12 {
             continue;
         }
-        if let Ok(packed_size) = unsafe { media_type.GetUINT64(&MF_MT_FRAME_SIZE) } {
-            let (width, height) = unpack_ratio(packed_size);
-            if width != expected_width || height != expected_height {
+        let (width, height) = unsafe { media_type.GetUINT64(&MF_MT_FRAME_SIZE) }
+            .map(unpack_ratio)
+            .unwrap_or((expected_width, expected_height));
+        if width != expected_width
+            || height < expected_height
+            || height > expected_height.next_multiple_of(16)
+        {
+            continue;
+        }
+        if height != expected_height {
+            // MFVideoArea contains two fixed-point offsets followed by SIZE.
+            let mut area = [0u8; 16];
+            let mut length = 0;
+            if unsafe {
+                media_type.GetBlob(
+                    &windows::Win32::Media::MediaFoundation::MF_MT_MINIMUM_DISPLAY_APERTURE,
+                    &mut area,
+                    Some(&mut length),
+                )
+            }
+            .is_err()
+                || length != 16
+                || area[..8] != [0; 8]
+                || area[8..12] != expected_width.to_le_bytes()
+                || area[12..] != expected_height.to_le_bytes()
+            {
                 continue;
             }
         }
@@ -625,7 +675,7 @@ fn select_nv12_output_type(
         .and_then(|value| usize::try_from(value as i32).ok())
         .filter(|stride| *stride >= expected_width as usize)
         .unwrap_or(expected_width as usize);
-        return Ok((media_type, output_stride));
+        return Ok((media_type, output_stride, height as usize));
     }
     Err(MfAvcDecoderError::Invalid(
         "decoder did not expose the requested NV12 output type",
@@ -736,6 +786,7 @@ fn copy_packed_nv12(
     width: usize,
     height: usize,
     stride: usize,
+    coded_height: usize,
     packed_frame_bytes: usize,
 ) -> Result<Vec<u8>, MfAvcDecoderError> {
     let mut source = ptr::null_mut();
@@ -747,7 +798,7 @@ fn copy_packed_nv12(
     }
     let result = (|| {
         let current = current as usize;
-        if stride == width && current >= packed_frame_bytes {
+        if stride == width && coded_height == height && current >= packed_frame_bytes {
             let bytes = unsafe { std::slice::from_raw_parts(source, packed_frame_bytes) };
             return Ok(bytes.to_vec());
         }
@@ -755,7 +806,7 @@ fn copy_packed_nv12(
             .checked_add(height / 2)
             .ok_or(MfAvcDecoderError::Invalid("NV12 row count overflowed"))?;
         let strided_bytes = stride
-            .checked_mul(rows)
+            .checked_mul(coded_height + height / 2)
             .ok_or(MfAvcDecoderError::Invalid("strided NV12 size overflowed"))?;
         if stride < width || current < strided_bytes {
             return Err(MfAvcDecoderError::Invalid(
@@ -766,7 +817,13 @@ fn copy_packed_nv12(
         for row in 0..rows {
             unsafe {
                 ptr::copy_nonoverlapping(
-                    source.add(row * stride),
+                    source.add(
+                        (if row < height {
+                            row
+                        } else {
+                            coded_height + row - height
+                        }) * stride,
+                    ),
                     packed.as_mut_ptr().add(row * width),
                     width,
                 );
@@ -822,6 +879,7 @@ mod tests {
 
     fn config() -> AvcConfig {
         AvcConfig {
+            hevc: false,
             width: 1280,
             height: 720,
             frames_per_second: 30,
@@ -832,6 +890,22 @@ mod tests {
             csd0: vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x1f],
             csd1: vec![0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80],
         }
+    }
+
+    #[test]
+    fn padded_luma_rows_are_never_copied_as_chroma() {
+        let _runtime = MediaFoundationRuntime::startup().unwrap();
+        let buffer = unsafe { MFCreateMemoryBuffer(24) }.unwrap();
+        let bytes = [
+            1, 2, 0, 0, 3, 4, 0, 0, 99, 99, 99, 99, 99, 99, 99, 99, 5, 6, 0, 0, 0, 0, 0, 0,
+        ];
+        copy_into_buffer(&buffer, &[], &bytes).unwrap();
+        assert_eq!(
+            copy_packed_nv12(&buffer, 2, 2, 4, 4, 6).unwrap(),
+            [1, 2, 3, 4, 5, 6]
+        );
+        unsafe { buffer.SetCurrentLength(16) }.unwrap();
+        assert!(copy_packed_nv12(&buffer, 2, 2, 4, 4, 6).is_err());
     }
 
     #[test]

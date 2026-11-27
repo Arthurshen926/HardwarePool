@@ -18,10 +18,10 @@ $broker=Get-CimInstance Win32_Service -Filter "Name='CapyIOBroker'" -ErrorAction
 if ($broker -and $broker.PathName -match [regex]::Escape((Join-Path $target 'capyio-windows-service.exe'))) { throw 'Target contains the registered Broker. Use the separate approved service deployment workflow; this updater does not change it.' }
 foreach ($process in Get-Process) {
     $path=$process.Path
-    if ($path -and $path.StartsWith($target + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw "Close the running target application/helper first: $($process.ProcessName)" }
+    if ($path -and $path.StartsWith($target + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw "Use Node > Exit node (closing the window keeps the node running), then stop target helpers: $($process.ProcessName)" }
 }
 $backupRoot=Join-Path $target '.capyio-backups'
-$runtimePattern = '^([A-Za-z0-9_+.-]+\.(exe|dll)|tools/sunshine_wgc_capture\.exe|assets/apps\.json|assets/shaders/directx/[A-Za-z0-9_-]+\.hlsl|include/[A-Za-z0-9_-]+\.hlsl)$'
+$runtimePattern = '^[A-Za-z0-9_+.-]+\.(exe|dll)$'
 function Assert-OrdinaryParents([string]$rootPath, [string]$relative) {
     $current = $rootPath
     foreach ($part in $relative.Split('/')) {
@@ -34,7 +34,19 @@ if ($Mode -eq 'Upgrade') {
     if (-not $PackageRoot) { throw 'Upgrade requires PackageRoot.' }
     & (Join-Path $PSScriptRoot 'verify_local_debug_bundle.ps1') -PackageRoot $PackageRoot
     $manifest=Get-Content -LiteralPath (Join-Path $PackageRoot 'manifest.json') -Raw | ConvertFrom-Json
+    if (Test-Path -LiteralPath (Join-Path $target 'manifest.json')) {
+        $current = Get-Content -LiteralPath (Join-Path $target 'manifest.json') -Raw | ConvertFrom-Json
+        $from = if ($current.PSObject.Properties['profile']) { $current.profile } else { 'integrated' }
+        $to = if ($manifest.PSObject.Properties['profile']) { $manifest.profile } else { 'integrated' }
+        if ($from -ne $to) { throw 'Profile migration requires a new application directory; runtime-only upgrade cannot remove optional components.' }
+    }
     $entries=@($manifest.artifacts | Where-Object { $_.file -match $runtimePattern })
+    $installedManifest = Join-Path $target 'manifest.json'
+    $installed = $null
+    if (Test-Path -LiteralPath $installedManifest) {
+        & (Join-Path $PSScriptRoot 'verify_local_debug_bundle.ps1') -PackageRoot $target -AllowRollbackBackups
+        $installed = Get-Content -LiteralPath $installedManifest -Raw | ConvertFrom-Json
+    }
     foreach ($entry in $entries) { Assert-OrdinaryParents $target $entry.file }
     Write-Output "Plan: replace $($entries.Count) runtime files in $target; preserve all pairing/settings; do not install APK or register services."
     if (-not $Apply) { Write-Output 'No changes. Re-run with -Apply to execute this plan.'; return }
@@ -52,13 +64,26 @@ if ($Mode -eq 'Upgrade') {
         }
         @{file=$entry.file; existed=$present; oldHash=$(if ($present) { (Get-FileHash -LiteralPath (Join-Path $backup $entry.file)).Hash } else { $null }); newHash=$entry.sha256}
     })
+    if ($null -ne $installed) {
+        Copy-Item -LiteralPath $installedManifest -Destination (Join-Path $backup 'manifest.json')
+        $runtimeNames = @($entries | ForEach-Object { $_.file })
+        $installed.artifacts = @($installed.artifacts | Where-Object { $_.file -notin $runtimeNames }) + $entries
+        $installed | Add-Member -Force NoteProperty runtimeUpgrade @{packageManifestSha256=(Get-FileHash -LiteralPath (Join-Path $PackageRoot 'manifest.json')).Hash; appliedAtUtc=[DateTime]::UtcNow.ToString('o'); scope='runtime-files-only'}
+        $stagedManifest = Join-Path $backup 'upgraded-manifest.json'
+        $installed | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $stagedManifest -Encoding UTF8
+        $records += @{file='manifest.json';existed=$true;oldHash=(Get-FileHash -LiteralPath $installedManifest).Hash;newHash=(Get-FileHash -LiteralPath $stagedManifest).Hash}
+    }
     @{schemaVersion=1;target=$target;files=$records} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $backup 'rollback.json') -Encoding UTF8
     try {
         foreach ($record in $records) {
             $path=Join-Path $target $record.file
             New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
-            Copy-Item -LiteralPath (Join-Path $PackageRoot $record.file) -Destination $path -Force
+            $replacement = if ($record.file -eq 'manifest.json') { $stagedManifest } else { Join-Path $PackageRoot $record.file }
+            Copy-Item -LiteralPath $replacement -Destination $path -Force
             if ((Get-FileHash -LiteralPath $path).Hash -ne $record.newHash) { throw "Copy verification failed: $($record.file)" }
+        }
+        if ($null -ne $installed) {
+            & (Join-Path $PSScriptRoot 'verify_local_debug_bundle.ps1') -PackageRoot $target -AllowRollbackBackups
         }
     } catch {
         $failure=$_
@@ -73,7 +98,7 @@ if ($Mode -eq 'Upgrade') {
     $receipt=Get-Content -LiteralPath (Join-Path $backup 'rollback.json') -Raw | ConvertFrom-Json
     if ($receipt.schemaVersion -ne 1 -or $receipt.target -ne $target) { throw 'Rollback target mismatch.' }
     foreach ($record in $receipt.files) {
-        if ($record.file -notmatch $runtimePattern) { throw 'Invalid rollback filename.' }
+        if ($record.file -ne 'manifest.json' -and $record.file -notmatch $runtimePattern) { throw 'Invalid rollback filename.' }
         Assert-OrdinaryParents $target $record.file
         Assert-OrdinaryParents $backup $record.file
         if ($record.existed) {

@@ -46,6 +46,7 @@ No APK was installed and ADB was not invoked.
 
 - Visual Studio/Build Tools desktop C++ workload;
 - Windows SDK matching the selected host target;
+- CMake on PATH or set through `CMAKE` for the bundled Windows Opus codec;
 - MSBuild when a native helper requires it.
 
 The Windows Rust/Tauri workspace compiles on the current host. `msbuild` is not
@@ -74,7 +75,7 @@ The current Codex process did not inherit newly installed tool locations. Until
 a fresh shell is opened, local validation prefixes:
 
 ```powershell
-$env:Path = 'C:\Users\arthu\.cargo\bin;C:\Program Files\nodejs;' + $env:Path
+$env:Path = (Join-Path $env:USERPROFILE '.cargo/bin') + ';' + (Join-Path $env:ProgramFiles 'nodejs') + ';' + $env:Path
 ```
 
 Use `corepack pnpm` so the root `packageManager` pin is honored. A populated

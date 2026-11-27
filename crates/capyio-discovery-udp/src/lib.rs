@@ -93,6 +93,68 @@ impl DiscoveryUdpSocket {
     }
 }
 
+/// Host-owned IPv4 membership set. A single receive socket covers all eligible
+/// interfaces; multicast egress is explicitly selected for each announcement.
+pub struct MeshDiscoverySocket {
+    socket: UdpSocket,
+    memberships: std::collections::BTreeSet<Ipv4Addr>,
+}
+impl MeshDiscoverySocket {
+    pub fn bind() -> io::Result<Self> {
+        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, DISCOVERY_UDP_PORT))?;
+        socket.set_nonblocking(true)?;
+        socket.set_multicast_ttl_v4(DISCOVERY_MULTICAST_TTL)?;
+        Ok(Self {
+            socket,
+            memberships: Default::default(),
+        })
+    }
+    pub fn interfaces(&mut self, current: &std::collections::BTreeSet<Ipv4Addr>) {
+        self.memberships.retain(|ip| {
+            if current.contains(ip) {
+                true
+            } else {
+                let _ = self
+                    .socket
+                    .leave_multicast_v4(&DISCOVERY_MULTICAST_GROUP, ip);
+                false
+            }
+        });
+        for ip in current {
+            if !self.memberships.contains(ip)
+                && self
+                    .socket
+                    .join_multicast_v4(&DISCOVERY_MULTICAST_GROUP, ip)
+                    .is_ok()
+            {
+                self.memberships.insert(*ip);
+            }
+        }
+    }
+    pub fn announce(&self, announcement: DiscoveryAnnouncement) {
+        for ip in &self.memberships {
+            if socket2::SockRef::from(&self.socket)
+                .set_multicast_if_v4(ip)
+                .is_ok()
+            {
+                let _ = send_announcement(&self.socket, announcement);
+            }
+        }
+    }
+    pub fn receive(&self) -> io::Result<Option<DiscoveryDatagram>> {
+        let mut bytes = [0; DISCOVERY_RECORD_BYTES + 1];
+        match self.socket.recv_from(&mut bytes) {
+            Ok((length, source)) => Ok(Some(DiscoveryDatagram {
+                source,
+                bytes,
+                length,
+            })),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
 fn send_announcement(
     socket: &UdpSocket,
     announcement: DiscoveryAnnouncement,

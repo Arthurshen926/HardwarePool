@@ -3,10 +3,12 @@
 //! Mutually authenticated TLS 1.3 framing for CapyIO control Envelopes.
 //! Credential enrollment and persistence are deliberately caller-owned.
 
-pub mod touchpad;
-pub mod haptics;
 pub mod display;
+pub mod haptics;
+mod mesh;
+pub use mesh::*;
 mod route_tls;
+pub mod touchpad;
 
 use std::{
     io::{Read, Write},
@@ -293,6 +295,26 @@ impl AuthenticatedControlServer {
 }
 
 impl AuthenticatedControlClientChannel {
+    pub fn export_keying_material(
+        &self,
+        output: &mut [u8],
+        label: &[u8],
+        context: &[u8],
+    ) -> Result<(), ControlTlsError> {
+        self.stream
+            .io
+            .conn
+            .export_keying_material(output, label, Some(context))?;
+        Ok(())
+    }
+    pub fn socket_addrs(&self) -> Result<(SocketAddr, SocketAddr), ControlTlsError> {
+        let socket = &self.stream.io.sock;
+        Ok((
+            socket.local_addr().map_err(ControlTlsError::Io)?,
+            socket.peer_addr().map_err(ControlTlsError::Io)?,
+        ))
+    }
+
     pub fn connect_fresh_session(
         endpoint: ControlTlsEndpoint,
         server_name: &str,
@@ -352,6 +374,27 @@ impl AuthenticatedControlClientChannel {
         result
     }
 
+    pub fn send_transport(
+        &mut self,
+        message: &capyio_protocol::v2::Envelope,
+    ) -> Result<(), ControlTlsError> {
+        if self.stream.failed || !self.stream.mesh {
+            return Err(ControlTlsError::WrongApplicationProtocol);
+        }
+        let result = mesh::send_transport(&mut self.stream.io, message);
+        if result.is_err() {
+            self.stream.failed = true;
+            let _ = self.stream.io.sock.shutdown(Shutdown::Both);
+        }
+        result
+    }
+    pub fn receive_ready(&mut self) -> Result<capyio_protocol::v2::Envelope, ControlTlsError> {
+        let result = self.stream.receive_ready();
+        if self.stream.failed {
+            let _ = self.stream.io.sock.shutdown(Shutdown::Both);
+        }
+        result
+    }
     pub fn receive_envelope(&mut self) -> Result<Vec<u8>, ControlTlsError> {
         let result = self.stream.receive();
         if self.stream.failed {
@@ -362,6 +405,26 @@ impl AuthenticatedControlClientChannel {
 }
 
 impl AuthenticatedControlServerChannel {
+    pub fn export_keying_material(
+        &self,
+        output: &mut [u8],
+        label: &[u8],
+        context: &[u8],
+    ) -> Result<(), ControlTlsError> {
+        self.stream
+            .io
+            .conn
+            .export_keying_material(output, label, Some(context))?;
+        Ok(())
+    }
+    pub fn socket_addrs(&self) -> Result<(SocketAddr, SocketAddr), ControlTlsError> {
+        let socket = &self.stream.io.sock;
+        Ok((
+            socket.local_addr().map_err(ControlTlsError::Io)?,
+            socket.peer_addr().map_err(ControlTlsError::Io)?,
+        ))
+    }
+
     pub fn peer_addr(&self) -> Result<SocketAddr, ControlTlsError> {
         self.stream.io.sock.peer_addr().map_err(ControlTlsError::Io)
     }
@@ -379,6 +442,27 @@ impl AuthenticatedControlServerChannel {
         result
     }
 
+    pub fn send_transport(
+        &mut self,
+        message: &capyio_protocol::v2::Envelope,
+    ) -> Result<(), ControlTlsError> {
+        if self.stream.failed || !self.stream.mesh {
+            return Err(ControlTlsError::WrongApplicationProtocol);
+        }
+        let result = mesh::send_transport(&mut self.stream.io, message);
+        if result.is_err() {
+            self.stream.failed = true;
+            let _ = self.stream.io.sock.shutdown(Shutdown::Both);
+        }
+        result
+    }
+    pub fn receive_ready(&mut self) -> Result<capyio_protocol::v2::Envelope, ControlTlsError> {
+        let result = self.stream.receive_ready();
+        if self.stream.failed {
+            let _ = self.stream.io.sock.shutdown(Shutdown::Both);
+        }
+        result
+    }
     pub fn receive_envelope(&mut self) -> Result<Vec<u8>, ControlTlsError> {
         let result = self.stream.receive();
         if self.stream.failed {
@@ -391,13 +475,18 @@ impl AuthenticatedControlServerChannel {
 /// Any failure after touching the wire is terminal: partial I/O cannot be
 /// retried without losing frame boundaries or duplicating a control command.
 struct FramedControl<S> {
+    mesh: bool,
     io: S,
     failed: bool,
 }
 
 impl<S: Read + Write> FramedControl<S> {
     fn new(io: S) -> Self {
-        Self { io, failed: false }
+        Self {
+            io,
+            failed: false,
+            mesh: false,
+        }
     }
 
     fn send(&mut self, bytes: &[u8]) -> Result<(), ControlTlsError> {
@@ -406,16 +495,36 @@ impl<S: Read + Write> FramedControl<S> {
         }
         // A local validation error writes nothing and does not poison a peer.
         validate_envelope_bytes(bytes)?;
-        let result = send_envelope(&mut self.io, bytes);
+        let result = if self.mesh {
+            mesh::send_payload(&mut self.io, bytes)
+        } else {
+            send_envelope(&mut self.io, bytes)
+        };
         self.failed = result.is_err();
         result
     }
 
     fn receive(&mut self) -> Result<Vec<u8>, ControlTlsError> {
+        let ready = self.receive_ready()?;
+        if ready.transport.is_some() {
+            self.failed = true;
+            return Err(ControlTlsError::InvalidBinding);
+        }
+        Ok(ready.control_payload)
+    }
+    fn receive_ready(&mut self) -> Result<capyio_protocol::v2::Envelope, ControlTlsError> {
         if self.failed {
             return Err(ControlTlsError::ChannelFailed);
         }
-        let result = receive_envelope(&mut self.io);
+        let result = if self.mesh {
+            mesh::receive_ready(&mut self.io)
+        } else {
+            receive_envelope(&mut self.io).map(|control_payload| capyio_protocol::v2::Envelope {
+                major: 1,
+                control_payload,
+                ..Default::default()
+            })
+        };
         self.failed = result.is_err();
         result
     }
@@ -539,20 +648,7 @@ fn require_tls13_alpn(
 fn build_server_config(
     identity: ControlTlsServerIdentity,
 ) -> Result<Arc<ServerConfig>, ControlTlsError> {
-    if identity.certificate_chain_der.is_empty()
-        || identity.private_key_der.is_empty()
-        || identity.client_ca_der.is_empty()
-    {
-        return Err(ControlTlsError::InvalidCredential);
-    }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut roots = RootCertStore::empty();
-    roots
-        .add(CertificateDer::from(identity.client_ca_der))
-        .map_err(|_| ControlTlsError::InvalidCredential)?;
-    let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
-        .build()
-        .map_err(|_| ControlTlsError::InvalidCredential)?;
+    let provider = rustls::crypto::ring::default_provider();
     let certificates = identity
         .certificate_chain_der
         .into_iter()
@@ -560,12 +656,28 @@ fn build_server_config(
         .collect();
     let key = PrivateKeyDer::try_from(identity.private_key_der)
         .map_err(|_| ControlTlsError::InvalidCredential)?;
+    let certified = rustls::sign::CertifiedKey::from_der(certificates, key, &provider)
+        .map_err(|_| ControlTlsError::InvalidCredential)?;
+    server_config_for_signer(Arc::new(certified), identity.client_ca_der)
+}
+
+fn server_config_for_signer(
+    certified: Arc<rustls::sign::CertifiedKey>,
+    issuer: Vec<u8>,
+) -> Result<Arc<ServerConfig>, ControlTlsError> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(issuer))
+        .map_err(|_| ControlTlsError::InvalidCredential)?;
+    let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+        .build()
+        .map_err(|_| ControlTlsError::InvalidCredential)?;
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&TLS13])
         .map_err(|_| ControlTlsError::InvalidCredential)?
         .with_client_cert_verifier(verifier)
-        .with_single_cert(certificates, key)
-        .map_err(|_| ControlTlsError::InvalidCredential)?;
+        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
     config.alpn_protocols = vec![CONTROL_TLS_ALPN.to_vec()];
     config.max_early_data_size = 0;
     config.send_tls13_tickets = 0;
@@ -622,7 +734,7 @@ pub enum ControlTlsError {
     Io(#[from] std::io::Error),
     #[error("control TLS handshake failed: {0}")]
     Tls(#[from] rustls::Error),
-    #[error("control TLS peer did not negotiate TLS 1.3 and capyio-control/1")]
+    #[error("control TLS peer did not negotiate the required TLS version and control ALPN")]
     WrongApplicationProtocol,
     #[error("control TLS Session/Node binding is unauthorized")]
     UnauthorizedBinding,
@@ -817,6 +929,7 @@ mod tests {
         let server_thread = thread::spawn(move || {
             let mut channel = server.accept().expect("authenticated client");
             assert_eq!(channel.binding(), binding);
+            let socket_addrs = channel.socket_addrs().expect("accepted socket addresses");
             assert_eq!(
                 channel.receive_envelope().expect("request"),
                 expected_request
@@ -824,6 +937,7 @@ mod tests {
             channel
                 .send_envelope(&sent_response)
                 .expect("send response");
+            socket_addrs
         });
 
         let mut client = AuthenticatedControlClientChannel::connect(
@@ -837,9 +951,12 @@ mod tests {
         )
         .expect("authenticated server");
         assert_eq!(client.binding(), binding);
+        let (local, peer) = client.socket_addrs().expect("dialed socket addresses");
+        assert_eq!(peer, address);
+        assert_ne!(local.port(), 0);
         client.send_envelope(&request).expect("send request");
         assert_eq!(client.receive_envelope().expect("response"), response);
-        server_thread.join().expect("server thread");
+        assert_eq!(server_thread.join().expect("server thread"), (peer, local));
     }
 
     #[test]

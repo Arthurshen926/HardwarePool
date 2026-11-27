@@ -1,6 +1,6 @@
 use super::*;
 use capyio_control_tls::{
-    ControlTlsBinding,
+    ControlTlsClientIdentity, ControlTlsEndpoint,
     touchpad::{TouchpadTlsBinding, TouchpadTlsChannel, TouchpadTlsStopHandle},
 };
 use capyio_core::{
@@ -19,6 +19,16 @@ use capyio_windows_input::{VhfBrokerInterfaceProbe, probe_vhf_broker_interface};
 const ADAPTER: &str = "d41251b3-63ed-4e83-807e-4c4ab9b20a01";
 const CAPABILITY: &str = "d41251b3-63ed-4e83-807e-4c4ab9b20a02";
 const PORT: &str = "d41251b3-63ed-4e83-807e-4c4ab9b20a03";
+
+pub(super) fn sink() -> (CapabilityId, PortId) {
+    (
+        CAPABILITY.parse().expect("fixed touchpad capability"),
+        PORT.parse().expect("fixed touchpad port"),
+    )
+}
+pub(super) fn is_workstation_sink(port: PortRef) -> bool {
+    (port.capability_id, port.port_id) == sink()
+}
 
 /// A separate production contract, not a relabeled testkit Sink. Publication
 /// means an installed projection can be requested, not that opening succeeded.
@@ -57,7 +67,12 @@ pub(super) fn install_catalog(runtime: &mut NodeRuntime) -> Result<(), String> {
     let capability = CapabilityDescriptor {
         id: capability_id,
         adapter_instance_id: id,
-        display_name: "Windows 触控板接收器".into(),
+        display_name: if cfg!(feature = "touchpad-observer-lab") {
+            "Windows 触控帧观测（实验）"
+        } else {
+            "Windows 触控板接收器"
+        }
+        .into(),
         class: CapabilityClass::Touchpad,
         availability,
         permission_requirement: PermissionRequirement::UserConfirmation,
@@ -91,10 +106,7 @@ pub(super) fn preflight_projection() -> Result<(), String> {
         VhfBrokerInterfaceProbe::Single => {
             #[cfg(windows)]
             {
-                validate_vhf_session(
-                    windows_remote_session(),
-                    crate::camera_session::process_is_elevated()?,
-                )?;
+                validate_vhf_session(windows_remote_session())?;
             }
             Ok(())
         }
@@ -103,12 +115,9 @@ pub(super) fn preflight_projection() -> Result<(), String> {
     }
 }
 
-fn validate_vhf_session(remote_session: bool, elevated: bool) -> Result<(), String> {
+fn validate_vhf_session(remote_session: bool) -> Result<(), String> {
     if remote_session {
         return Err("当前 CapyIO 运行在 Windows 远程桌面（RDP）会话中。VHF 会把触控报告交给本机 Precision Touchpad 栈，而 RDP 可见指针使用独立的远程输入通道，因此不能在此会话中验收原生触控。请在 Windows 本机控制台会话运行 CapyIO 后重试。".into());
-    }
-    if !elevated {
-        return Err("已检测到 VHF 触控板，但当前 Windows 进程没有权限。请以管理员身份运行 CapyIO 后重试；不会自动安装驱动或更改权限。".into());
     }
     Ok(())
 }
@@ -121,6 +130,7 @@ fn windows_remote_session() -> bool {
 }
 
 pub(super) struct TouchpadDataWorker {
+    neutral: Arc<AtomicBool>,
     stop: TouchpadTlsStopHandle,
     thread: Option<JoinHandle<Result<(), String>>>,
 }
@@ -150,6 +160,17 @@ pub(super) fn report_lease_failure(
     }
 }
 impl TouchpadDataWorker {
+    pub(super) fn drain(mut self) -> Result<(), String> {
+        self.stop.stop();
+        if let Some(join) = self.thread.take() {
+            let _ = join.join().map_err(|_| "touchpad worker panicked")?;
+        }
+        if self.neutral.load(Ordering::Acquire) {
+            Ok(())
+        } else {
+            Err("CleanupPending: touchpad neutral unconfirmed".into())
+        }
+    }
     pub(super) fn is_finished(&self) -> bool {
         self.thread
             .as_ref()
@@ -201,7 +222,7 @@ fn sink_lease_expiry(authorization_expiry: u64, now: u64) -> Result<u64, String>
 pub(super) fn start(
     node: Arc<Mutex<DesktopNodeState>>,
     dial: &ResolvedControlDial,
-    session: ControlTlsBinding,
+    link: &mut CatalogControlLink,
     remote: Route,
     offer: TouchpadDataOffer,
 ) -> Result<TouchpadDataWorker, String> {
@@ -214,7 +235,7 @@ pub(super) fn start(
         );
     }
     let now = unix_now_ms()?;
-    let binding = TouchpadTlsBinding::from_route(session, &remote, offer.stream_id, now)
+    let binding = TouchpadTlsBinding::from_route(link.tls_binding(), &remote, offer.stream_id, now)
         .map_err(|e| e.to_string())?;
     {
         let mut node = node.lock().map_err(|_| "Node state lock poisoned")?;
@@ -229,20 +250,28 @@ pub(super) fn start(
                 now,
             )
             .map_err(|e| e.to_string())?;
-        node.runtime
-            .prepare_route(
-                remote.id,
-                remote.selected_format.clone(),
-                remote
-                    .selected_qos_mode
-                    .clone()
-                    .ok_or("touchpad QoS missing")?,
-                now,
-            )
-            .map_err(|e| e.to_string())?;
-        node.runtime
-            .begin_route_start(remote.id, now)
-            .map_err(|e| e.to_string())?;
+        if node
+            .runtime
+            .route(remote.id)
+            .map_err(|e| e.to_string())?
+            .state
+            != RouteState::Starting
+        {
+            node.runtime
+                .prepare_route(
+                    remote.id,
+                    remote.selected_format.clone(),
+                    remote
+                        .selected_qos_mode
+                        .clone()
+                        .ok_or("touchpad QoS missing")?,
+                    now,
+                )
+                .map_err(|e| e.to_string())?;
+            node.runtime
+                .begin_route_start(remote.id, now)
+                .map_err(|e| e.to_string())?;
+        }
         if node
             .runtime
             .route(remote.id)
@@ -253,32 +282,58 @@ pub(super) fn start(
             return Err("touchpad Route epochs differ".into());
         }
     }
-    let credential = dial
-        .store
-        .load_control_credential(&dial.candidate.credential_handle)
-        .map_err(|e| e.to_string())?;
-    let identity =
-        ControlTlsClientIdentity::from_bundle(dial.candidate.peer_certificate_sha256, credential);
-    let channel = TouchpadTlsChannel::connect(
-        ControlTlsEndpoint {
-            // The remote offer cannot nominate a different host or relay.
-            address: SocketAddr::new(dial.candidate.endpoint.ip(), offer.port),
-            io_timeout: Duration::from_secs(2),
-        },
-        &dial.candidate.server_name,
-        identity,
-        binding,
-    )
+    let endpoint = ControlTlsEndpoint {
+        address: SocketAddr::new(
+            link.socket_addresses().map_err(|e| e.to_string())?.1.ip(),
+            offer.port,
+        ),
+        io_timeout: Duration::from_secs(5),
+    };
+    let channel = if link.encrypted_media() {
+        let media = link
+            .accept_stream(
+                &remote,
+                offer.stream_id,
+                capyio_control_link::media::Delivery::OrderedReliable,
+                now,
+            )
+            .map_err(|e| e.to_string())?;
+        TouchpadTlsChannel::connect_cdp(endpoint, media, binding)
+    } else {
+        let credential = dial
+            .store
+            .load_control_credential(&dial.candidate.credential_handle)
+            .map_err(|e| e.to_string())?;
+        let identity = ControlTlsClientIdentity::from_bundle(
+            dial.candidate.peer_certificate_sha256,
+            credential,
+        );
+        TouchpadTlsChannel::connect(endpoint, &dial.candidate.server_name, identity, binding)
+    }
     .map_err(|e| e.to_string())?;
     let stop = channel.stop_handle().map_err(|e| e.to_string())?;
+    let neutral = Arc::new(AtomicBool::new(true));
+    let projection = ProjectionGuard {
+        neutral: neutral.clone(),
+        revoked: if link.encrypted_media() {
+            link.route_revocation(remote.id)
+                .map_err(|e| e.to_string())?
+        } else {
+            Default::default()
+        },
+    };
     let (ready, receiver) = mpsc::sync_channel(1);
     let thread = thread::Builder::new()
         .name("capyio-touchpad-tls".into())
         .spawn(move || {
-            let result = run_projection(channel, &node, binding, &ready);
+            let result = run_projection(channel, &node, binding, &ready, projection);
             if let Err(error) = &result {
                 let _ = ready.try_send(Err(error.clone()));
-                if let Ok(mut node) = node.lock() {
+                if let Ok(mut node) = node.lock()
+                    && node.runtime.route(binding.route_id).is_ok_and(|route| {
+                        matches!(route.state, RouteState::Active | RouteState::Starting)
+                    })
+                {
                     let _ = node.runtime.report_route_offline(
                         binding.route_id,
                         Problem {
@@ -306,6 +361,7 @@ pub(super) fn start(
         })
         .map_err(|e| e.to_string())?;
     let worker = TouchpadDataWorker {
+        neutral,
         stop,
         thread: Some(thread),
     };
@@ -318,29 +374,105 @@ pub(super) fn start(
     }
 }
 
+struct ProjectionGuard {
+    neutral: Arc<AtomicBool>,
+    revoked: Arc<AtomicBool>,
+}
+struct GuardedFactory<F>(F, ProjectionGuard);
+struct GuardedSink<S>(S, Arc<AtomicBool>, Arc<AtomicBool>);
+impl<F: PrivateTouchpadSinkFactory> PrivateTouchpadSinkFactory for GuardedFactory<F>
+where
+    F::Error: std::fmt::Display,
+    <F::Sink as PrivateTouchpadSink>::Error: std::fmt::Display,
+{
+    type Sink = GuardedSink<F::Sink>;
+    type Error = String;
+    fn open(
+        &mut self,
+        stream: &capyio_input::InputStreamDescriptor,
+        desc: capyio_input::TouchpadDescriptor,
+        seq: u64,
+    ) -> Result<Self::Sink, String> {
+        if self.1.revoked.load(Ordering::Acquire) {
+            return Err("touchpad route fenced".into());
+        }
+        let sink = self.0.open(stream, desc, seq).map_err(|e| e.to_string())?;
+        self.1.neutral.store(false, Ordering::Release);
+        Ok(GuardedSink(
+            sink,
+            self.1.neutral.clone(),
+            self.1.revoked.clone(),
+        ))
+    }
+}
+impl<S: PrivateTouchpadSink> PrivateTouchpadSink for GuardedSink<S>
+where
+    S::Error: std::fmt::Display,
+{
+    type Error = String;
+    fn submit_frame(&mut self, frame: &capyio_input::TouchpadFrame) -> Result<(), String> {
+        if self.2.load(Ordering::Acquire) {
+            return Err("touchpad route fenced".into());
+        }
+        self.0.submit_frame(frame).map_err(|e| e.to_string())
+    }
+    fn advance_epoch(&mut self, epoch: u64, seq: u64) -> Result<(), String> {
+        self.0.advance_epoch(epoch, seq).map_err(|e| e.to_string())
+    }
+    fn close(&mut self) -> Result<(), String> {
+        self.0.close().map_err(|e| e.to_string())?;
+        self.1.store(true, Ordering::Release);
+        Ok(())
+    }
+}
 #[cfg(windows)]
 fn run_projection(
     channel: TouchpadTlsChannel,
     node: &Arc<Mutex<DesktopNodeState>>,
     binding: TouchpadTlsBinding,
     ready: &SyncSender<Result<(), String>>,
+    projection: ProjectionGuard,
 ) -> Result<(), String> {
-    use capyio_remote_touchpad_adapter::{
-        WindowsSyntheticTouchpadSinkFactory, WindowsVhfPrecisionTouchpadSinkFactory,
-    };
+    use capyio_remote_touchpad_adapter::WindowsSyntheticTouchpadSinkFactory;
+    if cfg!(feature = "touchpad-observer-lab") {
+        return run_receiver(
+            channel,
+            node,
+            binding,
+            GuardedFactory(observer::Factory, projection),
+            ready,
+        );
+    }
+    let owner_fence = node
+        .lock()
+        .map_err(|_| "Node state lock poisoned")?
+        .runtime
+        .owner_fence(binding.sink);
     match probe_vhf_broker_interface() {
         VhfBrokerInterfaceProbe::Single => run_receiver(
             channel,
             node,
             binding,
-            WindowsVhfPrecisionTouchpadSinkFactory,
+            GuardedFactory(
+                crate::delegated_touchpad::Factory(
+                    capyio_windows_service::delegation::BrokerBinding {
+                        session: binding.session.session_id,
+                        route: binding.route_id,
+                        stream: binding.stream_id,
+                        epoch: binding.epoch,
+                        owner_fence,
+                    },
+                    binding.source.node_id,
+                ),
+                projection,
+            ),
             ready,
         ),
         VhfBrokerInterfaceProbe::Absent => run_receiver(
             channel,
             node,
             binding,
-            WindowsSyntheticTouchpadSinkFactory,
+            GuardedFactory(WindowsSyntheticTouchpadSinkFactory, projection),
             ready,
         ),
         _ => Err("Windows touchpad projection changed before opening".into()),
@@ -352,6 +484,7 @@ fn run_projection(
     _: &Arc<Mutex<DesktopNodeState>>,
     _: TouchpadTlsBinding,
     _: &SyncSender<Result<(), String>>,
+    _: ProjectionGuard,
 ) -> Result<(), String> {
     Err("Windows touchpad unavailable on this platform".into())
 }
@@ -399,15 +532,57 @@ mod tests {
     }
 
     #[test]
-    fn vhf_preflight_rejects_rdp_before_elevation_and_accepts_local_admin() {
-        assert!(validate_vhf_session(false, true).is_ok());
-        assert!(
-            validate_vhf_session(false, false)
-                .unwrap_err()
-                .contains("管理员")
-        );
-        let remote = validate_vhf_session(true, true).unwrap_err();
+    fn delegated_vhf_accepts_the_interactive_console() {
+        assert!(validate_vhf_session(false).is_ok());
+        let remote = validate_vhf_session(true).unwrap_err();
         assert!(remote.contains("RDP"));
         assert!(remote.contains("本机控制台"));
+    }
+}
+
+#[cfg(windows)]
+mod observer {
+    use super::{PrivateTouchpadSink, PrivateTouchpadSinkFactory};
+    use capyio_input::{InputStreamDescriptor, TouchpadDescriptor, TouchpadFrame};
+    pub(super) struct Factory;
+    pub(super) struct Counts {
+        frames: u64,
+        contact_frames: u64,
+        max_contacts: usize,
+    }
+    impl PrivateTouchpadSinkFactory for Factory {
+        type Error = std::convert::Infallible;
+        type Sink = Counts;
+        fn open(
+            &mut self,
+            _: &InputStreamDescriptor,
+            _: TouchpadDescriptor,
+            _: u64,
+        ) -> Result<Counts, Self::Error> {
+            Ok(Counts {
+                frames: 0,
+                contact_frames: 0,
+                max_contacts: 0,
+            })
+        }
+    }
+    impl PrivateTouchpadSink for Counts {
+        type Error = &'static str;
+        fn submit_frame(&mut self, frame: &TouchpadFrame) -> Result<(), Self::Error> {
+            self.frames += 1;
+            self.contact_frames += u64::from(!frame.contacts.is_empty());
+            self.max_contacts = self.max_contacts.max(frame.contacts.len());
+            Ok(())
+        }
+        fn advance_epoch(&mut self, _: u64, _: u64) -> Result<(), Self::Error> {
+            Err("open a new observer for the new epoch")
+        }
+        fn close(&mut self) -> Result<(), Self::Error> {
+            eprintln!(
+                "touchpad observer closed: frames={} contact_frames={} max_contacts={}",
+                self.frames, self.contact_frames, self.max_contacts
+            );
+            Ok(())
+        }
     }
 }

@@ -6,6 +6,10 @@ use crate::PortLeaseError;
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("owner fence changed or resource is draining")]
+    OwnerFenceChanged,
+    #[error("personal route authority denied")]
+    PersonalAuthorityDenied,
     #[error("replacement local catalog Node identity does not match this Runtime")]
     LocalCatalogNodeMismatch,
     #[error("peer {0} is unknown")]

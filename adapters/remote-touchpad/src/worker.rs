@@ -124,7 +124,7 @@ struct ActiveTap {
 
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct TapDragButtonLatch {
+pub struct TapDragButtonLatch {
     active_tap: Option<ActiveTap>,
     candidate: Option<TapCandidate>,
     button_held: bool,
@@ -133,7 +133,7 @@ struct TapDragButtonLatch {
 
 #[cfg(windows)]
 impl TapDragButtonLatch {
-    fn project(&mut self, frame: &TouchpadFrame) -> TouchpadFrame {
+    pub fn project(&mut self, frame: &TouchpadFrame) -> TouchpadFrame {
         let mut output = frame.clone();
         output.button = TouchpadButtonState::Released;
         if frame.kind == TouchpadFrameKind::CancelAll {

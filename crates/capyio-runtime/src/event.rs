@@ -15,6 +15,11 @@ pub struct RuntimeEvent {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RuntimeEventKind {
+    OwnerFenceChanged {
+        port: PortRef,
+        owner_fence: u64,
+        displaced: Option<RouteId>,
+    },
     LocalCatalogReplaced {
         node_id: NodeId,
     },

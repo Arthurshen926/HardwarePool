@@ -2,7 +2,10 @@ plugins {
     id 'com.android.application'
 }
 
-apply from: 'gamestream.gradle'
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}
 
 def repositoryRoot = rootProject.file('../..')
 def sharedUiProject = new File(repositoryRoot, 'apps/desktop')
@@ -21,9 +24,12 @@ tasks.register('buildRustJni', Exec) {
     commandLine cargoExecutable, 'ndk', '-t', 'arm64-v8a', '-o',
             packagedRustJniRoot.absolutePath, 'build', '-p', 'capyio-android-jni',
             '--release', '--offline'
+    if (System.getenv('CARGO_TARGET_DIR')) args '--target-dir', System.getenv('CARGO_TARGET_DIR')
     inputs.files(fileTree(repositoryRoot) {
         include 'Cargo.toml', 'Cargo.lock'
         include 'crates/**/Cargo.toml', 'crates/**/src/**'
+        include 'adapters/native-audio-lan/Cargo.toml', 'adapters/native-audio-lan/src/**'
+        include 'adapters/edge-kvm/Cargo.toml', 'adapters/edge-kvm/src/**'
         include 'adapters/remote-touchpad/Cargo.toml', 'adapters/remote-touchpad/src/**'
         include 'platform/android/capyio-host/Cargo.toml'
         include 'platform/android/capyio-host/src/**'
@@ -89,8 +95,8 @@ android {
         applicationId = 'dev.capyio.android'
         minSdk = 29
         targetSdk = 36
-        versionCode = 35
-        versionName = '0.5.23-dev'
+        versionCode = 36
+        versionName = '0.5.24-alpha.1'
         testInstrumentationRunner 'dev.capyio.android.AndroidCredentialStoreInstrumentation'
         buildConfigField 'String', 'SOURCE_REVISION', groovy.json.JsonOutput.toJson(
                 System.getenv('CAPYIO_BUILD_REVISION') ?: 'unrecorded')
@@ -143,8 +149,6 @@ android {
         main.java.srcDir '../native-lan-contract/src/main/java'
         main.java.srcDir '../capyio-camera-app/camera-contract/src/main/java'
         main.java.srcDir '../capyio-camera-app/app/src/main/java'
-        main.java.srcDir '../capyio-display-android/display-sink/src/main/java'
-        main.java.srcDir '../capyio-display-android/display-app/src/main/java'
         main.assets.srcDir packagedSharedUiRoot
         main.jniLibs.srcDir packagedRustJniRoot
     }
@@ -197,8 +201,6 @@ tasks.register('verifyDebugEntrypoints') {
             'dev/capyio/touchpad/NativeTouchpadRecordBridge.class',
             'io/capyio/camera/lab/CameraCaptureService.class',
             'io/capyio/camera/lab/UnifiedCameraNodeFacade.class',
-            'dev/capyio/display/app/DisplayActivity.class',
-            'dev/capyio/display/MediaCodecSurfaceDecoder.class',
         ].each { relativePath ->
             if (!new File(classesDirectory, relativePath).isFile()) {
                 throw new GradleException("Android entrypoint class is missing: ${relativePath}")
@@ -228,6 +230,10 @@ tasks.register('verifyIntegratedDebugApk') {
                     throw new GradleException("Unified debug APK entry is missing: ${entry}")
                 }
             }
+            def libraries = archive.entries().findAll { it.name.endsWith('.so') }*.name
+            if (libraries != ['lib/arm64-v8a/libcapyio_android_jni.so']) {
+                throw new GradleException("Unexpected APK native libraries: ${libraries}")
+            }
         } finally {
             archive.close()
         }
@@ -243,15 +249,11 @@ tasks.register('compileCapabilityCompositionTest', JavaCompile) {
     source file('src/main/java/dev/capyio/android/AndroidCapabilityCommand.java')
     source file('src/main/java/dev/capyio/android/AndroidAudioCommand.java')
     source file('src/main/java/dev/capyio/android/AndroidAudioPeer.java')
-    source file('../capyio-display-android/display-app/src/main/java/dev/capyio/display/app/DisplayPrerequisites.java')
-    source file('../capyio-display-android/display-app/src/main/java/dev/capyio/display/app/DisplayProvisioningProperties.java')
-    source file('../capyio-display-android/display-app/src/main/java/dev/capyio/display/app/DisplayProvisioningBundleInstaller.java')
-    source file('../capyio-display-android/display-app/src/main/java/dev/capyio/display/app/DisplaySocketOwnership.java')
+    source file('src/main/java/dev/capyio/android/PcmLevelMeter.java')
+    source file('src/main/java/dev/capyio/android/MicWarmup.java')
     source file('src/main/java/dev/capyio/android/AndroidCameraCommand.java')
     source file('src/main/java/dev/capyio/android/AndroidHapticsCommand.java')
     source file('src/main/java/dev/capyio/android/AndroidSharingSelection.java')
-    source file('src/main/java/dev/capyio/android/AndroidControlConnectionCycle.java')
-    source file('src/main/java/dev/capyio/android/AndroidPairingImportPlan.java')
     source file('src/main/java/dev/capyio/android/AndroidGamepadUiCommand.java')
     source file('src/main/java/dev/capyio/android/AndroidTouchpadUiFrame.java')
     source file('src/main/java/dev/capyio/android/AndroidUiInputRelease.java')
@@ -265,12 +267,25 @@ tasks.register('compileCapabilityCompositionTest', JavaCompile) {
     source file('src/main/java/dev/capyio/android/GenerationBoundSourceDelivery.java')
     source file('src/main/java/dev/capyio/android/AndroidUiSnapshotJson.java')
     source file('src/main/java/dev/capyio/android/AndroidCoreCatalogJson.java')
+    source file('src/main/java/dev/capyio/android/AndroidDisplayUseModule.java')
+    source file('src/main/java/dev/capyio/android/TouchpadTuning.java')
+    source file('src/main/java/dev/capyio/android/input/AgentProtocol.java')
+    source file('src/main/java/dev/capyio/android/input/KvmGestures.java')
+    source file('src/main/java/dev/capyio/android/input/KvmKeyboard.java')
+    source file('src/main/java/dev/capyio/android/input/AndroidKeys.java')
     source fileTree('src/contractTest/java')
-    classpath = files()
+    // Android key constants are inlined by javac. The tests run on the ordinary JVM.
+    classpath = files(androidComponents.sdkComponents.bootClasspath)
     destinationDirectory = capabilityCompositionOutput
     options.release = 17
     options.incremental = false
     outputs.upToDateWhen { false }
+}
+
+tasks.register('edgeInputContractTest', JavaExec) {
+    dependsOn tasks.named('compileCapabilityCompositionTest')
+    classpath = files(capabilityCompositionOutput)
+    mainClass = 'dev.capyio.android.EdgeInputContractTest'
 }
 
 tasks.register('capabilityCompositionTest', JavaExec) {
@@ -316,10 +331,10 @@ tasks.register('touchpadTransportContractTest', JavaExec) {
     enableAssertions = true
 }
 
-tasks.register('displayPrerequisitesContractTest', JavaExec) {
+tasks.register('displayAvailabilityContractTest', JavaExec) {
     group = 'verification'
     dependsOn tasks.named('compileCapabilityCompositionTest')
     classpath = files(capabilityCompositionOutput)
-    mainClass = 'dev.capyio.android.DisplayPrerequisitesContractTest'
+    mainClass = 'dev.capyio.android.DisplayAvailabilityContractTest'
     enableAssertions = true
 }

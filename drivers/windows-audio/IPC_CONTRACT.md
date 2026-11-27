@@ -20,9 +20,12 @@ a direct driver ring remains a fallback.
 
 ## 3. Render ring v1
 
-The elevated lab Broker creates `Global\\CapyIO.RenderRing.v1` before Windows opens a render
-stream. The post-mix MFX APO opens it during `LockForProcess`; it never creates, opens or
-maps objects from `APOProcess`. Both sides require 48,000 Hz, stereo,
+The elevated lab Broker creates `Global\\CapyIO.RenderRing.v1` when starting the
+render worker. The post-mix MFX APO attempts attachment during `LockForProcess`.
+ADR 1517 adds a non-realtime 250 ms timer for a missing mapping. A complete
+attachment is published atomically and timer callbacks are drained on unlock.
+The APO never creates, opens or maps objects from `APOProcess`.
+Both sides require 48,000 Hz, stereo,
 interleaved IEEE float32 little-endian input. A format mismatch leaves the APO
 detached.
 
@@ -155,3 +158,15 @@ Broker. A production ABI still needs an authenticated setup/control channel,
 least-privilege service identity, wake-up strategy, format renegotiation and
 compatibility policy. Buffered/direct IOCTL or a driver-owned section remains
 a fallback, not the default.
+
+## Wave 5A capture engine formats
+
+The Broker publishes the existing 48 kHz mono float32 capture mapping. The
+SystemCapturePin selects 48 kHz for DEFAULT, SPEECH, COMMUNICATIONS and
+FAR_FIELD_SPEECH. Its supported mode list omits RAW. In LockForProcess, the
+capture Mode Effect configures its output for 16, 24, 44.1 or 48 kHz float32.
+APOProcess uses bounded linear interpolation for non-unity steps and
+duplicates mono into both output channels for stereo. A ring underrun
+zero-fills unavailable source frames. The mapping layout and counters retain
+their existing IPC version.
+[ADR 1612](../../docs/adr/1612-microphone-modes-audio-anti-jitter-and-ergonomic-hub.md)

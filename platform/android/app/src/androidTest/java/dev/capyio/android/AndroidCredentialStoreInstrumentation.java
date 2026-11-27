@@ -26,6 +26,7 @@ public final class AndroidCredentialStoreInstrumentation extends Instrumentation
     public void onStart() {
         Bundle result = new Bundle();
         try {
+            meshIdentityAndMigration();
             pairingDirectoryRoundTripAndFailClosedRecovery();
             roundTripReplacementTamperAndRemoval();
             boundsAndClosedHandleShape();
@@ -38,13 +39,52 @@ public final class AndroidCredentialStoreInstrumentation extends Instrumentation
         }
     }
 
+    private void meshIdentityAndMigration() throws Exception {
+        File root = Files.createTempDirectory(getTargetContext().getNoBackupFilesDir().toPath(), "mesh-test-").toFile();
+        android.content.Context context = new android.content.ContextWrapper(getTargetContext()) {
+            @Override public File getNoBackupFilesDir() { return root; }
+        };
+        String id = java.util.UUID.randomUUID().toString();
+        String alias = "capyio-node-v2-" + id;
+        java.security.KeyStore ks = java.security.KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        try {
+            AndroidCredentialStore.Identity first = AndroidCredentialStore.identity(context, id);
+            AndroidCredentialStore.Identity again = AndroidCredentialStore.identity(context, id);
+            require(Arrays.equals(first.chain, again.chain), "v2 public chain changed on reload");
+            require(ks.getKey(alias, null).getEncoded() == null, "v2 key must be non-exportable");
+            byte[] challenge = new byte[32];
+            new java.security.SecureRandom().nextBytes(challenge);
+            java.security.Signature verifier = java.security.Signature.getInstance("SHA256withECDSA");
+            verifier.initVerify(ks.getCertificate(alias));
+            verifier.update(challenge);
+            require(verifier.verify(again.sign(challenge)), "reloaded operational signature invalid");
+            AndroidPairingDirectoryStore store = new AndroidPairingDirectoryStore(context, id);
+            File legacy = new File(root, "pairing/peers-v1.json");
+            Files.createDirectories(legacy.getParentFile().toPath());
+            Files.write(legacy.toPath(), "{\"schemaVersion\":1,\"peers\":[]}".getBytes(StandardCharsets.UTF_8));
+            try { store.load(); throw new AssertionError("expected RePairRequired"); }
+            catch (java.io.IOException e) { requireEquals("RePairRequired", e.getMessage()); }
+            store.reset();
+            require(legacy.isFile(), "legacy directory must survive reset");
+            org.json.JSONObject dir = new org.json.JSONObject(new String(store.load(), StandardCharsets.UTF_8));
+            require(dir.getInt("schemaVersion") == 2 && dir.getJSONArray("peers").length() == 0, "v2 reset imported trust");
+            ks.deleteEntry(alias);
+            try { AndroidCredentialStore.identity(context, id); throw new AssertionError("missing operational alias was replaced"); }
+            catch (java.security.GeneralSecurityException expected) { require(!ks.containsAlias(alias), "missing alias regenerated"); }
+        } finally {
+            if (ks.containsAlias(alias)) ks.deleteEntry(alias);
+            deleteRecursively(root);
+        }
+    }
+
     private void pairingDirectoryRoundTripAndFailClosedRecovery() throws Exception {
         String localNodeId = "a0000000-0000-4000-8000-000000000001";
         File root = new File(getTargetContext().getNoBackupFilesDir(), "pairing-store-test-1451");
         deleteRecursively(root);
         try {
-            AndroidPairingDirectoryStore store =
-                    new AndroidPairingDirectoryStore(root, localNodeId);
+            LegacyPairingDirectoryStore store =
+                    new LegacyPairingDirectoryStore(root, localNodeId);
             byte[] empty = store.load();
             requireEquals("{\"schemaVersion\":1,\"peers\":[]}",
                     new String(empty, StandardCharsets.UTF_8));

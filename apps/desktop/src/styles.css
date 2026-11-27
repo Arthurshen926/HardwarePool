@@ -1397,3 +1397,11 @@ button:disabled {
 .gamepad-fullscreen { position: fixed; inset: 0; z-index: 100; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: #11231c; color: #eefbf5; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 .gamepad-fullscreen__bar { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; gap: 16px; padding: 6px 16px; font-size: 13px; }
 .gamepad-fullscreen__bar .ghost-button { min-height: 40px; padding: 6px 16px; color: #eefbf5; background: #25483a; border-color: #577568; }
+.hub-fullscreen { position: fixed; z-index: 90; inset: 0; height: 100dvh; overflow: auto; display: flex; flex-direction: column;
+  gap: 12px; padding: max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left)); color: #e9f7ee; background: #12241d; }
+.hub-fullscreen > header, .hub-input-controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.hub-fullscreen > header h1, .hub-input-controls p { font-size: 16px; margin: 0; }
+.hub-fullscreen > header button, .hub-input-controls button { min-height: 44px; color: #f4fff8; background: #28483b; border-color: #537568; }
+.hub-fullscreen .info-panel { color: var(--ink); }
+.hub-fullscreen--gamepad { overflow: hidden; gap: 5px; }

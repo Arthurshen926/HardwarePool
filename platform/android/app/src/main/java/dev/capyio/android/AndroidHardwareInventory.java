@@ -5,7 +5,9 @@ import android.content.pm.PackageManager;
 import android.hardware.Sensor;
 import android.hardware.SensorManager;
 import android.media.AudioManager;
+import android.os.Build;
 import android.os.Vibrator;
+import android.os.VibratorManager;
 
 import dev.capyio.android.contract.HardwarePresence;
 
@@ -39,7 +41,7 @@ final class AndroidHardwareInventory {
         PackageManager packages = context.getPackageManager();
         SensorManager sensors = context.getSystemService(SensorManager.class);
         AudioManager audio = context.getSystemService(AudioManager.class);
-        Vibrator vibrator = context.getSystemService(Vibrator.class);
+        Vibrator vibrator = defaultVibrator(context);
         return new AndroidHardwareInventory(
                 probe(() -> packages.hasSystemFeature(PackageManager.FEATURE_MICROPHONE)),
                 probe(() -> audio != null
@@ -50,6 +52,14 @@ final class AndroidHardwareInventory {
                         && sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null),
                 probe(() -> packages.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)),
                 probe(() -> vibrator != null && vibrator.hasVibrator()));
+    }
+
+    static Vibrator defaultVibrator(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            VibratorManager manager = context.getSystemService(VibratorManager.class);
+            if (manager != null) return manager.getDefaultVibrator();
+        }
+        return context.getSystemService(Vibrator.class);
     }
 
     HardwarePresence microphonePresence() {

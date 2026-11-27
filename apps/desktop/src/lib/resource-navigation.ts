@@ -1,7 +1,7 @@
 import type { UiCapability, UiNode, UiQuickAction } from "./types";
 
 export type HomeView = "local" | "remote" | "settings";
-export type ResourceView = HomeView | "quick" | "capability" | "workspace" | "controller" | "touchpad" | "display" | "imu" | "audio-settings";
+export type ResourceView = HomeView | "quick" | "capability" | "workspace" | "controller" | "touchpad" | "display" | "imu" | "audio-settings" | "readiness";
 
 export interface ResourceLocation { view: ResourceView; actionId: string | null }
 export interface ResourceNavigation { current: ResourceLocation; home: HomeView; history: ResourceLocation[] }
@@ -30,7 +30,7 @@ export function isHomeView(value: unknown): value is HomeView {
 export function initialResourceView(requested: string | null, saved: string | null): ResourceView {
   if (isHomeView(requested)) return requested;
   // Android's existing launcher URL is an alias, so a saved home can take precedence.
-  if (requested === "workspace" || requested === "controller" || requested === "touchpad" || requested === "display" || requested === "imu") return requested;
+  if (requested === "workspace" || requested === "controller" || requested === "touchpad" || requested === "display" || requested === "imu" || requested === 'readiness') return requested;
   if (isHomeView(saved)) return saved;
   return requested === "quick" ? "local" : "remote";
 }
@@ -38,6 +38,9 @@ export function initialResourceView(requested: string | null, saved: string | nu
 export function resourceActions(actions: UiQuickAction[], view: HomeView): UiQuickAction[] {
   if (view === "settings") return [];
   return actions.filter((action) => {
+    // Compatibility actions remain in Workspace; keep a running one reachable for Stop.
+    if (['capyio.quick-action.remote-speaker', 'capyio.quick-action.remote-microphone'].includes(action.id)
+      && ['idle', 'stopped', 'blocked', 'failed'].includes(action.status)) return false;
     // Keep an already running diagnostic reachable for Stop; ordinary use belongs
     // to the system-camera action. The full action remains in the diagnostic view.
     if (action.id === 'capyio.quick-action.android-camera-receiver'

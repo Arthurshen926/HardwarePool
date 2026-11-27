@@ -12,8 +12,41 @@ Producer::~Producer() noexcept
 bool Producer::Attach(std::uint32_t sample_rate, std::uint32_t channels) noexcept
 {
     Detach();
+    sample_rate_ = sample_rate;
+    channels_ = channels;
+    if (TryAttach())
+    {
+        return true;
+    }
+    retry_timer_ = CreateThreadpoolTimer(RetryAttach, this, nullptr);
+    if (retry_timer_ != nullptr)
+    {
+        // Retry outside APOProcess. A negative due time is relative, in 100 ns.
+        LARGE_INTEGER delay;
+        delay.QuadPart = -2'500'000;
+        FILETIME due = {delay.LowPart, static_cast<DWORD>(delay.HighPart)};
+        SetThreadpoolTimer(retry_timer_, &due, 250, 0);
+    }
+    return false;
+}
 
-    mapping_ = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, kMappingName);
+void CALLBACK Producer::RetryAttach(PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER) noexcept
+{
+    auto* self = static_cast<Producer*>(context);
+    if (!TryAcquireSRWLockExclusive(&self->attach_lock_))
+    {
+        return;
+    }
+    if (self->published_header_.load(std::memory_order_acquire) == nullptr)
+    {
+        self->TryAttach();
+    }
+    ReleaseSRWLockExclusive(&self->attach_lock_);
+}
+
+bool Producer::TryAttach() noexcept
+{
+    mapping_ = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, mapping_name_);
     if (mapping_ == nullptr)
     {
         return false;
@@ -29,24 +62,40 @@ bool Producer::Attach(std::uint32_t sample_rate, std::uint32_t channels) noexcep
 
     header_ = reinterpret_cast<Header*>(view_);
     InterlockedIncrement64(&header_->attach_attempts);
-    InterlockedExchange(&header_->last_sample_rate, static_cast<LONG>(sample_rate));
-    InterlockedExchange(&header_->last_channels, static_cast<LONG>(channels));
+    InterlockedExchange(&header_->last_sample_rate, static_cast<LONG>(sample_rate_));
+    InterlockedExchange(&header_->last_channels, static_cast<LONG>(channels_));
     InterlockedExchange(&header_->last_stage, 1);
     InterlockedExchange(&header_->last_error, ERROR_SUCCESS);
-    if (!Validate(sample_rate, channels))
+    if (!Validate(sample_rate_, channels_))
     {
         InterlockedExchange(&header_->last_stage, 2);
         InterlockedExchange(&header_->last_error, ERROR_INVALID_DATA);
-        Detach();
+        ReleaseMapping();
         return false;
     }
 
     InterlockedIncrement64(&header_->attach_successes);
     InterlockedExchange(&header_->last_stage, 3);
+    published_header_.store(header_, std::memory_order_release);
     return true;
 }
 
 void Producer::Detach() noexcept
+{
+    // UnlockForProcess runs after APOProcess has quiesced. Drain the non-realtime
+    // attach callback before freeing anything it can publish or access.
+    if (retry_timer_ != nullptr)
+    {
+        SetThreadpoolTimer(retry_timer_, nullptr, 0, 0);
+        WaitForThreadpoolTimerCallbacks(retry_timer_, TRUE);
+        CloseThreadpoolTimer(retry_timer_);
+        retry_timer_ = nullptr;
+    }
+    published_header_.store(nullptr, std::memory_order_release);
+    ReleaseMapping();
+}
+
+void Producer::ReleaseMapping() noexcept
 {
     header_ = nullptr;
     if (view_ != nullptr)
@@ -94,6 +143,10 @@ void Producer::TryWrite(
     std::uint32_t channels,
     LONG gain_million) noexcept
 {
+    if (published_header_.load(std::memory_order_acquire) == nullptr)
+    {
+        return;
+    }
     if (header_ == nullptr || samples == nullptr || channels != header_->channels || frame_count == 0)
     {
         return;

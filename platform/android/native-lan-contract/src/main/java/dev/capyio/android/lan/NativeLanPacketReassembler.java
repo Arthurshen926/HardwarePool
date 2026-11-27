@@ -6,10 +6,11 @@ import java.util.TreeMap;
 
 /** Bounded worker-thread reassembly for one pre-bound native audio Route. */
 public final class NativeLanPacketReassembler {
-    public static final int MAX_INFLIGHT_PACKETS = 8;
+    public static final int MAX_INFLIGHT_PACKETS = 24;
 
     private final NativeLanPacketCodec.Binding binding;
     private final int inflightCapacity;
+    private final int maxPartialPayloadBytes;
     private final TreeMap<Long, PartialPacket> partial =
             new TreeMap<>(Long::compareUnsigned);
 
@@ -23,11 +24,22 @@ public final class NativeLanPacketReassembler {
     public NativeLanPacketReassembler(
             NativeLanPacketCodec.Binding binding,
             int inflightCapacity) {
+        this(binding, inflightCapacity, NativeLanPacketCodec.MAX_PACKET_PAYLOAD_BYTES);
+    }
+
+    public NativeLanPacketReassembler(
+            NativeLanPacketCodec.Binding binding,
+            int inflightCapacity,
+            int maxPartialPayloadBytes) {
         this.binding = Objects.requireNonNull(binding, "binding");
         if (inflightCapacity < 1 || inflightCapacity > MAX_INFLIGHT_PACKETS) {
-            throw new IllegalArgumentException("in-flight capacity outside 1..=8");
+            throw new IllegalArgumentException("in-flight capacity outside 1..=24");
+        }
+        if (maxPartialPayloadBytes < 1 || maxPartialPayloadBytes > NativeLanPacketCodec.MAX_PACKET_PAYLOAD_BYTES) {
+            throw new IllegalArgumentException("partial payload capacity outside native LAN bound");
         }
         this.inflightCapacity = inflightCapacity;
+        this.maxPartialPayloadBytes = maxPartialPayloadBytes;
     }
 
     public synchronized Outcome accept(NativeLanPacketCodec.Fragment fragment) {
@@ -35,6 +47,11 @@ public final class NativeLanPacketReassembler {
         if (!fragment.matches(binding)) {
             wrongBindingFragments = saturatingIncrement(wrongBindingFragments);
             return Outcome.of(Kind.WRONG_BINDING, null);
+        }
+
+        if (fragment.totalPayloadBytes > maxPartialPayloadBytes) {
+            malformedFragments = saturatingIncrement(malformedFragments);
+            return Outcome.of(Kind.MALFORMED, null);
         }
 
         PartialPacket packet = partial.get(fragment.sequence);
@@ -88,7 +105,8 @@ public final class NativeLanPacketReassembler {
                 packet.firstSampleIndex,
                 packet.sampleCount,
                 packet.discontinuity,
-                packet.payload);
+                packet.payload,
+                System.nanoTime() / 1000L);
         completedPackets = saturatingIncrement(completedPackets);
         return Outcome.of(Kind.COMPLETE, complete);
     }

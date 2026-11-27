@@ -155,6 +155,7 @@ mod tests {
 
     fn test_config() -> AvcConfig {
         AvcConfig {
+            hevc: false,
             width: 1280,
             height: 720,
             frames_per_second: 30,

@@ -12,7 +12,9 @@ use std::{
 
 use capyio_control_credentials::ControlCredentialBundle;
 use capyio_core::NodeId;
-use capyio_pairing::{CredentialHandle, MAX_PAIRED_DIRECTORY_JSON_BYTES, PairedPeerDirectory};
+use capyio_pairing::{
+    CredentialHandle, LegacyPairedPeerDirectory, MAX_PAIRED_DIRECTORY_JSON_BYTES,
+};
 use capyio_windows_credential_protection::{
     self as protection, MAX_CREDENTIAL_BUNDLE_BYTES, MAX_PROTECTED_CREDENTIAL_BYTES,
 };
@@ -24,13 +26,27 @@ const CREDENTIAL_DIRECTORY: &str = "credentials-v1";
 const HANDLE_PREFIX: &str = "windows-dpapi:";
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Debug)]
+mod enrollment;
+mod mesh;
+
+#[derive(Clone)]
 pub struct WindowsPairingStore {
+    mesh_identity: Option<std::sync::Arc<capyio_control_credentials::NodeIdentityV2>>,
     root: PathBuf,
     local_node_id: NodeId,
 }
 
 impl WindowsPairingStore {
+    pub fn workstation_settings(&self) -> Result<Option<Vec<u8>>, PairingStoreError> {
+        read_bounded_optional(&self.root.join("workstation-v2.json"), 1024 * 1024)
+    }
+    pub fn save_workstation_settings(&self, bytes: &[u8]) -> Result<(), PairingStoreError> {
+        if bytes.len() > 1024 * 1024 {
+            return Err(PairingStoreError::InvalidStoreIdentity);
+        }
+        atomic_write(&self.root.join("workstation-v2.json"), bytes)
+    }
+
     /// The current process's selected store location, for non-secret UI diagnostics.
     pub fn directory_path(&self) -> &Path {
         &self.root
@@ -52,28 +68,39 @@ impl WindowsPairingStore {
             root.push(component);
         }
         Ok(Self {
+            mesh_identity: None,
             root,
             local_node_id,
         })
     }
 
-    pub fn load_directory(&self) -> Result<PairedPeerDirectory, PairingStoreError> {
+    pub fn load_directory(&self) -> Result<LegacyPairedPeerDirectory, PairingStoreError> {
+        if self.mesh_identity.is_some() {
+            let mut view = LegacyPairedPeerDirectory::new(self.local_node_id)?;
+            for p in self.load_v2()?.peers() {
+                view.add(mesh::project(p)?)?;
+            }
+            return Ok(view);
+        }
         let path = self.root.join(DIRECTORY_FILE);
         let Some(bytes) = read_bounded_optional(&path, MAX_PAIRED_DIRECTORY_JSON_BYTES)? else {
-            return PairedPeerDirectory::new(self.local_node_id).map_err(Into::into);
+            return LegacyPairedPeerDirectory::new(self.local_node_id).map_err(Into::into);
         };
-        PairedPeerDirectory::decode_json(self.local_node_id, &bytes).map_err(Into::into)
+        LegacyPairedPeerDirectory::decode_json(self.local_node_id, &bytes).map_err(Into::into)
     }
 
     /// Commits only non-secret metadata. Callers must successfully put every
     /// newly referenced credential before this final directory commit.
     pub fn commit_directory(
         &self,
-        directory: &PairedPeerDirectory,
+        directory: &LegacyPairedPeerDirectory,
     ) -> Result<(), PairingStoreError> {
+        if self.mesh_identity.is_some() {
+            return Err(PairingStoreError::InvalidStoreIdentity);
+        }
         let bytes = directory.encode_json()?;
         // Re-decode against this owner before any filesystem mutation.
-        PairedPeerDirectory::decode_json(self.local_node_id, &bytes)?;
+        LegacyPairedPeerDirectory::decode_json(self.local_node_id, &bytes)?;
         atomic_write(&self.root.join(DIRECTORY_FILE), &bytes)
     }
 
@@ -82,6 +109,9 @@ impl WindowsPairingStore {
         handle: &CredentialHandle,
         plaintext: &[u8],
     ) -> Result<(), PairingStoreError> {
+        if self.mesh_identity.is_some() {
+            return Err(PairingStoreError::InvalidStoreIdentity);
+        }
         if plaintext.is_empty() || plaintext.len() > MAX_CREDENTIAL_BUNDLE_BYTES {
             return Err(PairingStoreError::CredentialSize);
         }
@@ -111,6 +141,21 @@ impl WindowsPairingStore {
         &self,
         handle: &CredentialHandle,
     ) -> Result<ControlCredentialBundle, PairingStoreError> {
+        if let Some(identity) = &self.mesh_identity {
+            let id = handle
+                .as_str()
+                .strip_prefix("mesh-v2:")
+                .and_then(|s| s.parse().ok())
+                .ok_or(PairingStoreError::UnsupportedCredentialHandle)?;
+            let dir = self.load_v2()?;
+            let peer = dir
+                .peer(id)
+                .filter(|p| p.active())
+                .ok_or(PairingStoreError::CredentialNotFound)?;
+            return identity
+                .bundle_for(&self.issuer(peer.issuer_ref)?)
+                .map_err(PairingStoreError::IdentityUnavailable);
+        }
         let mut plaintext = self.load_credential(handle)?;
         let result = ControlCredentialBundle::decode(&plaintext).map_err(Into::into);
         plaintext.fill(0);
@@ -269,6 +314,8 @@ fn platform_replace(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[derive(Debug, Error)]
 pub enum PairingStoreError {
+    #[error("IdentityUnavailable: {0}")]
+    IdentityUnavailable(String),
     #[error("LOCALAPPDATA is unavailable")]
     LocalAppDataUnavailable,
     #[error("pairing store identity is invalid")]

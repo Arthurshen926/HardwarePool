@@ -86,8 +86,8 @@ pub use worker::{
 };
 #[cfg(windows)]
 pub use worker::{
-    WindowsSyntheticTouchpadSinkFactory, WindowsVhfPrecisionTouchpadSinkFactory,
-    WindowsVhfTouchpadSinkFactory,
+    TapDragButtonLatch, WindowsSyntheticTouchpadSinkFactory,
+    WindowsVhfPrecisionTouchpadSinkFactory, WindowsVhfTouchpadSinkFactory,
 };
 
 use std::{error::Error, fmt};

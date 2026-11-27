@@ -32,7 +32,7 @@ import io.capyio.camera.contract.EncodedAvcAccessUnit;
 import io.capyio.camera.contract.FrameObservation;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Comparator;
+import android.util.Range;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Executor;
@@ -55,8 +55,7 @@ final class Camera2Session implements AutoCloseable {
         void onClosed();
     }
 
-    private static final int MAX_WIDTH = 1280;
-    private static final int MAX_HEIGHT = 720;
+    private Range<Integer> captureFpsRange;
 
     private final Context context;
     private final TextureView preview;
@@ -70,11 +69,22 @@ final class Camera2Session implements AutoCloseable {
     private HandlerThread cameraThread;
     private Handler cameraHandler;
     private CameraDevice cameraDevice;
+    private CameraFrameNormalizer normalizer;
+    private String activeId;
+    private Lens previousLens;
+    private Range<Integer> previousFps;
+    private long deviceGeneration;
+    private boolean torch, focusLock, exposureLock;
+    private int zoomMilli = 1000;
+    private CaptureRequest.Builder repeating;
+    private java.util.function.BiConsumer<Boolean,Integer> pendingLens;
+
     private CameraCaptureSession captureSession;
     private MediaCodecSurfaceEncoder encoder;
     private LoopbackAvcSender sender;
     private Surface previewSurface;
     private Size captureSize;
+    private Size previousCaptureSize;
     private boolean closed;
     private boolean closeNotified;
     private long sequence;
@@ -152,10 +162,12 @@ final class Camera2Session implements AutoCloseable {
 
         CameraManager manager = context.getSystemService(CameraManager.class);
         Selection selection = selectCamera(manager, preferredFacing, preferredSource);
+        activeId = selection.cameraId();
         sensorOrientationDegrees = selection.sensorOrientationDegrees();
         lensFacing = selection.lensFacing();
         sourceKey = selection.sourceKey();
         targetZoomRatio = selection.targetZoomRatio();
+        captureFpsRange = selection.fpsRange();
 
         TextureView currentPreview = preview;
         if (currentPreview != null) {
@@ -169,7 +181,9 @@ final class Camera2Session implements AutoCloseable {
         }
         captureSize = selection.size();
         AvcEncoderConfig encoderConfig =
-                configForSize(selection.size(), qualityPreset, sensorOrientationDegrees);
+                configForSize(selection.size(), captureFpsRange.getUpper(), qualityPreset, 0,
+                        routeBinding != null && routeBinding.hevc && MediaCodecSurfaceEncoder.hardwareEncoder(
+                                selection.size().getWidth(), selection.size().getHeight(), captureFpsRange.getUpper(), true) != null);
         LoopbackAvcSender createdSender = new LoopbackAvcSender(
                 transportEndpoint,
                 encoderConfig,
@@ -178,12 +192,15 @@ final class Camera2Session implements AutoCloseable {
         MediaCodecSurfaceEncoder createdEncoder = new MediaCodecSurfaceEncoder(encoderConfig);
         try {
             createdEncoder.start();
+            normalizer = new CameraFrameNormalizer(createdEncoder.inputSurface(), selection.size().getWidth(), selection.size().getHeight(), sensorOrientationDegrees);
         } catch (IOException | RuntimeException error) {
             createdSender.close();
+            createdEncoder.close();
             throw error;
         }
         synchronized (lock) {
             if (closed) {
+                normalizer.close();
                 createdEncoder.close();
                 createdSender.close();
                 return;
@@ -192,14 +209,17 @@ final class Camera2Session implements AutoCloseable {
             sender = createdSender;
         }
 
-        manager.openCamera(selection.cameraId(), executor(), deviceCallback);
+        openDevice(manager);
     }
 
-    private final CameraDevice.StateCallback deviceCallback = new CameraDevice.StateCallback() {
+    @android.annotation.SuppressLint("MissingPermission")
+    private void openDevice(CameraManager manager) throws CameraAccessException {
+        long attempt = ++deviceGeneration;
+        manager.openCamera(activeId, executor(), new CameraDevice.StateCallback() {
         @Override
         public void onOpened(CameraDevice device) {
             synchronized (lock) {
-                if (closed) {
+                if (closed || attempt != deviceGeneration) {
                     device.close();
                     return;
                 }
@@ -211,15 +231,47 @@ final class Camera2Session implements AutoCloseable {
         @Override
         public void onDisconnected(CameraDevice device) {
             device.close();
-            fail("Camera2 device disconnected");
+            if (attempt == deviceGeneration && !closed) recoverLens("Camera2 device disconnected");
         }
 
         @Override
         public void onError(CameraDevice device, int error) {
             device.close();
-            fail("Camera2 device error " + error);
+            if (attempt == deviceGeneration && !closed) recoverLens("Camera2 device error " + error);
         }
-    };
+    });
+    }
+
+    private void recoverLens(String reason) {
+        if (previousCaptureSize != null && cameraDevice != null) {
+            captureSize = previousCaptureSize;
+            previousCaptureSize = null;
+            if (pendingLens != null) { pendingLens.accept(false, 1000); pendingLens = null; }
+            normalizer.setCaptureSize(captureSize.getWidth(), captureSize.getHeight());
+            configureSession(cameraDevice);
+            return;
+        }
+        Lens fallback = previousLens;
+        previousLens = null;
+        if (fallback == null) { fail(reason); return; }
+        ++deviceGeneration;
+        if (pendingLens != null) { pendingLens.accept(false, 1000); pendingLens = null; }
+        if (captureSession != null) { captureSession.close(); captureSession = null; }
+        if (cameraDevice != null) { cameraDevice.close(); cameraDevice = null; }
+        activeId = fallback.logical();
+        targetZoomRatio = fallback.zoom();
+        sensorOrientationDegrees = fallback.orientation();
+        normalizer.setOrientation(sensorOrientationDegrees);
+        captureFpsRange = previousFps;
+        sourceKey = activeId;
+        CameraManager manager = context.getSystemService(CameraManager.class);
+        try {
+            lensFacing = mapFacing(manager.getCameraCharacteristics(activeId).get(CameraCharacteristics.LENS_FACING));
+            openDevice(manager);
+        } catch (CameraAccessException | RuntimeException error) {
+            fail(reason + ": original camera unavailable");
+        }
+    }
 
     private void configureSession(CameraDevice device) {
         MediaCodecSurfaceEncoder currentEncoder;
@@ -233,11 +285,12 @@ final class Camera2Session implements AutoCloseable {
         }
 
         try {
-            Surface encoded = currentEncoder.inputSurface();
+            Surface encoded = normalizer.input();
             List<OutputConfiguration> outputs = new ArrayList<>(2);
             OutputConfiguration encoderOutput = new OutputConfiguration(encoded);
             if (display != null) {
-                outputs.add(new OutputConfiguration(display));
+                OutputConfiguration previewOutput = new OutputConfiguration(display);
+                outputs.add(previewOutput);
             }
             outputs.add(encoderOutput);
             SessionConfiguration configuration = new SessionConfiguration(
@@ -247,7 +300,7 @@ final class Camera2Session implements AutoCloseable {
                     sessionCallback);
             device.createCaptureSession(configuration);
         } catch (CameraAccessException | RuntimeException error) {
-            fail("Unable to configure Camera2: " + error.getClass().getSimpleName());
+            recoverLens("Unable to configure Camera2: " + error.getClass().getSimpleName());
         }
     }
 
@@ -260,7 +313,7 @@ final class Camera2Session implements AutoCloseable {
                     Surface display;
                     Size size;
                     synchronized (lock) {
-                        if (closed) {
+                        if (closed || session.getDevice() != cameraDevice) {
                             session.close();
                             return;
                         }
@@ -276,34 +329,203 @@ final class Camera2Session implements AutoCloseable {
                     }
 
                     try {
-                        Surface encoded = currentEncoder.inputSurface();
+                        Surface encoded = normalizer.input();
                         CaptureRequest.Builder request =
-                                device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                                device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
                         if (display != null) {
                             request.addTarget(display);
                         }
                         request.addTarget(encoded);
+                        request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, captureFpsRange);
                         Float selectedZoomRatio = targetZoomRatio;
                         if (selectedZoomRatio != null && Build.VERSION.SDK_INT >= 30) {
                             request.set(CaptureRequest.CONTROL_ZOOM_RATIO, selectedZoomRatio);
                         }
-                        session.setRepeatingRequest(request.build(), captureCallback, cameraHandler);
+                        repeating = request;
+                        applyRepeating();
                         synchronized (lock) {
                             lastEncodedProgressMillis = SystemClock.elapsedRealtime();
                         }
                         scheduleProgressWatchdog();
                         listener.onStarted(size, lensFacing, sourceKey);
                     } catch (CameraAccessException | RuntimeException error) {
-                        fail("Unable to start Camera2 stream: " + error.getClass().getSimpleName());
+                        recoverLens("Unable to start Camera2 stream: " + error.getClass().getSimpleName());
                     }
                 }
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession session) {
                     session.close();
-                    fail("Camera2 session configuration failed");
+                    if (session.getDevice() == cameraDevice && !closed) recoverLens("Camera2 session configuration failed");
                 }
             };
+
+    void control(String stream, long epoch, int kind, int value, java.util.function.BiConsumer<Boolean,Integer> reply) {
+        Handler handler;
+        synchronized (lock) {handler = cameraHandler;}
+        if (handler == null || !handler.post(() -> {
+            int max = 1000;
+            try {
+                if (closed || cameraDevice == null || repeating == null || captureSession == null ||
+                        routeBinding == null || !routeBinding.isLive() || epoch != routeBinding.epoch() ||
+                        !stream.equals(routeBinding.streamId().toString())) {
+                    reply.accept(false,max); return;
+                }
+                max = maximumZoom();
+                CameraManager manager = context.getSystemService(CameraManager.class);
+                CameraCharacteristics info = manager.getCameraCharacteristics(activeId);
+                switch(kind) {
+                    case 1 -> { if (switchLens(manager, value, reply)) return; }
+                    case 2 -> normalizer.rotate(value);
+                    case 3 -> normalizer.mirror(value == 1);
+                    case 4 -> {
+                        if(value<1000 || value>max) {reply.accept(false,max);return;}
+                        zoomMilli=value; applyRepeating();
+                    }
+                    case 5 -> {
+                        if(value==1 && !Boolean.TRUE.equals(info.get(CameraCharacteristics.FLASH_INFO_AVAILABLE))) {reply.accept(false,max);return;}
+                        torch=value==1; applyRepeating();
+                    }
+                    case 6 -> {
+                        int[] modes=info.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+                        if(value==1 && (modes==null || java.util.Arrays.stream(modes).noneMatch(v->v==CaptureRequest.CONTROL_AF_MODE_AUTO))) {reply.accept(false,max);return;}
+                        focusLock=value==1; applyRepeating();
+                        repeating.set(CaptureRequest.CONTROL_AF_TRIGGER,focusLock ? CaptureRequest.CONTROL_AF_TRIGGER_START : CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
+                        try {captureSession.capture(repeating.build(),captureCallback,cameraHandler);}
+                        finally {repeating.set(CaptureRequest.CONTROL_AF_TRIGGER,CaptureRequest.CONTROL_AF_TRIGGER_IDLE);}
+                    }
+                    case 7 -> {
+                        if(value==1 && !Boolean.TRUE.equals(info.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE))) {reply.accept(false,max);return;}
+                        exposureLock=value==1; applyRepeating();
+                    }
+                    case 8 -> { }
+                    case 9 -> {
+                        Size next = switch (value) {
+                            case 720 -> new Size(1280, 720);
+                            case 1080 -> new Size(1920, 1080);
+                            default -> throw new IllegalArgumentException("Invalid capture resolution");
+                        };
+                        if (!next.equals(captureSize)) {
+                            var map = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                            if (pendingLens != null || map == null || !containsSize(map.getOutputSizes(SurfaceTexture.class), next)
+                                    || map.getOutputMinFrameDuration(SurfaceTexture.class, next) > (1000000000L + captureFpsRange.getUpper()-1)/captureFpsRange.getUpper()) {
+                                reply.accept(false, max); return;
+                            }
+                            previousCaptureSize = captureSize;
+                            captureSize = next;
+                            pendingLens = reply;
+                            repeating = null;
+                            captureSession.close();
+                            captureSession = null;
+                            normalizer.setCaptureSize(next.getWidth(), next.getHeight());
+                            configureSession(cameraDevice);
+                            return;
+                        }
+                    }
+                    default -> {reply.accept(false,max);return;}
+                }
+                reply.accept(true, maximumZoom());
+            } catch (CameraAccessException | RuntimeException e) {reply.accept(false,max);}
+        })) reply.accept(false,1000);
+    }
+
+    private int maximumZoom() throws CameraAccessException {
+        CameraCharacteristics c=context.getSystemService(CameraManager.class).getCameraCharacteristics(activeId);
+        Float max=c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
+        if(Build.VERSION.SDK_INT>=30) {
+            Range<Float> ratio=c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+            if (ratio != null) max = ratio.getUpper() / (targetZoomRatio == null ? 1f : targetZoomRatio);
+        }
+        return max==null?1000:Math.max(1000,Math.min(1000000,(int)(max*1000)));
+    }
+
+    private void applyRepeating() throws CameraAccessException {
+        CameraCharacteristics c=context.getSystemService(CameraManager.class).getCameraCharacteristics(activeId);
+        float zoom=zoomMilli/1000f;
+        if(Build.VERSION.SDK_INT>=30 && c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)!=null) {
+            Range<Float> limits = c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+            float base = targetZoomRatio == null ? 1f : targetZoomRatio;
+            repeating.set(CaptureRequest.CONTROL_ZOOM_RATIO, limits.clamp(zoom * base));
+        } else {
+            android.graphics.Rect rect=c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            if(rect!=null) {
+                int dx=(int)(rect.width()*(1-1/zoom)/2), dy=(int)(rect.height()*(1-1/zoom)/2);
+                repeating.set(CaptureRequest.SCALER_CROP_REGION,new android.graphics.Rect(rect.left+dx,rect.top+dy,rect.right-dx,rect.bottom-dy));
+            }
+        }
+        if(Boolean.TRUE.equals(c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE)))
+            repeating.set(CaptureRequest.FLASH_MODE,torch?CaptureRequest.FLASH_MODE_TORCH:CaptureRequest.FLASH_MODE_OFF);
+        if(Boolean.TRUE.equals(c.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE)))
+            repeating.set(CaptureRequest.CONTROL_AE_LOCK,exposureLock);
+        int[] modes=c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        if(focusLock) repeating.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_AUTO);
+        else if(modes!=null && java.util.Arrays.stream(modes).anyMatch(v->v==CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO))
+            repeating.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+        captureSession.setRepeatingRequest(repeating.build(),captureCallback,cameraHandler);
+    }
+
+    private record Lens(String logical, Float zoom, double focal, int orientation) {}
+    private static double equivalentFocal(CameraCharacteristics info) {
+        var sensor = info.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+        float[] focal = info.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+        return sensor == null || focal == null || focal.length == 0 ? 0 : focal[0] * 36.0 / sensor.getWidth();
+    }
+    private boolean switchLens(CameraManager manager,int kind,java.util.function.BiConsumer<Boolean,Integer> reply) throws CameraAccessException {
+        int facing=kind==1?CameraCharacteristics.LENS_FACING_FRONT:CameraCharacteristics.LENS_FACING_BACK;
+        List<Lens> lenses=new ArrayList<>();
+        for(String id: manager.getCameraIdList()) {
+            CameraCharacteristics c=manager.getCameraCharacteristics(id);
+            if(!Integer.valueOf(facing).equals(c.get(CameraCharacteristics.LENS_FACING))) continue;
+            if(kind<=2) { lenses.add(new Lens(id,null,1,normalizeOrientation(c.get(CameraCharacteristics.SENSOR_ORIENTATION))));break; }
+            int orientation = normalizeOrientation(c.get(CameraCharacteristics.SENSOR_ORIENTATION));
+            double main = equivalentFocal(c);
+            if (main > 0) lenses.add(new Lens(id, null, main, orientation));
+            if (main <= 0) continue;
+            if (Build.VERSION.SDK_INT >= 30) {
+            var zoomRange = c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+            if (zoomRange == null) continue;
+            for (String physical : c.getPhysicalCameraIds()) {
+                double focal = equivalentFocal(manager.getCameraCharacteristics(physical));
+                float ratio = (float)(focal / main);
+                if (zoomRange.contains(ratio)) lenses.add(new Lens(id, ratio, focal, orientation));
+            }
+            }
+        }
+        lenses.sort(java.util.Comparator.comparingDouble(Lens::focal));
+        if(lenses.isEmpty()) throw new IllegalArgumentException("Lens unavailable");
+        Lens next=kind==4?lenses.get(lenses.size()-1):lenses.get(0);
+        if((kind==3 && next.focal()>=22) || (kind==4 && next.focal()<40)) throw new IllegalArgumentException("Optical lens unavailable");
+        if (next.logical().equals(activeId)) {
+            targetZoomRatio = next.zoom();
+            zoomMilli = 1000;
+            applyRepeating();
+            return false;
+        }
+        CameraCharacteristics c=manager.getCameraCharacteristics(next.logical());
+        var map=c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        if(map==null || !containsSize(map.getOutputSizes(SurfaceTexture.class),captureSize)
+            || map.getOutputMinFrameDuration(SurfaceTexture.class,captureSize)>(1000000000L+captureFpsRange.getUpper()-1)/captureFpsRange.getUpper())
+            throw new IllegalArgumentException("Lens cannot sustain current capture mode");
+        Range<Integer>[] ranges=manager.getCameraCharacteristics(next.logical()).get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+        Range<Integer> nextRange=null;
+        if(ranges!=null) for(Range<Integer> range:ranges) {
+            if(range.getUpper().equals(captureFpsRange.getUpper()) && (nextRange==null || range.getLower()>nextRange.getLower())) nextRange=range;
+        }
+        if(nextRange==null) throw new IllegalArgumentException("Lens frame rate unavailable");
+        previousLens = new Lens(activeId, targetZoomRatio, 0, sensorOrientationDegrees);
+        previousFps = captureFpsRange;
+        ++deviceGeneration; repeating=null; captureSession.close(); captureSession=null;
+        cameraDevice.close(); cameraDevice=null;
+        activeId=next.logical(); sensorOrientationDegrees=next.orientation();
+        lensFacing=mapFacing(facing); sourceKey=activeId;
+        torch=false;focusLock=false;exposureLock=false;zoomMilli=1000;targetZoomRatio=next.zoom();
+        normalizer.setOrientation(sensorOrientationDegrees); captureFpsRange=nextRange;
+        lastEncodedProgressMillis=SystemClock.elapsedRealtime();
+        pendingLens=reply;
+        try { openDevice(manager); }
+        catch (CameraAccessException | RuntimeException e) { recoverLens("Lens open failed"); }
+        return true;
+    }
 
     private final CameraCaptureSession.CaptureCallback captureCallback =
             new CameraCaptureSession.CaptureCallback() {
@@ -315,11 +537,23 @@ final class Camera2Session implements AutoCloseable {
                     Long timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP);
                     Size size;
                     synchronized (lock) {
+                        if (session != captureSession || closed) return;
                         size = captureSize;
                     }
                     if (timestamp == null || timestamp < 0 || size == null) {
                         fail("Camera2 result is missing a valid sensor timestamp or size");
                         return;
+                    }
+                    if (pendingLens != null) {
+                        try {
+                            pendingLens.accept(true, maximumZoom());
+                            pendingLens = null;
+                            previousLens = null;
+                            previousCaptureSize = null;
+                        } catch (CameraAccessException e) {
+                            recoverLens("Unable to confirm new lens");
+                            return;
+                        }
                     }
                     listener.onFrame(new FrameObservation(
                             size.getWidth(),
@@ -392,6 +626,12 @@ final class Camera2Session implements AutoCloseable {
         }
         long now = SystemClock.elapsedRealtime();
         if (lastProgress >= 0 && CameraProgressWatchdog.isExpired(now, lastProgress)) {
+            if (previousLens != null) {
+                lastEncodedProgressMillis = now;
+                recoverLens("New lens did not start producing frames");
+                scheduleProgressWatchdog();
+                return;
+            }
             synchronized (lock) {
                 if (closed || progressFailureReported) {
                     return;
@@ -488,46 +728,41 @@ final class Camera2Session implements AutoCloseable {
                         java.util.Locale.ROOT,
                         "%.3fx",
                         targetZoomRatioMilli / 1_000.0f);
+        CaptureMode mode = chooseMode(map, codecSizes, previewSizes, streamCharacteristics.get(
+                CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES));
         return new Selection(
                 cameraId,
                 key,
                 targetZoomRatioMilli == null ? null : targetZoomRatioMilli / 1_000.0f,
-                chooseCommonSize(codecSizes, previewSizes),
+                mode.size(), mode.range(),
                 normalizeOrientation(orientation),
                 mapFacing(androidFacing));
     }
 
-    private static Size chooseCommonSize(Size[] codecSizes, Size[] previewSizes) {
-        Comparator<Size> byArea = Comparator.comparingLong(
-                size -> (long) size.getWidth() * size.getHeight());
-        Size bounded = null;
-        Size smallest = null;
-        for (Size size : codecSizes) {
-            if ((size.getWidth() & 1) != 0 || (size.getHeight() & 1) != 0) {
-                continue;
-            }
-            if (!containsSize(previewSizes, size)) {
-                continue;
-            }
-            if (smallest == null || byArea.compare(size, smallest) < 0) {
-                smallest = size;
-            }
-            if (size.getWidth() <= MAX_WIDTH
-                    && size.getHeight() <= MAX_HEIGHT
-                    && (bounded == null || byArea.compare(size, bounded) > 0)) {
-                bounded = size;
+    private record CaptureMode(Size size, Range<Integer> range) {}
+
+    private static CaptureMode chooseMode(android.hardware.camera2.params.StreamConfigurationMap map,
+            Size[] codecSizes, Size[] previewSizes, Range<Integer>[] ranges) {
+        if (ranges == null) throw new IllegalStateException("Camera has no AE frame rate ranges");
+        for (Size size : List.of(new Size(1920, 1080), new Size(1280, 720))) {
+            if (!containsSize(codecSizes, size) || !containsSize(previewSizes, size)) continue;
+            long duration = Math.max(map.getOutputMinFrameDuration(MediaCodec.class, size),
+                    map.getOutputMinFrameDuration(SurfaceTexture.class, size));
+            for (int fps : new int[] {60, 30}) {
+                if (duration > (1_000_000_000L + fps - 1) / fps) continue;
+                Range<Integer> best = null;
+                for (Range<Integer> range : ranges) {
+                    if (range.getUpper() == fps && (best == null || range.getLower() > best.getLower())) best = range;
+                }
+                if (best != null && MediaCodecSurfaceEncoder.hardwareEncoder(size.getWidth(), size.getHeight(), fps, false) != null)
+                    return new CaptureMode(size, best);
             }
         }
-        if (bounded != null) {
-            return bounded;
-        }
-        if (smallest != null) {
-            return smallest;
-        }
-        throw new IllegalStateException("no even shared Camera2/MediaCodec size is available");
+        throw new IllegalStateException("No camera and hardware encoder mode in common");
     }
 
     private static boolean containsSize(Size[] sizes, Size expected) {
+        if (sizes == null) return false;
         for (Size size : sizes) {
             if (size.equals(expected)) {
                 return true;
@@ -537,15 +772,16 @@ final class Camera2Session implements AutoCloseable {
     }
 
     private static AvcEncoderConfig configForSize(
-            Size size, AvcQualityPreset qualityPreset, int clockwiseRotationDegrees) {
+            Size size, int fps, AvcQualityPreset qualityPreset, int clockwiseRotationDegrees, boolean hevc) {
         return new AvcEncoderConfig(
                 size.getWidth(),
                 size.getHeight(),
-                30,
-                qualityPreset.bitrateForDimensions(size.getWidth(), size.getHeight()),
+                fps,
+                Math.min(AvcEncoderConfig.MAX_BITRATE_BITS_PER_SECOND,
+                        qualityPreset.bitrateForDimensions(size.getWidth(), size.getHeight()) * fps / 30),
                 clockwiseRotationDegrees,
                 1,
-                2);
+                2, hevc);
     }
 
     private static int normalizeOrientation(Integer orientation) {
@@ -617,6 +853,7 @@ final class Camera2Session implements AutoCloseable {
         if (device != null) {
             device.close();
         }
+        if (normalizer != null) normalizer.close();
         if (currentEncoder != null) {
             currentEncoder.close();
         }
@@ -650,6 +887,7 @@ final class Camera2Session implements AutoCloseable {
             String sourceKey,
             Float targetZoomRatio,
             Size size,
+            Range<Integer> fpsRange,
             int sensorOrientationDegrees,
             FrameObservation.LensFacing lensFacing) {}
 }

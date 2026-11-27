@@ -216,4 +216,60 @@ std::uint32_t Consumer::TryRead(float* output, std::uint32_t frame_count) noexce
     }
     return copied;
 }
+void OutputAdapter::Reset(std::uint32_t sample_rate, std::uint32_t channels) noexcept
+{
+    rate_ = sample_rate;
+    channels_ = channels;
+    phase_ = 0;
+    has_history_ = false;
+    history_valid_ = false;
+    history_ = 0;
+}
+
+bool OutputAdapter::Read(Consumer& ring, float* output, std::uint32_t frame_count) noexcept
+{
+    constexpr std::uint32_t block_size = 64;
+    // The largest step is 3:1. At most one sample overlaps the next block.
+    float mono[3 * block_size + 1];
+    bool valid = false;
+    while (frame_count != 0)
+    {
+        const auto frames = frame_count < block_size ? frame_count : block_size;
+        const auto last = phase_ + (frames - 1) * kSampleRate;
+        const auto next = last + kSampleRate;
+        const auto advance = next / rate_;
+        const auto needed = last / rate_ + 1 + (last % rate_ != 0);
+        const auto count = advance > needed ? advance : needed;
+        const std::uint32_t retained = has_history_ ? 1 : 0;
+        mono[0] = history_;
+        const auto copied = ring.TryRead(mono + retained, count - retained);
+
+        auto pos = phase_;
+        for (std::uint32_t i = 0; i < frames; ++i, pos += kSampleRate)
+        {
+            const auto index = pos / rate_;
+            const auto fraction = pos % rate_;
+            const bool first_valid = index < retained ? history_valid_ : index < retained + copied;
+            const bool second_valid = fraction != 0 && index + 1 < retained + copied;
+            float sample = mono[index];
+            if (fraction != 0)
+            {
+                sample += (mono[index + 1] - sample) * (static_cast<float>(fraction) / rate_);
+            }
+            valid |= first_valid || second_valid;
+            *output++ = sample;
+            if (channels_ == 2)
+            {
+                *output++ = sample;
+            }
+        }
+
+        phase_ = next % rate_;
+        has_history_ = advance < count;
+        history_valid_ = has_history_ && advance < retained + copied;
+        history_ = has_history_ ? mono[advance] : 0;
+        frame_count -= frames;
+    }
+    return valid;
+}
 } // namespace capyio::capture_ring

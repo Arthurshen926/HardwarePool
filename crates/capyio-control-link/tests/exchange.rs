@@ -47,7 +47,10 @@ fn connected_pair() -> (
 
 #[test]
 fn native_audio_worker_preparation_requires_current_matching_offers_and_local_lease() {
-    for preset in [capyio_protocol::NativeAudioPreset::PcmS16le48000Mono, capyio_protocol::NativeAudioPreset::PcmS16le48000Stereo] {
+    for preset in [
+        capyio_protocol::NativeAudioPreset::PcmS16le48000Mono,
+        capyio_protocol::NativeAudioPreset::PcmS16le48000Stereo,
+    ] {
         check_native_audio_worker_preparation(preset);
     }
 }
@@ -119,12 +122,16 @@ fn check_native_audio_worker_preparation(preset: capyio_protocol::NativeAudioPre
     runtime.prepare_route(id, Some(mono), qos, 1).unwrap();
     runtime.begin_route_start(id, 1).unwrap();
     let local = NativeAudioDataOffer {
+        adaptive_opus: false,
+        hifi_opus: false,
         port: 40211,
         stream_id: StreamId::new(),
         endpoint: NativeAudioEndpoint::Sink,
         preset,
     };
     let peer = NativeAudioDataOffer {
+        adaptive_opus: false,
+        hifi_opus: false,
         port: 40210,
         stream_id: local.stream_id,
         endpoint: NativeAudioEndpoint::Source,
@@ -167,10 +174,16 @@ fn check_native_audio_worker_preparation(preset: capyio_protocol::NativeAudioPre
                 }
             }
             6 => bad.route.id = capyio_core::RouteId::new(),
-            _ => bad.native_audio_data.as_mut().unwrap().preset = match preset {
-                capyio_protocol::NativeAudioPreset::PcmS16le48000Mono => capyio_protocol::NativeAudioPreset::PcmS16le48000Stereo,
-                capyio_protocol::NativeAudioPreset::PcmS16le48000Stereo => capyio_protocol::NativeAudioPreset::PcmS16le48000Mono,
-            },
+            _ => {
+                bad.native_audio_data.as_mut().unwrap().preset = match preset {
+                    capyio_protocol::NativeAudioPreset::PcmS16le48000Mono => {
+                        capyio_protocol::NativeAudioPreset::PcmS16le48000Stereo
+                    }
+                    capyio_protocol::NativeAudioPreset::PcmS16le48000Stereo => {
+                        capyio_protocol::NativeAudioPreset::PcmS16le48000Mono
+                    }
+                }
+            }
         }
         assert!(prepare(&runtime, &bad, 1).is_err(), "case {case}");
     }
@@ -209,6 +222,8 @@ fn native_audio_endpoints_exchange_on_tls_only_for_their_own_route_side() {
         expires_at_ms: Some(5000),
     };
     let mut offer = NativeAudioDataOffer {
+        adaptive_opus: false,
+        hifi_opus: false,
         port: 40211,
         stream_id: StreamId::new(),
         endpoint: NativeAudioEndpoint::Sink,
@@ -268,6 +283,8 @@ fn peer_cannot_advertise_the_other_nodes_audio_endpoint() {
         expires_at_ms: Some(5000),
     };
     let offer = NativeAudioDataOffer {
+        adaptive_opus: false,
+        hifi_opus: false,
         port: 40211,
         stream_id: StreamId::new(),
         endpoint: NativeAudioEndpoint::Sink,
@@ -300,24 +317,37 @@ fn heartbeat_request_and_acknowledgement_share_the_authenticated_session() {
 
 #[test]
 fn display_start_and_stop_use_the_existing_paired_node_connection() {
-    use capyio_protocol::v1::{DisplaySessionAction, DisplaySessionControl, DisplayStreamMode, DisplayStreamSelection};
+    use capyio_protocol::v1::{
+        DisplaySessionAction, DisplaySessionControl, DisplayStreamMode, DisplayStreamSelection,
+    };
     let (mut server, mut client, _, _) = connected_pair();
     let request = DisplaySessionControl {
         operation_id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc".into(),
         action: DisplaySessionAction::Start as i32,
         selection: Some(DisplayStreamSelection {
-            mode: Some(DisplayStreamMode { width: 1920, height: 1080, refresh_millihertz: 60000 }),
+            mode: Some(DisplayStreamMode {
+                width: 1920,
+                height: 1080,
+                refresh_millihertz: 60000,
+            }),
             bitrate_kbps: 15000,
         }),
         ..Default::default()
     };
-    client.send_display_session_control(request.clone()).unwrap();
+    client
+        .send_display_session_control(request.clone())
+        .unwrap();
     match server.receive_control_message().unwrap() {
         ReceivedControlMessage::DisplaySessionControl(received) => assert_eq!(received, request),
         _ => panic!("expected display request"),
     }
-    let stopped = DisplaySessionControl { action: DisplaySessionAction::Stop as i32, ..request };
-    server.send_display_session_control(stopped.clone()).unwrap();
+    let stopped = DisplaySessionControl {
+        action: DisplaySessionAction::Stop as i32,
+        ..request
+    };
+    server
+        .send_display_session_control(stopped.clone())
+        .unwrap();
     match client.receive_control_message().unwrap() {
         ReceivedControlMessage::DisplaySessionControl(received) => assert_eq!(received, stopped),
         _ => panic!("expected display stop"),

@@ -126,6 +126,9 @@ impl Route {
     }
 
     pub fn authorize(&mut self, expires_at_ms: Option<u64>) -> Result<(), CoreError> {
+        if self.state == RouteState::Stopped && self.authorization == AuthorizationState::Revoked {
+            return Err(CoreError::InvalidAuthorizationTransition);
+        }
         if !matches!(
             self.authorization,
             AuthorizationState::Pending | AuthorizationState::Revoked
@@ -200,8 +203,22 @@ impl Route {
     pub fn begin_start(&mut self, now_ms: u64) -> Result<(), CoreError> {
         require_state(self.state, &[RouteState::Prepared], "begin_start")?;
         ensure_authorized(self.authorization, now_ms)?;
-        self.epoch = self.epoch.saturating_add(1);
+        self.epoch = self.epoch.checked_add(1).ok_or(CoreError::EpochExhausted)?;
         self.state = RouteState::Starting;
+        Ok(())
+    }
+
+    /// Permanently fence a displaced Route before hardware drain.
+    pub fn fence_owner(&mut self) -> Result<(), CoreError> {
+        if matches!(self.state, RouteState::Stopped | RouteState::Failed) {
+            return Err(CoreError::InvalidRouteTransition {
+                from: self.state,
+                action: "fence_owner",
+            });
+        }
+        self.epoch = self.epoch.checked_add(1).ok_or(CoreError::EpochExhausted)?;
+        self.authorization = AuthorizationState::Revoked;
+        self.state = RouteState::Stopped;
         Ok(())
     }
 

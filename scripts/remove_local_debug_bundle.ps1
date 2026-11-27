@@ -4,7 +4,7 @@ param([Parameter(Mandatory)][string]$TargetDirectory, [switch]$Apply)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $target = (Get-Item -LiteralPath $TargetDirectory).FullName.TrimEnd('\','/')
-& (Join-Path $PSScriptRoot 'verify_local_debug_bundle.ps1') -PackageRoot $target
+& (Join-Path $PSScriptRoot 'verify_local_debug_bundle.ps1') -PackageRoot $target -AllowRollbackBackups
 $ancestor = Get-Item -LiteralPath $target
 while ($null -ne $ancestor) {
     if ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Removal path cannot traverse a link.' }
@@ -19,7 +19,7 @@ foreach ($service in $services) {
 }
 foreach ($process in Get-Process) {
     if ($process.Path -and $process.Path.StartsWith($target + '\', [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Close the application first: $($process.ProcessName)"
+        throw "Use Node > Exit node (closing the window keeps the node running): $($process.ProcessName)"
     }
 }
 $archive = $target + '.removed-' + [Guid]::NewGuid().ToString('N')

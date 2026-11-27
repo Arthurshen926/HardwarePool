@@ -2,6 +2,15 @@ package dev.capyio.android;
 
 public final class AndroidAudioPeerContractTest {
     public static void main(String[] args) {
+        MicWarmup warmup = new MicWarmup();
+        byte[] silence = new byte[960];
+        for (int i = 1; i < 12; i++) assert warmup.observe(silence, 960, i * 10, false) == MicWarmup.Action.WAIT;
+        assert warmup.observe(silence, 960, 120, false) == MicWarmup.Action.REOPEN;
+        assert warmup.observe(silence, 960, 350, false) == MicWarmup.Action.READY;
+        assert new MicWarmup().observe(silence, 0, 350, false) == MicWarmup.Action.NO_DATA;
+        assert new MicWarmup().observe(silence, 960, 5, true) == MicWarmup.Action.SILENCED;
+        silence[17] = 1;
+        assert new MicWarmup().observe(silence, 960, 5, false) == MicWarmup.Action.READY;
         for (String host : new String[] {"10.0.0.1", "172.16.0.1", "172.31.255.254", "192.168.1.2", "100.64.0.1", "100.127.255.254"}) {
             assert new AndroidAudioPeer(host, 1, 65535).host().equals(host);
         }

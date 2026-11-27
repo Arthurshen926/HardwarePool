@@ -1,4 +1,24 @@
-export type BackendMode = "android_node" | "browser_mock" | "tauri_demo";
+export type BackendMode = "android_node" | "browser_mock" | "node_runtime";
+export interface UiEnrollmentStatus {
+  discoveryState?: string;
+  discoveryMessage?: string;
+  candidates?: Array<{ nodeId: string; name: string; host: string; port: number }>;
+  phase: string;
+  pin?: string | null;
+  endpoint?: string | null;
+  peerNodeId?: string | null;
+  peerName?: string | null;
+  peerControlHost?: string | null;
+  peerControlPort?: number | null;
+  message: string;
+}
+export interface UiEnrollmentRequest {
+  trustedPersonal?: boolean;
+  action: 'welcome' | 'join' | 'approve' | 'cancel' | 'recover' | 'discover';
+  host?: string;
+  port?: number;
+  pin?: string;
+}
 export interface UiAndroidAudioPeerSettings {
   schemaVersion: 1;
   direction: "microphone" | "speaker";
@@ -23,6 +43,8 @@ export interface UiMetricSet {
 }
 
 export interface UiPort {
+  portId: string;
+  nodeId: string;
   nodeName: string;
   capabilityName: string;
   capabilityClass: string;
@@ -56,6 +78,7 @@ export interface UiNode {
   displayName: string;
   platform: string;
   platformVersion: string;
+  runtimeVersion?: string;
   online: boolean;
   local: boolean;
   capabilityCount: number;
@@ -81,7 +104,7 @@ export interface UiCapability {
   local: boolean;
   availability: CapabilityAvailability;
   permissionRequirement: PermissionRequirement;
-  inventorySource: "android_node_catalog" | "runtime_catalog";
+  inventorySource: "android_node_catalog" | "runtime_catalog" | "authenticated_peer_catalog" | "host_adapter_catalog";
   simulated: boolean;
   selectableForSharing: boolean;
   selectedForSharing: boolean;
@@ -89,6 +112,7 @@ export interface UiCapability {
 }
 
 export interface UiAdapter {
+  nodeId: string;
   id: string;
   nodeName: string;
   displayName: string;
@@ -102,48 +126,6 @@ export interface UiAdapter {
 export interface UiEvent {
   sequence: number;
   summary: string;
-}
-
-export interface UiVector3 {
-  x: number;
-  y: number;
-  z: number;
-}
-
-export interface UiImuFixture {
-  mode: "deterministic_fixture";
-  simulated: true;
-  profile: "capyio.motion.imu-samples/1";
-  sequence: number;
-  sourceTimestampNanos: number;
-  clockDomainId: string;
-  acceleration: UiVector3;
-  angularVelocity: UiVector3;
-  panelReceived: number;
-  panelMissingSequences: number;
-  recorderRecords: number;
-  panelRouteState: "active";
-  recorderRouteState: "active";
-}
-
-export type LiveImuStatus = "idle" | "connecting" | "active" | "offline" | "stopped" | "failed" | "unsupported";
-
-export interface UiLiveImu {
-  status: LiveImuStatus;
-  simulated: boolean;
-  routeId: string;
-  routeState: RouteState;
-  endpoint: string | null;
-  profile: "capyio.motion.imu-samples/1";
-  streamEpoch: number;
-  sequence: number | null;
-  sourceTimestampNanos: number | null;
-  clockDomainId: string | null;
-  acceleration: UiVector3 | null;
-  angularVelocity: UiVector3 | null;
-  receivedSamples: number;
-  problemCode: string | null;
-  problem: string | null;
 }
 
 export type GamepadButton =
@@ -184,8 +166,6 @@ export interface UiGamepadState {
   leftTrigger: number;
   rightTrigger: number;
   lastUpdate: string;
-  dsuProjection: UiDsuProjection;
-  windowsProjection: UiWindowsGamepadProjection;
   androidInput: UiAndroidInput;
   motion: UiGamepadMotion;
 }
@@ -212,53 +192,6 @@ export interface UiAndroidInput {
   packetAgeMillis: number | null;
   remoteSequence: number | null;
   lastEvent: string;
-}
-
-export interface UiDsuProjection {
-  supported: boolean;
-  status: "unsupported" | "idle" | "active" | "stopped" | "failed";
-  endpoint: string | null;
-  mode: DsuProjectionMode;
-  lastSubmit: string;
-  controlsSubmitted: number;
-  controlsAccepted: number;
-  controlsQueueFull: number;
-  controlsNeutralResets: number;
-  activeSubscribers: number;
-  padPacketsSent: number;
-  packetSendErrors: number;
-}
-
-export type DsuProjectionMode = "motion_only" | "motion_and_controls";
-
-export type WindowsControllerKind = "xbox360" | "dualshock4";
-
-export interface UiWindowsGamepadProjection {
-  supported: boolean;
-  status: "unsupported" | "host_gate_required" | "starting" | "export_ready" | "active" | "stopped" | "offline" | "failed";
-  controllerKind: WindowsControllerKind;
-  deviceIdentity: string;
-  viiperEndpoint: string | null;
-  usbipEndpoint: string | null;
-  viiperReady: boolean;
-  usbipReady: boolean;
-  xinputAvailable: boolean;
-  xinputReady: boolean;
-  exportCount: number;
-  busId: string | null;
-  ownedUsbipPort: number | null;
-  inputPackets: number;
-  nonNeutralPackets: number;
-  ds4RejectedPackets: number;
-  feedbackPackets?: number;
-  feedbackSmallMotor?: number;
-  feedbackLargeMotor?: number;
-  xinputPackets: number;
-  inputOfflineEvents: number;
-  lastRemoteSequence: number | null;
-  lastEvent: string;
-  problemCode: string | null;
-  problem: string | null;
 }
 
 export type GamepadControlUpdate =
@@ -306,22 +239,6 @@ export interface UiQuickAction {
   evidenceLevel: "not_started" | "process_and_route_state" | "stable_tcp_receiver_presence" | "stable_phone_tcp_presence" | "native_receiver_process_ready_only";
   connectionHint: string | null;
   problemCode: string | null;
-  problem: string | null;
-}
-
-export interface UiAudioEndpointChoice {
-  selectionToken: string;
-  displayName: string;
-  isDefault: boolean;
-  selected: boolean;
-}
-
-export interface UiAudioEndpointCatalog {
-  schemaVersion: 1;
-  actionId: string;
-  supported: boolean;
-  canSelect: boolean;
-  choices: UiAudioEndpointChoice[];
   problem: string | null;
 }
 
@@ -375,7 +292,7 @@ export interface UiControlPlaneStatus {
   schemaVersion: 1;
   simulated: boolean;
   discoveryState: "not_started" | "listening" | "simulated";
-  pairingState: "not_configured" | "ready" | "failed" | "simulated";
+  pairingState: "IdentityUnavailable" | "RePairRequired" | "not_configured" | "ready" | "failed" | "simulated";
   transportState: "not_connected" | "connected" | "simulated";
   catalogExchangeState: "not_connected" | "active" | "simulated";
   discoveredCandidateCount: number;
@@ -387,8 +304,12 @@ export interface UiControlPlaneStatus {
 }
 
 export interface UiSnapshot {
+  runtimeRevision?: number;
+  observationRevision?: string;
+  audioLevels?: {routeId: string; peakPermille: number; sampledAtMs: number}[];
+  audioChecks?: UiAudioSelfCheck[];
   backendMode: BackendMode;
-  schemaVersion: 5;
+  schemaVersion: 6;
   projectVersion: string;
   controlPlane: UiControlPlaneStatus;
   nodes: UiNode[];
@@ -398,7 +319,6 @@ export interface UiSnapshot {
   adapters: UiAdapter[];
   events: UiEvent[];
   warnings: string[];
-  imuFixture: UiImuFixture | null;
 }
 
 export interface UiPortLease {
@@ -416,38 +336,49 @@ export interface UiDiagnostics {
   revision: string;
   builtAt: string;
   checks: { label: string; detail: string }[];
+  readiness?: UiNativeReadiness;
 }
 
-export interface UiDisplayViewingOptions {
-  fullscreen: boolean;
-  keepAwake: boolean;
-  showStatistics: boolean;
+export interface UiBuildIdentity {
+  applicationId: string;
+  version: string;
+  runtimeVersion?: string;
+  revision: string;
+  builtAt: string;
+  processId: number;
 }
-
-export interface UiDisplayReceiverState {
+export interface UiReadinessCheck {
+  id: string;
+  label: string;
+  state: 'ready' | 'blocked' | 'unknown' | 'warning';
+  detail: string;
+  action: 'refresh' | 'permissions' | 'installation' | 'connection';
+}
+export interface UiNativeReadiness {
   schemaVersion: 1;
-  viewingOptions?: UiDisplayViewingOptions;
-  transport: "unconfigured" | "cpd1" | "gamestream";
-  configurationPresent: boolean;
-  nativeClientAvailable: boolean;
-  canOpen: boolean;
-  problemCode: string;
+  identity?: UiBuildIdentity;
+  uiIdentity?: UiBuildIdentity;
+  checks: UiReadinessCheck[];
 }
 
 export interface UiDisplaySelection {
+  mirror?: boolean;
   automatic?: boolean;
   width: number;
   height: number;
   refreshMillihertz: number;
   bitrateKbps: number;
 }
-export interface UiDisplayUse extends UiDisplaySelection {
-  peerNodeId: string;
-  status: 'awaiting_consent' | 'starting' | 'active' | 'stopping' | 'failed';
-  error?: string | null;
-  presentedFrames?: number;
+export interface UiDisplayUse {
+  state: string;
+  routes?: {id: string; peer: string; state: string; diagnostics: string[]; mode?: {width:number; height:number; refreshMillihertz:number} | null}[];
 }
-export interface UiDisplayPeer { nodeId: string; displayName: string; displayAvailable?: boolean; }
+export interface UiDisplayPeer {
+  nodeId: string;
+  displayName: string;
+  displayAvailable?: boolean;
+  modes?: {width: number; height: number; refreshMillihertz: number; scalePercent: number}[];
+}
 
 export interface UiDisplaySenderState {
   schemaVersion: 1;
@@ -457,7 +388,7 @@ export interface UiDisplaySenderState {
   problemCode: string | null;
 }
 
-export type ControllerUseMode = 'dualshock4' | 'xbox360' | 'dsu';
+export type ControllerUseMode = 'dsu' | 'xbox360' | 'ds4';
 export interface UiControllerPeer { nodeId: string; displayName: string; }
 export interface UiCameraUse {
   peerNodeId: string;
@@ -467,6 +398,12 @@ export interface UiCameraUse {
 export type AudioUseDirection = 'microphone' | 'speaker';
 export interface UiAudioPeer { nodeId: string; displayName: string; directions: AudioUseDirection[]; }
 export interface UiAudioUse {
+  mix?: {gain:number; muted:boolean; peak:number; rms:number};
+  sourceName?: string | null;
+  mic_zero_frame_recovery_count?:number;
+  routeId?: string;
+  selfCheck?: UiAudioSelfCheck | null;
+  microphoneLevel?: {peakPermille: number; sampledAtMs: number; source: 'android_capture'};
   peerNodeId: string;
   direction: AudioUseDirection;
   status: 'idle' | 'awaiting_consent' | 'starting' | 'active' | 'stopping' | 'failed';
@@ -474,40 +411,112 @@ export interface UiAudioUse {
   message?: string;
   error?: string | null;
 }
+export interface UiAudioSelfCheck {
+  routeId: string; requestId: string; action: number;
+  captureSeen: boolean; windowsReceived: boolean; consumerReceived: boolean; signalDetected: boolean; detail: string;
+}
 export interface UiControllerUse {
+  telemetry?: { sequence: number; ageMs: number; buttons: number; left: number[]; right: number[];
+    triggers: number[]; gyro: number[] | null; accel: number[] | null; motors: number[] | null };
   peerNodeId: string;
   mode: ControllerUseMode;
   status: 'idle' | 'awaiting_consent' | 'starting' | 'active' | 'stopping' | 'failed';
   error?: string | null;
 }
 
+export interface UiTransport {
+  bearer: 'USB' | 'LAN' | 'Tailscale' | null;
+  rttMicros: number | null;
+  plane: 'data' | 'control';
+}
+export interface UiMeshStatus {
+  revision: number;
+  peers: {nodeId: string; displayName?: string; revoked?: boolean; trustedPersonal: boolean;
+    state: string; transport?: UiTransport | null; error?: string}[];
+  autoConnect: boolean;
+}
+
+export type AudioCodingMode = "auto" | "opus" | "pcm";
+export interface VirtualAudioStatus {
+  gain: number; muted: boolean; peak: number; rms: number; quality: string | null;
+  defaultOutput: boolean; defaultInput: boolean; codingMode: AudioCodingMode;
+  listen: boolean; error: string | null;
+}
+export type VirtualAudioChange = Partial<Pick<VirtualAudioStatus,'gain'|'muted'|'defaultOutput'|'defaultInput'|'codingMode'|'listen'>>;
+export interface CameraPreview { active: boolean; sequence: number; width: number; height: number; dataUrl: string | null }
+
+export type ScreenOrientationLock = 'auto' | 'locked' | 'landscape' | 'reverse_landscape' | 'sensor_landscape';
+export type AccessibilityKvmState = 'ready' | 'unbound' | 'disabled';
+
 export interface CapyIOApi {
+  virtualAudioStatus?(routeId: string): Promise<VirtualAudioStatus | null>;
+  changeVirtualAudio?(routeId: string, change: VirtualAudioChange): Promise<void>;
+  getCameraPreview?(routeId?: string): Promise<CameraPreview>;
+  setTouchpadSurfaceVisible?(visible: boolean): void;
+  startTouchpadUse?(peerNodeId: string): Promise<void>;
+  stopTouchpadUse?(): Promise<void>;
+  touchpadUseStatus?(): Promise<string>;
+  getMeshStatus?(): Promise<UiMeshStatus>;
+  workstation?: import('./workstation').WorkstationApi;
+  getLoginAutostart?(): Promise<boolean>;
+  setLoginAutostart?(enabled: boolean): Promise<boolean>;
+  controlCamera?(routeId: string, kind: number, value: number): Promise<number>;
+  setCameraPowerSaving?(enabled: boolean): Promise<void>;
+  getAutoConnect?(): Promise<boolean>;
+  setAutoConnect?(enabled: boolean): Promise<void>;
+  connectPeerNow?(nodeId: string): Promise<void>;
+  setPeerTrustedPersonal?(nodeId: string, expectedRevision: number, trustedPersonal: boolean): Promise<void>;
+  resetV2Pairing?(): Promise<void>;
+  audioSelfCheck(routeId: string, requestId: string, cancel: boolean): Promise<void>;
+  getAudioTarget(direction: AudioUseDirection): Promise<string | null>;
+  rememberAudioTarget(direction: AudioUseDirection, nodeId: string): Promise<void>;
   getCameraPeers(): Promise<UiControllerPeer[]>;
   getCameraUse(): Promise<UiCameraUse | null>;
   startCameraUse(peerNodeId: string): Promise<void>;
   stopCameraUse(): Promise<void>;
   getAudioPeers(): Promise<UiAudioPeer[]>;
   getAudioUses(): Promise<UiAudioUse[]>;
+  getMixer?(): Promise<import('./audio-mixer').MixerRow[]>;
+  setMix?(routeId: string, gain: number, muted: boolean): Promise<void>;
+  audioProcesses?(): Promise<{pid:number;name:string}[]>;
+  startHubAudio?(peer:string,capability:string,source:import('./audio-mixer').AudioHubSource):Promise<void>;
+  stopHubAudio?(routeId:string):Promise<void>;
   startAudioUse(peerNodeId: string, direction: AudioUseDirection): Promise<void>;
-  stopAudioUse(direction: AudioUseDirection): Promise<void>;
+  stopAudioUse(direction: AudioUseDirection, routeId?: string): Promise<void>;
   getControllerPeers(): Promise<UiControllerPeer[]>;
   getControllerUse(): Promise<UiControllerUse | null>;
   startControllerUse(peerNodeId: string, mode: ControllerUseMode): Promise<void>;
   stopControllerUse(): Promise<void>;
-  getGamepadMotionSettings(): Promise<{ enabled: boolean; available: boolean; independentActive: boolean } | null>;
+  getGamepadMotionSettings(): Promise<{ enabled: boolean; available: boolean; calibrated?: boolean; independentActive: boolean; deadzone: number; gyroPercent: number } | null>;
+  setGamepadTuning(deadzone: number, gyro: number): Promise<void>;
   setGamepadMotionEnabled(enabled: boolean): Promise<void>;
+  calibrateGamepadGyro?(): Promise<void>;
+  getScreenOrientationLock?(): Promise<ScreenOrientationLock>;
+  setScreenOrientationLock?(mode: ScreenOrientationLock): Promise<void>;
   setAndroidControllerMode(mode: 'touch' | 'motion' | 'stopped'): Promise<void>;
-  getRemoteControllerSettings(nodeId: string): Promise<{nodeId: string; revision: number; motionEnabled: boolean; hapticsStrength: number; pending: boolean; error?: string | null} | null>;
+  sendPeerClipboard?(peer:string):Promise<void>;
+  accessibilityKvmEnabled?(): Promise<boolean>;
+  accessibilityKvmState?(): Promise<AccessibilityKvmState>;
+  openAccessibilitySettings?(): Promise<void>;
+  getPeerClipboardEnabled?(peer:string):Promise<boolean>;
+  setPeerClipboardEnabled?(peer:string,enabled:boolean):Promise<void>;
+  getTouchpadPreferences?(peer?:string):Promise<{options:number;revision:number;pending?:boolean;error?:string|null}|null>;
+  setTouchpadPreferences?(peer:string|undefined,revision:number,options:number):Promise<void>;
+  getRemoteControllerSettings(nodeId: string): Promise<{nodeId: string; revision: number; motionEnabled: boolean; hapticsStrength: number; touchpadOptions?:number|null; pending: boolean; error?: string | null} | null>;
   setRemoteControllerSettings(nodeId: string, expectedRevision: number, motionEnabled: boolean, hapticsStrength: number): Promise<void>;
-  getHapticsSettings(): Promise<{ strength: number; available: boolean; executedFrames?: number; networkActive?: boolean } | null>;
+  getHapticsSettings(): Promise<{ strength: number; available: boolean; executedFrames?: number; rumbleCount?: number; networkActive?: boolean } | null>;
   setHapticsStrength(percent: number): Promise<void>;
   setGamepadImmersive(active: boolean): Promise<void>;
+  openOfficeDisplay?(peer?: string): Promise<void>;
   getGamepadLayout(): Promise<string | null>;
   saveGamepadLayout(layout: string): Promise<void>;
   getResourceRequests(): Promise<UiResourceRequest[]>;
   resolveResourceRequest(routeId: string, allow: boolean, remember?: boolean): Promise<void>;
   clearRememberedResourcePermissions?(): Promise<void>;
   getPairedPeers(): Promise<UiPairedPeer[]>;
+  getEnrollmentStatus(): Promise<UiEnrollmentStatus>;
+  getEnrollmentAddresses(): Promise<string[]>;
+  enrollmentAction(request: UiEnrollmentRequest): Promise<UiEnrollmentStatus>;
   checkPairedCredential(nodeId: string): Promise<void>;
   getDiscoveryCandidates(): Promise<UiDiscoveryCandidate[]>;
   getDiscoveryInterfaces(): Promise<UiDiscoveryInterface[]>;
@@ -523,43 +532,34 @@ export interface CapyIOApi {
   getDisplayPeers(): Promise<UiDisplayPeer[]>;
   getDisplayUse(): Promise<UiDisplayUse | null>;
   startDisplayUse(peerNodeId: string, selection: UiDisplaySelection): Promise<void>;
-  stopDisplayUse(): Promise<void>;
+  getDisplayOutputs?(): Promise<{selected: string | null; secondary: string[]}>;
+  setDisplayOutput?(output: string | null): Promise<void>;
+  stopDisplayUse(operationId?: string): Promise<void>;
   getDisplaySenderState(): Promise<UiDisplaySenderState | null>;
   startDisplaySender(): Promise<UiDisplaySenderState | null>;
   stopDisplaySender(): Promise<UiDisplaySenderState | null>;
-  getDisplayReceiverState(): Promise<UiDisplayReceiverState | null>;
-  importDisplayProvisioning(): Promise<void>;
-  openDisplayReceiver(options?: UiDisplayViewingOptions): Promise<void>;
+
   getDiagnostics(): Promise<UiDiagnostics>;
+  openDeviceSettings(): Promise<void>;
   getSnapshot(): Promise<UiSnapshot>;
   startDiscovery(interfaceIpv4: string): Promise<UiSnapshot>;
   stopDiscovery(): Promise<UiSnapshot>;
-  setRoute(routeId: string, active: boolean): Promise<UiSnapshot>;
+
   setLocalCapabilityShared(capabilityId: string, selected: boolean): Promise<UiSnapshot>;
   getBackgroundWaitingEnabled(): Promise<boolean>;
   setBackgroundWaitingEnabled(enabled: boolean): Promise<void>;
-  setRemoteCapabilityUse(capabilityId: string, active: boolean): Promise<UiSnapshot>;
-  resetDemo(): Promise<UiSnapshot>;
-  getLiveImu(): Promise<UiLiveImu | null>;
-  startLiveImu(ip: string, port: number): Promise<UiLiveImu>;
-  stopLiveImu(): Promise<UiLiveImu>;
+  setRemoteCapabilityUse(peerNodeId: string, capabilityId: string, active: boolean): Promise<UiSnapshot>;
+
   getGamepadState(): Promise<UiGamepadState | null>;
-  refreshWindowsGamepadPreflight(controllerKind: WindowsControllerKind): Promise<UiGamepadState>;
-  startWindowsGamepadProjection(controllerKind: WindowsControllerKind): Promise<UiGamepadState>;
-  startControllerHost(controllerKind: WindowsControllerKind, port: number): Promise<UiGamepadState>;
-  stopControllerHost(): Promise<UiGamepadState>;
-  stopWindowsGamepadProjection(): Promise<UiGamepadState>;
+
   updateGamepadState(update: GamepadControlUpdate): Promise<UiGamepadState>;
   getTouchpadState(): Promise<UiTouchpadState | null>;
   updateTouchpadState(update: TouchpadControlUpdate): Promise<UiTouchpadState>;
-  startGamepadDsu(port: number, mode: DsuProjectionMode): Promise<UiGamepadState>;
-  stopGamepadDsu(): Promise<UiGamepadState>;
-  startAndroidGamepad(port: number): Promise<UiGamepadState>;
-  stopAndroidGamepad(): Promise<UiGamepadState>;
+
   configureAndroidController(host: string, port: number, token: string): Promise<UiGamepadState>;
   getQuickActions(): Promise<UiQuickAction[]>;
   invokeQuickAction(actionId: string, operation: QuickActionOperation): Promise<UiQuickAction>;
-  getAudioEndpoints(): Promise<UiAudioEndpointCatalog | null>;
+
   getAndroidAudioState(): Promise<UiAndroidAudioState | null>;
   configureAndroidAudioPeer(direction: "microphone" | "speaker", host: string, localPort: number, peerPort: number, trustedLabConfirmed: boolean): Promise<void>;
   getAndroidAudioPeerSettings(direction: "microphone" | "speaker"): Promise<UiAndroidAudioPeerSettings | null>;
@@ -567,7 +567,7 @@ export interface CapyIOApi {
   refreshAndroidCameraSources(): Promise<UiAndroidCameraSettings>;
   selectAndroidCameraSource(sourceKey: string): Promise<UiAndroidCameraSettings>;
   selectAndroidCameraQuality(quality: UiAndroidCameraSettings["quality"]): Promise<UiAndroidCameraSettings>;
-  selectAudioEndpoint(actionId: string, selectionToken: string): Promise<UiQuickAction>;
+
 }
 
 export interface UiDiscoveryInterface {
@@ -586,7 +586,7 @@ export interface UiPairedPeer {
 
 export interface UiResourceRequest {
   capabilityId?: string;
-  resourceKind?: "touchpad" | "haptics" | "gamepad" | "microphone" | "speaker" | "camera" | "display";
+  resourceKind?: "imu" | "touchpad" | "haptics" | "gamepad" | "microphone" | "speaker" | "camera" | "display";
   routeId: string;
   peerNodeId: string;
   peerName: string;

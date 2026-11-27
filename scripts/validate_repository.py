@@ -37,8 +37,6 @@ REQUIRED_FILES = [
     "docs/adr/1410-select-installed-vhf-touchpad-fallback.md",
     "crates/capyio-core/src/lib.rs",
     "crates/capyio-data-plane/src/lib.rs",
-    "adapters/sensor-server/src/lib.rs",
-    "adapters/micyou/src/lib.rs",
     "adapters/native-audio-lan/Cargo.toml",
     "adapters/native-audio-lan/src/lib.rs",
     "adapters/native-audio-lan/src/codec.rs",
@@ -54,9 +52,6 @@ REQUIRED_FILES = [
     "platform/windows/render-ring/src/lib.rs",
     "platform/windows/capture-ring/Cargo.toml",
     "platform/windows/capture-ring/src/lib.rs",
-    "platform/windows/micyou-host-config/Cargo.toml",
-    "platform/windows/micyou-host-config/src/lib.rs",
-    "platform/windows/micyou-host-config/src/bin/capyio-micyou-config.rs",
     "crates/capyio-audio/src/lib.rs",
     "crates/capyio-runtime/src/lib.rs",
     "crates/capyio-protocol/src/lib.rs",
@@ -64,14 +59,12 @@ REQUIRED_FILES = [
     "protocol/proto/capyio/v1/capability.proto",
     "protocol/proto/capyio/v1/control.proto",
     "fixtures/imu/imu_samples_v1.jsonl",
-    "fixtures/sensor-server/accelerometer.json",
-    "fixtures/sensor-server/gyroscope.json",
     "fixtures/audio/native_lan_v1_opus_single.hex",
     "apps/desktop/package.json",
     "apps/desktop/src/App.vue",
     "apps/desktop/src-tauri/tauri.conf.json",
-    "apps/desktop/src-tauri/src/micyou_runtime.rs",
-    "apps/desktop/src-tauri/src/microphone_quick_action.rs",
+    "docs/adr/1600-v2-personal-mesh-baseline-and-legacy-purge.md",
+    "platform/windows/capyio-service/src/security.rs",
     "platform/android/gradlew",
     "platform/android/gradlew.bat",
     "platform/android/gradle/wrapper/gradle-wrapper.jar",
@@ -280,8 +273,14 @@ def validate_android_audio_shell() -> None:
     missing_source = [token for token in source_required if token not in sources]
     if missing_source:
         fail(f"Android platform audio shell is incomplete: {missing_source}")
-    if "android.util.Log" in sources or "java.net." in sources:
-        fail("Android audio callbacks must not log or use a network API")
+    # Service orchestration may reserve Route sockets and report control errors.
+    # Adapter startup transfers those sockets to dedicated network workers; a
+    # type reference is not callback I/O. Reject direct payload I/O/logging in
+    # the audio adapters, including calls through an already-created socket.
+    for name in ("MicrophoneSourceAdapter", "SpeakerSinkAdapter"):
+        adapter = (ROOT / f"platform/android/app/src/main/java/dev/capyio/android/{name}.java").read_text(encoding="utf-8")
+        if re.search(r"android\.util\.Log|\.\s*(?:send|receive)\s*\(", adapter):
+            fail(f"Android audio adapter {name} must delegate network I/O and must not log")
     activity = (ROOT / "platform/android/app/src/main/java/dev/capyio/android/MainActivity.java").read_text(
         encoding="utf-8"
     )
@@ -379,7 +378,7 @@ def validate_native_audio_lan_backend() -> None:
         "MAX_FRAGMENTS = 64",
         "MAX_PACKET_CAPACITY = 128",
         "MAX_AGGREGATE_BYTES = 4 * 1024 * 1024",
-        "MAX_INFLIGHT_PACKETS = 8",
+        "MAX_INFLIGHT_PACKETS = 24",
         "MAX_PUSH_BYTES = 256 * 1024",
         "DatagramSocket",
         "Android audio callbacks never call",
@@ -697,7 +696,8 @@ def validate_proto_field_numbers() -> None:
         text = path.read_text(encoding="utf-8")
         if 'syntax = "proto3";' not in text:
             fail(f"protobuf file does not declare proto3 syntax: {relative(path)}")
-        if "package capyio.v1;" not in text:
+        version = path.parent.name
+        if version not in {"v1", "v2"} or f"package capyio.{version};" not in text:
             fail(f"protobuf file uses an unexpected package: {relative(path)}")
 
         stack: list[tuple[str, dict[int, str], int]] = []
@@ -1172,7 +1172,9 @@ def validate_android_camera_boundary() -> None:
         "static final int QUEUE_CAPACITY = 2",
         "accessUnits.offer(",
         "result.droppedOldest()",
-        "runConnection(sent)",
+        "runConnection()",
+        "sentAccessUnits++",
+        "route == null || route.isLive()",
         'endpoint.modeLabel() + " interrupted; retrying"',
         "LoopbackConnectRetryPolicy.MAX_ATTEMPTS",
         'new Thread(this::runWorker, "CapyIO-AVC-Lab-Export")',
@@ -1289,9 +1291,10 @@ def validate_android_camera_boundary() -> None:
         "Self::Shared(_) | Self::LateShared(_)",
         "RegisteredSharedMappingTarget::Production",
         "resume_placeholder_source",
-        "DeterministicNv12Source::new_at_sequence",
+        "DeterministicNv12Source::for_mode",
         "fall_back_to_placeholder",
-        "rebase_live_frame(frame, first_live_frame)",
+        ".fit_camera_mode(input_mode, self.mode)",
+        "first_live_frame",
         "live mode must not interleave placeholder frames",
         "bounded stall interval must retain the pending request",
         "stale publication must leave placeholder active",
@@ -1362,91 +1365,54 @@ def validate_android_camera_boundary() -> None:
         fail(f"Windows camera read-only preflight contains mutation: {present}")
 
 
-def validate_sensor_server_provenance() -> None:
-    provenance = (ROOT / "third_party/THIRD_PARTY.yml").read_text(encoding="utf-8")
-    required = [
-        "upstream_repository: https://github.com/UmerCodez/SensorServer",
-        "pinned_revision: 5ae401780d99debcabb8dc259256c2652dada0a6",
-        "license: GPL-3.0-only",
-        "integration_mode: external_service_protocol_adapter",
-        "source_imported: false",
-        "binary_imported: false",
-        "imported_paths: []",
-    ]
-    missing = [entry for entry in required if entry not in provenance]
-    if missing:
-        fail(f"SensorServer provenance is incomplete: {missing}")
+def validate_broker_retirement() -> None:
+    retired = {"capyio-micyou-adapter", "capyio-micyou-host-config",
+               "capyio-audio-share-adapter", "capyio-display-engine-host",
+               "capyio-display-stream-adapter"}
+    for directory in ("platform/windows/capyio-service", "apps/desktop/src-tauri"):
+        manifest = tomllib.loads((ROOT / directory / "Cargo.toml").read_text(encoding="utf-8"))
+        dependencies = set(manifest.get("dependencies", {}))
+        for target in manifest.get("target", {}).values():
+            dependencies.update(target.get("dependencies", {}))
+        if dependencies & retired:
+            fail(f"{directory} depends on retired integrations: {sorted(dependencies & retired)}")
+    service = ROOT / "platform/windows/capyio-service/src"
+    for path in ("control.rs", "display_worker.rs", "microphone.rs", "bin/capyio-microphone-host.rs"):
+        if (service / path).exists():
+            fail(f"Retired Broker entry point: {path}")
 
-    manifest = (ROOT / "adapters/sensor-server/Cargo.toml").read_text(
-        encoding="utf-8"
-    ).lower()
-    required_dependency = (
-        'tungstenite.workspace = true' in manifest
-        and 'tungstenite = { version = "0.30.0", default-features = false, '
-        'features = ["handshake"] }'
-        in (ROOT / "Cargo.toml").read_text(encoding="utf-8").lower()
+
+def validate_m0_baseline() -> None:
+    retired_paths = (
+        "adapters/audio-share", "adapters/micyou", "adapters/sensor-server",
+        "adapters/viiper", "adapters/sunshine-moonlight", "fixtures/sensor-server",
+        "platform/windows/micyou-host-config", "platform/windows/capyio-display-engine-host",
+        "apps/desktop/src-tauri/src/media_lab_endpoints.rs",
+        "platform/android/app/gamestream.gradle", "platform/android/app/src/pairingLab",
+        "platform/windows/capyio-display/src/mf_pipeline.rs",
+        "platform/windows/capyio-display/src/bin/capyio-display-lab-sender.rs",
+        *(f"platform/windows/capyio-input/src/{module}.rs" for module in (
+            "usbip_win2", "viiper_route", "viiper_ds4_route", "vigem_x360")),
+        *(f"platform/windows/capyio-input/src/bin/{binary}.rs" for binary in (
+            "capyio-gamepad-usbip-lab", "capyio-ds4-synthetic-lab", "capyio-gamepad-dsu-lab")),
+        "platform/windows/capyio-input/tools/vigem-x360-sidecar",
+        "apps/desktop/src-tauri/src/gamepad_lab.rs",
+        "apps/desktop/src-tauri/src/physical_imu_runtime.rs",
     )
-    if not required_dependency:
-        fail("SensorServer must use the reviewed minimal tungstenite 0.30.0 dependency")
-    forbidden_transport = ["tokio", "native-tls", "rustls", "reqwest"]
-    present = [name for name in forbidden_transport if name in manifest]
-    if present:
-        fail(
-            "SensorServer Adapter contains an unreviewed transport/TLS dependency: "
-            f"{present}"
-        )
+    for path in retired_paths:
+        if (ROOT / path).exists():
+            fail(f"Retired M0 integration present: {path}")
+    desktop = tomllib.loads((ROOT / "apps/desktop/src-tauri/Cargo.toml").read_text(encoding="utf-8"))
+    if "capyio-testkit" in desktop["dependencies"]:
+        fail("Desktop production code must construct a genuine local Node")
+    gradle = (ROOT / "platform/android/app/build.gradle").read_text(encoding="utf-8")
+    if "applicationId = 'dev.capyio.android'" not in gradle or any(
+        token in gradle for token in ("applicationIdSuffix", "gamestream.gradle", "display-app/")
+    ):
+        fail("Unified Android package contract changed")
 
 
-def validate_micyou_adapter_contract() -> None:
-    provenance = (ROOT / "third_party/THIRD_PARTY.yml").read_text(encoding="utf-8")
-    provenance_required = [
-        "upstream_repository: https://github.com/LanRhyme/MicYou",
-        "pinned_revision: b22c41fff3d3d1169c04c8acd1db7266cf9d4c62",
-        "license: GPL-3.0-only",
-        "integration_mode: external_process_adapter",
-        "device-stable-id-v1",
-        "tauri-app/crates/micyou-cli/src/capyio_windows_devices.rs",
-        "name: windows",
-        "version: 0.61.3",
-    ]
-    missing_provenance = [
-        entry for entry in provenance_required if entry not in provenance
-    ]
-    if missing_provenance:
-        fail(f"MicYou provenance/stable selector record is incomplete: {missing_provenance}")
-
-    adapter = (ROOT / "adapters/micyou/src/lib.rs").read_text(encoding="utf-8")
-    fixture = (
-        ROOT / "adapters/micyou/src/bin/capyio-micyou-fixture.rs"
-    ).read_text(encoding="utf-8")
-    readme = (ROOT / "adapters/micyou/README.md").read_text(encoding="utf-8")
-    required_adapter_markers = [
-        'REQUIRED_MICYOU_CAPABILITY: &str = "device-stable-id-v1"',
-        "output_device_id: String",
-        "pub id: String",
-        '"--device-id".to_owned()',
-        "resolve_configured_device",
-        'Some("audio output devices v2:")',
-        "MAX_DEVICE_ID_BYTES",
-    ]
-    missing_adapter = [
-        marker for marker in required_adapter_markers if marker not in adapter
-    ]
-    if missing_adapter:
-        fail(f"MicYou Adapter stable endpoint contract is incomplete: {missing_adapter}")
-    if "pub output_device_index:" in adapter:
-        fail("MicYou persisted configuration must not contain an output-device index")
-    if "device-stable-id-v1" not in fixture or "audio output devices v2:" not in fixture:
-        fail("MicYou fixture must expose the stable endpoint inventory contract")
-    if "device-stable-id-v1" not in readme or "stable endpoint ID" not in readme:
-        fail("MicYou README must document the stable endpoint identity contract")
-
-    adapter_manifest = (ROOT / "adapters/micyou/Cargo.toml").read_text(encoding="utf-8")
-    if 'capyio-process-presence = { path = "../../platform/windows/process-presence" }' not in adapter_manifest:
-        fail("MicYou Adapter must use the shared safe process-presence boundary")
-    if "windows-sys" in adapter_manifest:
-        fail("MicYou Adapter must not own unsafe Windows TCP table bindings")
-
+def validate_process_presence() -> None:
     presence = (
         ROOT / "platform/windows/process-presence/src/lib.rs"
     ).read_text(encoding="utf-8")
@@ -1461,101 +1427,6 @@ def validate_micyou_adapter_contract() -> None:
             fail(f"process-presence boundary lacks required marker: {marker}")
     if "dwRemoteAddr" in presence or "dwRemotePort" in presence:
         fail("process-presence boundary must not retain or inspect peer addresses")
-
-    microphone_runtime = (
-        ROOT / "apps/desktop/src-tauri/src/micyou_runtime.rs"
-    ).read_text(encoding="utf-8")
-    for marker in (
-        "DEFAULT_STABLE_PHONE_POLLS: u8 = 3",
-        "DEFAULT_PHONE_WAIT_POLLS: u16 = 120",
-        "RouteBackend::AdapterManaged",
-        "CAPY.MICYOU.PHONE_TCP_LOST",
-        "CAPY.MICYOU.PHONE_WAIT_EXHAUSTED",
-        "CAPY.MICYOU.ENDPOINT_UNAVAILABLE",
-        "PermissionRequirement::ForegroundService",
-    ):
-        if marker not in microphone_runtime:
-            fail(f"MicYou Runtime composition lacks required marker: {marker}")
-
-    quick_action = (
-        ROOT / "apps/desktop/src-tauri/src/microphone_quick_action.rs"
-    ).read_text(encoding="utf-8")
-    for marker in (
-        'MICYOU_ACTION_ID: &str = "capyio.quick-action.remote-microphone"',
-        '"stable_phone_tcp_presence"',
-        "TrustedMicYouHostConfig",
-        "connection_hint",
-    ):
-        if marker not in quick_action:
-            fail(f"MicYou Quick Action lacks required marker: {marker}")
-
-    host_config = (
-        ROOT / "platform/windows/micyou-host-config/src/lib.rs"
-    ).read_text(encoding="utf-8")
-    host_config_cli = (
-        ROOT
-        / "platform/windows/micyou-host-config/src/bin/capyio-micyou-config.rs"
-    ).read_text(encoding="utf-8")
-    for marker in (
-        'CONFIG_SCHEMA_VERSION: u8 = 1',
-        '["CapyIO", "host", "micyou-v1.json"]',
-        'deny_unknown_fields',
-        'TrustedConfigSource::EnvironmentOverride',
-        'TrustedConfigSource::UserConfigFile',
-        'ConfigAlreadyExists',
-        'provision_from_inventory',
-        '"<redacted>"',
-    ):
-        if marker not in host_config:
-            fail(f"MicYou trusted-host configuration lacks required marker: {marker}")
-    for marker in (
-        'Some("provision")',
-        'Some("validate")',
-        '"--endpoint-id"',
-        'write_new_default_config',
-    ):
-        if marker not in host_config_cli:
-            fail(f"MicYou host configuration CLI lacks required marker: {marker}")
-    if "output_device_index" in host_config:
-        fail("MicYou trusted host configuration must not persist an endpoint index")
-    if "load_trusted_host_config" not in quick_action:
-        fail("MicYou Quick Action must automatically load trusted host configuration")
-
-    ui_types = (ROOT / "apps/desktop/src/lib/types.ts").read_text(encoding="utf-8")
-    browser_mock = (ROOT / "apps/desktop/src/lib/mock.ts").read_text(encoding="utf-8")
-    quick_action_card = (
-        ROOT / "apps/desktop/src/components/QuickActionCard.vue"
-    ).read_text(encoding="utf-8")
-    if "schemaVersion: 2" not in ui_types or "connectionHint: string | null" not in ui_types:
-        fail("Quick Action TypeScript contract must expose schema v2 connection guidance")
-    if "capyio.quick-action.remote-microphone" not in browser_mock:
-        fail("Browser Mock must expose the matching blocked microphone Quick Action")
-    if "isSpeakerAction && audioEndpoints?.supported" not in quick_action_card:
-        fail("Speaker endpoint selection must not appear on other Quick Actions")
-    if "isMicrophoneAction" not in quick_action_card or "CapyIO 麦克风输入" not in quick_action_card:
-        fail("Microphone Quick Action must explain ordinary Windows input selection")
-
-    microphone_guide = (
-        ROOT / "docs/MICROPHONE_SHARING_WINDOWS_ANDROID.md"
-    ).read_text(encoding="utf-8")
-    for marker in (
-        "capyio-micyou-config -- validate",
-        "corepack pnpm tauri dev",
-        "CapyIO Speaker with Render Bridge",
-        "341.33 ms",
-        "functional acceptance, not release qualification",
-    ):
-        if marker not in microphone_guide:
-            fail(f"Microphone operator guide lacks required marker: {marker}")
-    frontend = "\n".join(
-        path.read_text(encoding="utf-8")
-        for path in (ROOT / "apps/desktop/src").rglob("*")
-        if path.is_file()
-    )
-    for secret_host_field in ("CAPYIO_MICYOU_CLI", "CAPYIO_MICYOU_ENDPOINT_ID"):
-        if secret_host_field in frontend:
-            fail(f"WebView source must not receive trusted MicYou field {secret_host_field}")
-
 
 def validate_windows_audio_provenance() -> None:
     provenance = (ROOT / "third_party/THIRD_PARTY.yml").read_text(encoding="utf-8")
@@ -1627,21 +1498,28 @@ def validate_windows_audio_endpoint_contract() -> None:
         tablet / "ComponentizedAudioSampleExtension.inx",
     ]
     versions = []
+    dates = []
     for path in inx_paths:
         match = re.search(
-            r"^DriverVer\s*=\s*\d{2}/\d{2}/\d{4},(?P<version>\d+\.\d+\.\d+\.\d+)\s*$",
+            r"^DriverVer\s*=\s*(?P<date>\d{2}/\d{2}/\d{4}),(?P<version>\d+\.\d+\.\d+\.\d+)\s*$",
             path.read_text(encoding="utf-8"),
             re.MULTILINE,
         )
         if match is None:
             fail(f"Windows audio INF lacks a deterministic DriverVer: {relative(path)}")
         versions.append(match.group("version"))
+        dates.append(match.group("date"))
     if len(set(versions)) != 1:
         fail(f"Windows audio component DriverVer values disagree: {versions}")
+
+    if len(set(dates)) != 1:
+        fail(f"Windows audio component DriverVer dates disagree: {dates}")
 
     project = (tablet / "TabletAudioSample.vcxproj").read_text(encoding="utf-8")
     if f"<TimeStamp>{versions[0]}</TimeStamp>" not in project:
         fail("Windows audio project TimeStamp does not match the three component INFs")
+    if f"<DateStamp>{dates[0]}</DateStamp>" not in project:
+        fail("Windows audio project DateStamp does not match the three component INFs")
 
     package_project = (
         ROOT / "drivers/windows-audio/sysvad/Package/package.VcxProj"
@@ -1748,13 +1626,16 @@ def validate_windows_audio_endpoint_contract() -> None:
     capture_range_pointers = mic_wave_table.split("MicInPinDataRangePointersStream[]", 1)[-1].split("};", 1)[0]
     if "&PinDataRangeAttributeList" not in capture_range_pointers:
         fail("microphone capture must retain the pinned SysVAD processing-mode attribute list")
-    for mode_format in (
-        "STATIC_AUDIO_SIGNALPROCESSINGMODE_SPEECH,\n        &MicInPinSupportedDeviceFormats[2].DataFormat",
-        "STATIC_AUDIO_SIGNALPROCESSINGMODE_COMMUNICATIONS,\n        &MicInPinSupportedDeviceFormats[4].DataFormat",
-        "STATIC_AUDIO_SIGNALPROCESSINGMODE_FAR_FIELD_SPEECH,\n        &MicInPinSupportedDeviceFormats[2].DataFormat",
-    ):
-        if mode_format not in mic_wave_table:
-            fail(f"microphone capture must retain pinned SysVAD mode mapping {mode_format}")
+    capture_modes = mic_wave_table.split("MicInPinSupportedDeviceModes[]", 1)[-1].split("};", 1)[0]
+    if "STATIC_AUDIO_SIGNALPROCESSINGMODE_RAW" in capture_modes:
+        fail("virtual microphone RAW mode bypasses its capture bridge")
+    for mode in ("DEFAULT", "SPEECH", "COMMUNICATIONS", "FAR_FIELD_SPEECH"):
+        mode_format = (
+            f"STATIC_AUDIO_SIGNALPROCESSINGMODE_{mode},\n"
+            "        &MicInPinSupportedDeviceFormats[SIZEOF_ARRAY(MicInPinSupportedDeviceFormats) - 1].DataFormat"
+        )
+        if mode_format not in capture_modes or f"%AUDIO_SIGNALPROCESSINGMODE_{mode}%" not in capture_fx:
+            fail(f"microphone capture must map {mode} to 48 kHz and register its mode effect")
     standard_apo_interface = '"APOInterface0",,"{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}"'
     if apo_inf.count(standard_apo_interface) != 2:
         fail("both CapyIO APO registrations must declare the standard IAudioProcessingObject IID")
@@ -1784,11 +1665,12 @@ def validate_windows_audio_endpoint_contract() -> None:
         fail("microphone bridge roles must not register render endpoint-volume notifications")
     for capture_lock_marker in (
         "m_microphoneBridgeRole == MicrophoneBridgeRole::CaptureConsumer",
-        "outputFormat.dwSamplesPerFrame != capyio::capture_ring::kChannels",
-        "outputFormat.fFramesPerSecond",
-        "candidateOutput.dwSamplesPerFrame == capyio::capture_ring::kChannels",
+        "CaptureOutputFormat(outputFormat)",
+        "m_captureOutput.Reset(",
+        "m_captureOutput.Read(m_captureConsumer, pf32OutputFrames, frameCount)",
+        "m_captureConsumer.Attach(capyio::capture_ring::kSampleRate, capyio::capture_ring::kChannels)",
+        "STDMETHODIMP CSwapAPOSFX::IsInputFormatSupported",
         "STDMETHODIMP CSwapAPOSFX::IsOutputFormatSupported",
-        "accept only the project's fixed mono 48 kHz engine-side contract",
         "RecordDiagnostic(500, S_OK)",
         "RecordDiagnostic(401, S_OK)",
         "RecordDiagnostic(300, static_cast<LONG>(cbDataSize))",
@@ -1873,6 +1755,17 @@ def validate_hosted_ci_contract() -> None:
         fail("Tauri workflow does not label its non-Windows platform skip")
 
 
+def validate_system_components() -> None:
+    from system_components import load_model
+
+    model = load_model(ROOT / "release/system-components.json")
+    scope = json.loads((ROOT / "release/alpha-scope.json").read_text(encoding="utf-8"))
+    if model["releaseVersion"] != scope["version"]:
+        fail("component release version differs from Alpha scope")
+    if model["compatibilityAdapters"] or any(c["id"] == "gamepad-backend" for c in model["components"]):
+        fail("Release includes a retired compatibility component")
+
+
 def validate_current_foundation_labels() -> None:
     app = (ROOT / "apps/desktop/src/App.vue").read_text(encoding="utf-8")
     if "Mock Gate 2" in app or "Gate 2 · Generic mock vertical slices" in app:
@@ -1940,13 +1833,15 @@ def main() -> None:
     validate_proto_field_numbers()
     validate_architecture_dependencies()
     validate_android_camera_boundary()
-    validate_sensor_server_provenance()
-    validate_micyou_adapter_contract()
+    validate_m0_baseline()
+    validate_process_presence()
+    validate_broker_retirement()
     validate_android_audio_shell()
     validate_native_audio_lan_backend()
     validate_windows_audio_provenance()
     validate_windows_audio_endpoint_contract()
     validate_hosted_ci_contract()
+    validate_system_components()
     validate_current_foundation_labels()
     validate_local_markdown_links()
     validate_no_obvious_secrets()

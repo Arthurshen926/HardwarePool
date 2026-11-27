@@ -61,7 +61,41 @@ public final class TouchpadTransportGenerationContractTest {
 
         assert retry.stop(4) && fresh.closes == 1 && retry.framesEmpty();
         assert !retry.offerFrame(List.of());
+        stationaryThreeFingerHold();
         System.out.println("Touchpad transport generation: lifecycle, bounded coalescing, transition retention and fail-safe release passed");
+    }
+
+    private static void stationaryThreeFingerHold() throws InterruptedException {
+        TouchpadTransportGeneration route = new TouchpadTransportGeneration(5);
+        List<TouchpadContactSnapshot> held = List.of(
+                new TouchpadContactSnapshot(0, 100, 100, 1),
+                new TouchpadContactSnapshot(1, 200, 200, 1),
+                new TouchpadContactSnapshot(2, 300, 300, 1));
+        long start = System.nanoTime();
+        int frames = 0;
+        var pendingAcks = new java.util.ArrayDeque<Long>();
+        while (System.nanoTime() - start < TimeUnit.SECONDS.toNanos(2)) {
+            var next = route.pollFrame(held);
+            var motion = TouchpadMotionFrame.sequence(held, next);
+            assert motion.size() == 1 && motion.get(0).action == TouchpadMotionFrame.ACTION_MOVE;
+            assert java.util.Arrays.equals(motion.get(0).ids, new int[]{0, 1, 2});
+            long now = System.nanoTime();
+            while (!pendingAcks.isEmpty() && pendingAcks.peekFirst() <= now) {
+                pendingAcks.removeFirst();
+            }
+            // ACKs take 25 ms to return, independently of the 4 ms of local send work.
+            pendingAcks.addLast(now + TimeUnit.MILLISECONDS.toNanos(25));
+            assert pendingAcks.size() <= 24 : "simulated ACK window filled";
+            Thread.sleep(4);
+            frames++;
+        }
+        double rate = frames * 1e9 / (System.nanoTime() - start);
+        assert rate >= 105 && rate <= 140 : "stationary refresh rate: " + rate;
+        long idleStart = System.nanoTime();
+        assert route.pollFrame(List.of()).isEmpty();
+        long idleMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - idleStart);
+        assert idleMillis >= 240 && idleMillis <= 400 : "idle refresh: " + idleMillis;
+        System.out.println("Stationary three-finger frames per second: " + rate);
     }
 
     private static List<TouchpadContactSnapshot> frame(int id, int coordinate) {

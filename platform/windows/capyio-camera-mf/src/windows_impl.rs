@@ -10,9 +10,9 @@ use std::{
 
 use capyio_core::StreamId;
 use capyio_windows_camera::{
-    DeterministicNv12Source, ExternalNv12FrameIngress, GeneratedVideoFrame,
+    CameraMode, DeterministicNv12Source, ExternalNv12FrameIngress, GeneratedVideoFrame,
     MAX_PENDING_SAMPLE_REQUESTS, MF_CAMERA_STREAM_ID, MfMediaSourceCore, MfSampleTimingMapper,
-    copy_nv12_to_strided_buffer, fixture_stream_spec,
+    copy_camera_nv12_to_strided_buffer,
 };
 
 use crate::{CameraSharedIngressConsumer, CameraSharedIngressError, com_server::ComServerLease};
@@ -28,7 +28,7 @@ use windows::{
                 PINNAME_VIDEO_CAPTURE,
             },
             MediaFoundation::{
-                IMF2DBuffer2, IMFAsyncCallback, IMFAsyncCallback_Impl, IMFAsyncResult,
+                IMF2DBuffer, IMF2DBuffer2, IMFAsyncCallback, IMFAsyncCallback_Impl, IMFAsyncResult,
                 IMFAttributes, IMFGetService, IMFGetService_Impl, IMFMediaBuffer, IMFMediaEvent,
                 IMFMediaEventGenerator_Impl, IMFMediaEventQueue, IMFMediaSource,
                 IMFMediaSource_Impl, IMFMediaSourceEx, IMFMediaSourceEx_Impl, IMFMediaStream_Impl,
@@ -167,11 +167,26 @@ fn create_media_source_with_attributes(
     frame_provider: FrameProvider,
 ) -> Result<CapyIoMediaSourceHandle> {
     let uses_async_shared_pump = frame_provider.uses_async_sample_pump();
-    let media_type = create_canonical_media_type()?;
+    let preferred = match &frame_provider {
+        FrameProvider::Shared(reader) => reader.mode(),
+        FrameProvider::LateShared(provider) => provider
+            .shared
+            .as_ref()
+            .map_or(CameraMode::Hd1080p60, CameraSharedIngressConsumer::mode),
+        _ => CameraMode::default(),
+    };
+    let media_type = create_canonical_media_type(preferred)?;
+    let mut types = vec![Some(media_type.clone())];
+    if uses_async_shared_pump {
+        for mode in CameraMode::ALL {
+            if mode != preferred {
+                types.push(Some(create_canonical_media_type(mode)?));
+            }
+        }
+    }
     let stream_attributes = create_attributes(4)?;
     set_stream_attributes(&stream_attributes)?;
-    let stream_descriptor =
-        unsafe { MFCreateStreamDescriptor(MF_CAMERA_STREAM_ID, &[Some(media_type.clone())])? };
+    let stream_descriptor = unsafe { MFCreateStreamDescriptor(MF_CAMERA_STREAM_ID, &types)? };
     set_stream_attributes(&stream_descriptor)?;
     unsafe {
         stream_descriptor
@@ -242,8 +257,8 @@ fn create_attributes(capacity: u32) -> Result<IMFAttributes> {
     attributes.ok_or_else(|| hresult(E_UNEXPECTED))
 }
 
-fn create_canonical_media_type() -> Result<IMFMediaType> {
-    let selected = fixture_stream_spec();
+fn create_canonical_media_type(mode: CameraMode) -> Result<IMFMediaType> {
+    let selected = mode.spec();
     let media_type = unsafe { MFCreateMediaType()? };
     unsafe {
         media_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
@@ -293,7 +308,7 @@ fn add_legacy_sensor_profile(attributes: &IMFAttributes) -> Result<()> {
     let profiles = unsafe { MFCreateSensorProfileCollection()? };
     let legacy = unsafe { MFCreateSensorProfile(&KSCAMERAPROFILE_Legacy, 0, PCWSTR::null())? };
     unsafe {
-        legacy.AddProfileFilter(MF_CAMERA_STREAM_ID, w!("((RES==;FRT<=30,1;SUT==))"))?;
+        legacy.AddProfileFilter(MF_CAMERA_STREAM_ID, w!("((RES==;FRT<=60,1;SUT==))"))?;
         profiles.AddProfile(&legacy)?;
         attributes.SetUnknown(&MF_DEVICEMFT_SENSORPROFILE_COLLECTION, &profiles)
     }
@@ -363,6 +378,7 @@ impl LateSharedOutputTimeline {
         &mut self,
         mut frame: GeneratedVideoFrame,
         first_live_frame: bool,
+        mode: CameraMode,
     ) -> Result<GeneratedVideoFrame> {
         frame.descriptor.stream_id = self.stream_id;
         frame.descriptor.stream_epoch = self.stream_epoch;
@@ -370,7 +386,7 @@ impl LateSharedOutputTimeline {
         frame.descriptor.source_timestamp_nanos = self.next_source_timestamp_nanos;
         frame.descriptor.flags.discontinuity |= first_live_frame;
         frame
-            .validate(&fixture_stream_spec())
+            .validate(&mode.spec())
             .map_err(|_| hresult(E_UNEXPECTED))?;
         self.advance(frame.descriptor.duration_nanos)?;
         Ok(frame)
@@ -388,12 +404,13 @@ impl LateSharedOutputTimeline {
         Ok(())
     }
 
-    fn resume_placeholder_source(&self) -> Result<DeterministicNv12Source> {
-        DeterministicNv12Source::new_at_sequence(
+    fn resume_placeholder_source(&self, mode: CameraMode) -> Result<DeterministicNv12Source> {
+        DeterministicNv12Source::for_mode(
             self.stream_id,
             self.stream_epoch,
             self.next_sequence,
             self.next_source_timestamp_nanos,
+            mode,
         )
         .map_err(|_| hresult(E_UNEXPECTED))
     }
@@ -429,6 +446,7 @@ impl LateSharedSourceCursor {
 }
 
 struct LateSharedFrameProvider {
+    mode: CameraMode,
     target: RegisteredSharedMappingTarget,
     placeholder: Option<DeterministicNv12Source>,
     shared: Option<CameraSharedIngressConsumer>,
@@ -443,6 +461,7 @@ struct LateSharedFrameProvider {
 impl LateSharedFrameProvider {
     fn production(shared: Option<CameraSharedIngressConsumer>) -> Self {
         Self {
+            mode: CameraMode::default(),
             target: RegisteredSharedMappingTarget::Production,
             placeholder: None,
             shared,
@@ -458,6 +477,7 @@ impl LateSharedFrameProvider {
     #[cfg(test)]
     fn local_test(mapping_name: String) -> Self {
         Self {
+            mode: CameraMode::default(),
             target: RegisteredSharedMappingTarget::LocalTest(mapping_name),
             placeholder: None,
             shared: None,
@@ -472,11 +492,18 @@ impl LateSharedFrameProvider {
 
     fn reset_for_start(&mut self, stream_id: StreamId, stream_epoch: u64) -> Result<()> {
         self.placeholder = Some(
-            DeterministicNv12Source::new(stream_id, stream_epoch, 0)
+            DeterministicNv12Source::for_mode(stream_id, stream_epoch, 0, 0, self.mode)
                 .map_err(|_| hresult(E_UNEXPECTED))?,
         );
         self.output_timeline = Some(LateSharedOutputTimeline::new(stream_id, stream_epoch));
         if self.shared.is_none() {
+            if matches!(self.target, RegisteredSharedMappingTarget::Production) {
+                match self.target.open_current() {
+                    Ok(consumer) => self.shared = Some(consumer),
+                    Err(error) if shared_mapping_is_absent(&error) => {}
+                    Err(_) => return Err(hresult(E_UNEXPECTED)),
+                }
+            }
             self.placeholder_frames_until_probe = self.target.initial_probe_delay();
         }
         self.live_started = false;
@@ -510,12 +537,12 @@ impl LateSharedFrameProvider {
                     .map_err(|_| hresult(E_UNEXPECTED))?;
                 frame.map(|frame| {
                     let cursor = LateSharedSourceCursor::new(consumer, &frame);
-                    (cursor, frame)
+                    (cursor, frame, consumer.mode())
                 })
             }
             None => None,
         };
-        if let Some((cursor, frame)) = live_frame {
+        if let Some((cursor, frame, input_mode)) = live_frame {
             if self
                 .last_live_source
                 .is_some_and(|previous| cursor.is_not_newer_than(previous))
@@ -530,7 +557,13 @@ impl LateSharedFrameProvider {
                     .output_timeline
                     .as_mut()
                     .ok_or_else(|| hresult(MF_E_NOTACCEPTING))?
-                    .rebase_live_frame(frame, first_live_frame)?;
+                    .rebase_live_frame(
+                        frame
+                            .fit_camera_mode(input_mode, self.mode)
+                            .map_err(|_| hresult(E_UNEXPECTED))?,
+                        first_live_frame,
+                        self.mode,
+                    )?;
                 self.live_started = true;
                 self.empty_live_polls = 0;
                 self.last_live_source = Some(cursor);
@@ -574,7 +607,7 @@ impl LateSharedFrameProvider {
             self.output_timeline
                 .as_ref()
                 .ok_or_else(|| hresult(MF_E_NOTACCEPTING))?
-                .resume_placeholder_source()?,
+                .resume_placeholder_source(self.mode)?,
         );
         self.shared = None;
         self.live_started = false;
@@ -611,6 +644,7 @@ impl FrameProvider {
 }
 
 struct StreamRuntime {
+    mode: CameraMode,
     core: MfMediaSourceCore,
     frame_provider: FrameProvider,
     timing: Option<MfSampleTimingMapper>,
@@ -620,6 +654,7 @@ struct StreamRuntime {
 impl StreamRuntime {
     fn new(frame_provider: FrameProvider) -> Self {
         Self {
+            mode: CameraMode::default(),
             core: MfMediaSourceCore::default(),
             frame_provider,
             timing: None,
@@ -633,11 +668,12 @@ impl StreamRuntime {
         match &mut self.frame_provider {
             FrameProvider::Fixture { generator } => {
                 *generator = Some(
-                    DeterministicNv12Source::new(stream_id, generation, 0)
+                    DeterministicNv12Source::for_mode(stream_id, generation, 0, 0, self.mode)
                         .map_err(|_| hresult(E_UNEXPECTED))?,
                 );
             }
             FrameProvider::LateShared(provider) => {
+                provider.mode = self.mode;
                 provider.reset_for_start(stream_id, generation)?;
             }
             FrameProvider::External(_) | FrameProvider::Shared(_) => {}
@@ -672,7 +708,9 @@ impl StreamRuntime {
             FrameProvider::Shared(consumer) => consumer
                 .try_read_latest()
                 .map_err(|_| hresult(E_UNEXPECTED))?
-                .ok_or_else(|| hresult(MF_E_NOTACCEPTING)),
+                .ok_or_else(|| hresult(MF_E_NOTACCEPTING))?
+                .fit_camera_mode(consumer.mode(), self.mode)
+                .map_err(|_| hresult(E_UNEXPECTED)),
             FrameProvider::LateShared(provider) => provider.next_frame(),
         }
     }
@@ -1044,8 +1082,8 @@ mod tests {
     use capyio_windows_camera::DeterministicNv12Source;
     use windows::{
         Win32::Media::MediaFoundation::{
-            IMF2DBuffer, IMFSample, IMFSampleAllocatorControl, IMFVideoSampleAllocator,
-            MEMediaSample, MF_EVENT_FLAG_NO_WAIT, MFCreateVideoSampleAllocatorEx,
+            IMFSample, IMFSampleAllocatorControl, IMFVideoSampleAllocator, MEMediaSample,
+            MF_EVENT_FLAG_NO_WAIT, MFCreateMemoryBuffer, MFCreateVideoSampleAllocatorEx,
         },
         core::{IUnknown, Interface},
     };
@@ -1073,6 +1111,51 @@ mod tests {
         assert!(!shared_mapping_is_absent(
             &CameraSharedIngressError::InvalidLayout
         ));
+    }
+
+    #[test]
+    fn changing_capture_content_keeps_mf_activation_and_timeline_at_1080p60() {
+        let mode = CameraMode::Hd1080p60;
+        let name = format!(
+            "Local\\CapyIO.CameraIngress.v2.test.{}.switch",
+            std::process::id()
+        );
+        let stream = StreamId::new();
+        let mut producer =
+            CameraSharedIngressProducer::create_local_test_mode(&name, stream, 19, mode).unwrap();
+        let reader = CameraSharedIngressConsumer::open_local_test_current(&name).unwrap();
+        let mut mf = StreamRuntime::new(FrameProvider::Shared(reader));
+        mf.mode = mode;
+        mf.core
+            .start(
+                capyio_windows_camera::MfPresentationSelection::canonical(),
+                0,
+            )
+            .unwrap();
+        mf.reset_for_start(0).unwrap();
+        let activation = mf.core.stream_generation();
+        let mut camera = DeterministicNv12Source::for_mode(stream, 19, 0, 0, mode).unwrap();
+        // Simulate distinct normalized lens and rotation output on the same encoder stream.
+        for (sequence, luma) in [16, 80, 145, 235].into_iter().enumerate() {
+            let mut frame = camera.next_frame().unwrap();
+            frame.payload[..1920 * 1080].fill(luma);
+            producer.publish(frame).unwrap();
+            let delivered = mf.next_frame().unwrap();
+            assert_eq!(
+                (
+                    delivered.descriptor.stream_id,
+                    delivered.descriptor.stream_epoch
+                ),
+                (stream, 19)
+            );
+            assert_eq!(delivered.descriptor.sequence, sequence as u64);
+            assert_eq!(
+                delivered.descriptor.source_timestamp_nanos,
+                sequence as u64 * 1_000_000_000 / 60
+            );
+            assert_eq!(delivered.payload[0], luma);
+            assert_eq!(mf.core.stream_generation(), activation);
+        }
     }
 
     #[test]
@@ -1627,6 +1710,118 @@ mod tests {
         unsafe { buffer_2d.Unlock2D().expect("unlock 2D sample") };
         first_luma
     }
+
+    #[test]
+    fn start_updates_current_media_type_and_allows_multiclient_mode_reconfiguration() {
+        let _media_foundation = MediaFoundationRuntime::startup().expect("start Media Foundation");
+        let mapping_name = format!(
+            "Local\\CapyIO.CameraIngress.v{CAMERA_SHARED_INGRESS_VERSION}.test.{}.multiclient",
+            std::process::id()
+        );
+        let attributes = create_attributes(1).expect("activation attributes");
+        let handle = create_media_source_with_attributes(
+            &attributes,
+            FrameProvider::LateShared(LateSharedFrameProvider::local_test(mapping_name)),
+        )
+        .expect("create multi-format late-shared source");
+        let source = handle.source();
+        let stream = handle.stream();
+        let allocator_control: IMFSampleAllocatorControl =
+            source.cast().expect("allocator control");
+        let allocator = create_video_sample_allocator();
+        unsafe {
+            allocator_control
+                .SetDefaultAllocator(0, &allocator)
+                .expect("set allocator");
+            source
+                .SetD3DManager(None::<&IUnknown>)
+                .expect("resetting null D3D manager succeeds");
+        }
+
+        let start_with_mode = |mode: CameraMode| {
+            let presentation = unsafe {
+                source
+                    .CreatePresentationDescriptor()
+                    .expect("presentation descriptor")
+            };
+            let mut selected = BOOL::default();
+            let mut stream_descriptor = None;
+            unsafe {
+                presentation
+                    .GetStreamDescriptorByIndex(0, &mut selected, &mut stream_descriptor)
+                    .expect("stream descriptor");
+            }
+            let media_type = create_canonical_media_type(mode).expect("canonical media type");
+            unsafe {
+                stream_descriptor
+                    .expect("stream descriptor value")
+                    .GetMediaTypeHandler()
+                    .expect("type handler")
+                    .SetCurrentMediaType(&media_type)
+                    .expect("select presentation type");
+            }
+            let start_position = PROPVARIANT::from(0_i64);
+            unsafe {
+                source
+                    .Start(&presentation, ptr::null(), &start_position)
+                    .expect("start or reconfigure source");
+                while source.GetEvent(MF_EVENT_FLAG_NO_WAIT).is_ok() {}
+                while stream.GetEvent(MF_EVENT_FLAG_NO_WAIT).is_ok() {}
+            }
+            let current = unsafe {
+                stream
+                    .GetStreamDescriptor()
+                    .expect("stream descriptor")
+                    .GetMediaTypeHandler()
+                    .expect("stream type handler")
+                    .GetCurrentMediaType()
+                    .expect("current media type")
+            };
+            let frame_size = unsafe { current.GetUINT64(&MF_MT_FRAME_SIZE).expect("frame size") };
+            let frame_rate = unsafe { current.GetUINT64(&MF_MT_FRAME_RATE).expect("frame rate") };
+            assert_eq!((frame_size >> 32) as u32, mode.spec().width);
+            assert_eq!(frame_size as u32, mode.spec().height);
+            assert_eq!(
+                (frame_rate >> 32) as u32,
+                mode.spec().frame_rate.numerator()
+            );
+        };
+
+        start_with_mode(CameraMode::Hd720p30);
+        start_with_mode(CameraMode::Hd720p30);
+        start_with_mode(CameraMode::Hd1080p30);
+        unsafe {
+            source.Stop().expect("stop source");
+            source.Shutdown().expect("shutdown source");
+        }
+    }
+
+    #[test]
+    fn write_frame_to_buffer_supports_contiguous_memory_buffer_fallback() {
+        let _media_foundation = MediaFoundationRuntime::startup().expect("start Media Foundation");
+        let mode = CameraMode::Hd720p30;
+        let stream_id = StreamId::new();
+        let mut source =
+            DeterministicNv12Source::for_mode(stream_id, 1, 0, 0, mode).expect("test source");
+        let mut frame = source.next_frame().expect("generated frame");
+        frame.payload[0] = 205;
+        let expected_bytes = mode.spec().packed_frame_bytes().expect("packed bytes");
+        let buffer = unsafe {
+            MFCreateMemoryBuffer(u32::try_from(expected_bytes).expect("u32 bytes"))
+                .expect("memory buffer")
+        };
+        assert!(buffer.cast::<IMF2DBuffer2>().is_err());
+        write_frame_to_buffer(&frame, mode, &buffer).expect("fallback contiguous write");
+        assert_eq!(
+            unsafe { buffer.GetCurrentLength().expect("current length") } as usize,
+            usize::try_from(expected_bytes).expect("usize bytes")
+        );
+        let mut locked = ptr::null_mut();
+        unsafe { buffer.Lock(&mut locked, None, None).expect("lock buffer") };
+        let first_luma = unsafe { *locked };
+        unsafe { buffer.Unlock().expect("unlock buffer") };
+        assert_eq!(first_luma, 205);
+    }
 }
 
 struct StreamShared {
@@ -1830,14 +2025,31 @@ impl IMFMediaSource_Impl for CapyIoMediaSource_Impl {
             return Err(hresult(MF_E_UNSUPPORTED_TIME_FORMAT));
         }
         let selected_media_type = selected_media_type(presentation_descriptor.ok()?)?;
+        let size = unsafe { selected_media_type.GetUINT64(&MF_MT_FRAME_SIZE)? };
+        let rate = unsafe { selected_media_type.GetUINT64(&MF_MT_FRAME_RATE)? };
+        if rate as u32 != 1
+            || unsafe { selected_media_type.GetGUID(&MF_MT_SUBTYPE)? } != MFVideoFormat_NV12
+        {
+            return Err(hresult(E_INVALIDARG));
+        }
+        let mode =
+            CameraMode::from_dimensions((size >> 32) as u32, size as u32, (rate >> 32) as u32)
+                .ok_or_else(|| hresult(E_INVALIDARG))?;
         let start_time_100ns = unsafe { MFGetSystemTime() };
         let events = {
             let mut runtime = self.lock_runtime()?;
             let repeated_start =
                 runtime.core.source_state() == capyio_windows_camera::MfMediaSourceState::Started;
+            let mode_changed = runtime.mode != mode;
             if !repeated_start {
+                runtime.mode = mode;
                 self.stream_shared
                     .initialize_allocator(&selected_media_type)?;
+            } else if mode_changed {
+                self.stream_shared.uninitialize_allocator()?;
+                self.stream_shared
+                    .initialize_allocator(&selected_media_type)?;
+                runtime.mode = mode;
             }
             let events = runtime
                 .core
@@ -1846,13 +2058,19 @@ impl IMFMediaSource_Impl for CapyIoMediaSource_Impl {
                     start_time_100ns,
                 )
                 .map_err(|_| hresult(MF_E_INVALID_STATE_TRANSITION))?;
-            if !repeated_start {
+            if !repeated_start || mode_changed {
                 runtime.reset_for_start(start_time_100ns)?;
             }
             events
         };
 
         let stream = self.stream()?;
+        unsafe {
+            stream
+                .GetStreamDescriptor()?
+                .GetMediaTypeHandler()?
+                .SetCurrentMediaType(&selected_media_type)?;
+        }
         let stream_unknown: IUnknown = stream.cast()?;
         let first_event = events[0];
         let event_type = match first_event {
@@ -1935,9 +2153,13 @@ impl IMFMediaSourceEx_Impl for CapyIoMediaSource_Impl {
         Ok(self.stream_attributes.clone())
     }
 
-    fn SetD3DManager(&self, _manager: Ref<'_, IUnknown>) -> Result<()> {
+    fn SetD3DManager(&self, manager: Ref<'_, IUnknown>) -> Result<()> {
         self.check_active()?;
-        Err(hresult(E_NOTIMPL))
+        if manager.is_none() {
+            Ok(())
+        } else {
+            Err(hresult(E_NOTIMPL))
+        }
     }
 }
 
@@ -2191,7 +2413,7 @@ fn create_sample(
     token: Option<IUnknown>,
     frame: GeneratedVideoFrame,
 ) -> Result<(IMFSample, u64)> {
-    let selected = fixture_stream_spec();
+    let selected = runtime.mode.spec();
     if runtime.timing.is_none() {
         runtime.timing = Some(
             MfSampleTimingMapper::new(
@@ -2213,7 +2435,7 @@ fn create_sample(
 
     let sample = unsafe { allocator.AllocateSample()? };
     let buffer = unsafe { sample.GetBufferByIndex(0)? };
-    write_frame_to_buffer(&frame, &buffer)?;
+    write_frame_to_buffer(&frame, runtime.mode, &buffer)?;
     unsafe {
         sample.SetSampleTime(timing.sample_time_100ns)?;
         sample.SetSampleDuration(timing.sample_duration_100ns)?;
@@ -2229,44 +2451,88 @@ fn create_sample(
 
 fn write_frame_to_buffer(
     frame: &capyio_windows_camera::GeneratedVideoFrame,
+    mode: CameraMode,
     buffer: &IMFMediaBuffer,
 ) -> Result<()> {
-    let buffer_2d: IMF2DBuffer2 = buffer.cast()?;
-    let mut scanline = ptr::null_mut();
-    let mut pitch = 0_i32;
-    let mut buffer_start = ptr::null_mut();
-    let mut buffer_length = 0_u32;
-    unsafe {
-        buffer_2d.Lock2DSize(
-            windows::Win32::Media::MediaFoundation::MF2DBuffer_LockFlags_Write,
-            &mut scanline,
-            &mut pitch,
-            &mut buffer_start,
-            &mut buffer_length,
-        )?;
-    }
-    let copy_result = if scanline.is_null() || buffer_start.is_null() || pitch <= 0 {
-        Err(hresult(E_UNEXPECTED))
-    } else {
-        let scanline_address = scanline as usize;
-        let buffer_address = buffer_start as usize;
-        let length = buffer_length as usize;
-        if scanline_address < buffer_address || scanline_address - buffer_address > length {
+    let required_bytes = if let Ok(buffer_2d) = buffer.cast::<IMF2DBuffer2>() {
+        let mut scanline = ptr::null_mut();
+        let mut pitch = 0_i32;
+        let mut buffer_start = ptr::null_mut();
+        let mut buffer_length = 0_u32;
+        unsafe {
+            buffer_2d.Lock2DSize(
+                windows::Win32::Media::MediaFoundation::MF2DBuffer_LockFlags_Write,
+                &mut scanline,
+                &mut pitch,
+                &mut buffer_start,
+                &mut buffer_length,
+            )?;
+        }
+        let copy_result = if scanline.is_null() || buffer_start.is_null() || pitch <= 0 {
             Err(hresult(E_UNEXPECTED))
         } else {
-            let available = length - (scanline_address - buffer_address);
+            let scanline_address = scanline as usize;
+            let buffer_address = buffer_start as usize;
+            let length = buffer_length as usize;
+            if scanline_address < buffer_address || scanline_address - buffer_address > length {
+                Err(hresult(E_UNEXPECTED))
+            } else {
+                let available = length - (scanline_address - buffer_address);
+                let destination = unsafe { std::slice::from_raw_parts_mut(scanline, available) };
+                copy_camera_nv12_to_strided_buffer(frame, mode, pitch as usize, destination)
+                    .map_err(|_| hresult(E_UNEXPECTED))
+            }
+        };
+        let unlock_result = unsafe { buffer_2d.Unlock2D() };
+        let layout = copy_result?;
+        unlock_result?;
+        layout.required_bytes
+    } else if let Ok(buffer_2d) = buffer.cast::<IMF2DBuffer>() {
+        let mut scanline = ptr::null_mut();
+        let mut pitch = 0_i32;
+        unsafe { buffer_2d.Lock2D(&mut scanline, &mut pitch)? };
+        let copy_result = (|| {
+            if scanline.is_null() || pitch <= 0 {
+                return Err(hresult(E_UNEXPECTED));
+            }
+            let pitch = pitch as usize;
+            let height = mode.spec().height as usize;
+            let rows = height
+                .checked_add(height / 2)
+                .ok_or_else(|| hresult(E_UNEXPECTED))?;
+            let min_bytes = pitch
+                .checked_mul(rows)
+                .ok_or_else(|| hresult(E_UNEXPECTED))?;
+            let contiguous_length = unsafe { buffer_2d.GetContiguousLength() }
+                .ok()
+                .map_or(min_bytes, |length| length as usize);
+            let available = contiguous_length.max(min_bytes);
             let destination = unsafe { std::slice::from_raw_parts_mut(scanline, available) };
-            copy_nv12_to_strided_buffer(frame, pitch as usize, destination)
+            copy_camera_nv12_to_strided_buffer(frame, mode, pitch, destination)
                 .map_err(|_| hresult(E_UNEXPECTED))
-        }
+        })();
+        let unlock_result = unsafe { buffer_2d.Unlock2D() };
+        let layout = copy_result?;
+        unlock_result?;
+        layout.required_bytes
+    } else {
+        let mut data = ptr::null_mut();
+        let mut max_length = 0_u32;
+        unsafe { buffer.Lock(&mut data, Some(&mut max_length), None)? };
+        let copy_result = if data.is_null() {
+            Err(hresult(E_UNEXPECTED))
+        } else {
+            let destination = unsafe { std::slice::from_raw_parts_mut(data, max_length as usize) };
+            copy_camera_nv12_to_strided_buffer(frame, mode, mode.spec().width as usize, destination)
+                .map_err(|_| hresult(E_UNEXPECTED))
+        };
+        let unlock_result = unsafe { buffer.Unlock() };
+        let layout = copy_result?;
+        unlock_result?;
+        layout.required_bytes
     };
-    let unlock_result = unsafe { buffer_2d.Unlock2D() };
-    let layout = copy_result?;
-    unlock_result?;
     unsafe {
-        buffer.SetCurrentLength(
-            u32::try_from(layout.required_bytes).map_err(|_| hresult(E_UNEXPECTED))?,
-        )
+        buffer.SetCurrentLength(u32::try_from(required_bytes).map_err(|_| hresult(E_UNEXPECTED))?)
     }
 }
 

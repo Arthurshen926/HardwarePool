@@ -1,8 +1,41 @@
-# CapyIO Data-Plane Bootstrap
+# CapyIO data plane
 
-> Status: bounded semantic foundation; no production network binding selected;
-> Audio Share and MicYou AdapterManaged compatibility bindings exist for trusted
-> labs, and ADR 0041 defines their future common platform/transport seam
+## M3 CDP1 audio playout
+
+PCM uses the existing compact CPYA fragments. When reciprocal offers enable adaptive Opus, a deadline unit with first byte 2 carries one current access unit followed by at most one redundant preceding unit. Each unit starts with four big-endian u64 values (first sequence, first sample index, first timestamp and second timestamp), a discontinuity byte (0 or 1), a big-endian u16 compressed length and 1–480 compressed bytes. Each represents two consecutive 480-frame S16LE packets. The receiver validates bounds and consecutive indices before decoding. A single-byte reverse unit of value 3 reports missing packets or incomplete fragments after a two-packet reorder window. Value 4 requests PCM for the remaining epoch after three failed platform decode attempts. Loss reports are rate-limited and compression holds for three seconds after pressure. Only authenticated, mutually enabled bindings accept the extension.
+
+The jitter target per input is 480 sample frames on USB, 720–1,200 on LAN and 1,200–2,880 on a pressured LAN or Tailscale. Smoothed arrival variation adjusts the target within those limits. The ASRC adjusts consumption using ClockDriftEstimator and occupancy feedback. A playback callback can conceal uncovered sample indices with a decaying signal. Device-clock stability and packet loss are evaluated separately. [ADR 1607](adr/1607-omnidirectional-mixing-audio-hub-and-asrc.md)
+
+
+## Encrypted personal mesh bindings
+
+The committed v2 Session negotiates CDP1 in `capyio-transport`. The 32-byte authenticated header contains magic, version, kind, zero flags, header size, inbound handle, generation, packet number and plaintext length. Data, cumulative delivery ACK, path challenge and path response use kinds 1 through 4. Counters and receive windows belong to directional keys across all carriers. Native workers use ordered delivery for CAVC and input records, and deadline datagrams for PCM fragments. A UDP record is bounded to 1,200 bytes. Framed streams use a four-byte big-endian record length. See the [wire vectors and key schedule](adr/1602-tri-path-encrypted-capy-data-plane.md).
+
+A receive key commits its 1,024-packet replay window after authentication. OrderedReliable pipelines up to 512 units and 4 MiB across frame boundaries. The migrating receiver bounds ready plus reordered units to 4,096. It sends the next contiguous sequence at the end of a burst, every 16 contiguous records, immediately on a gap and under receive pressure. A producer services pending ACKs and retries while idle and flushes at clean end of stream. The 32-byte header and key schedule are specified by ADR 1602. [ADR 1609](adr/1609-cdp1-pipelined-sliding-window-and-coalesced-ack.md)
+
+## Office display media
+
+An ordered binding carries one 18-byte `CDV1` header unit followed by the
+declared Annex-B access unit in slices of 1,144 bytes (the final slice may
+be shorter). Integers use big endian. The header contains the four-byte
+magic, a codec byte (1 AVC, 2 HEVC), a key-picture byte (0 or 1), an
+eight-byte presentation time in microseconds and a four-byte payload size
+bounded to 16 MiB. A partial record ends that stream.
+
+The separate deadline binding carries type 1 position units of 38 bytes.
+The visibility byte is followed by two unsigned 16-bit normalized hotspot
+coordinates and a 32-byte SHA-256 shape ID. Type 2 units carry the shape ID,
+four-byte total length, two-byte piece index and up to 1,024 shape bytes.
+The hashed shape starts with kind (1 monochrome, 2 color, 4 masked color)
+and four unsigned 16-bit fields for width, height, hotspot x and hotspot y.
+The remaining bytes are tightly packed DXGI bitmap rows. The monochrome
+height describes one mask. The AND plane precedes the XOR plane. Each axis
+is bounded to 256 pixels. Cache entries and in-progress fragments expire
+with the epoch. Type 3 echoes the 38-byte position with the type byte changed,
+acknowledging both the position and its referenced shape. Type 4 is a one-byte
+request from a replacement renderer for a fresh key picture and cursor state.
+The source rate-limits this request. Session probes continue during video idle.
+[ADR 1605](adr/1605-office-virtual-display-zero-idle-and-hardware-cursor.md)
 
 ## 1. Purpose
 

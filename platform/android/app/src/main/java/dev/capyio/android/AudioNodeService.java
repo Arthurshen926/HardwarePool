@@ -2,21 +2,20 @@ package dev.capyio.android;
 
 import android.Manifest;
 import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.hardware.SensorManager;
+import android.hardware.display.DisplayManager;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.os.Vibrator;
+import android.view.Display;
+import android.view.Surface;
 
 import dev.capyio.android.contract.ActualAudioFormat;
 import dev.capyio.android.contract.AudioCapabilityKind;
@@ -80,8 +79,7 @@ public final class AudioNodeService extends Service {
     private volatile boolean publicationForeground;
     private volatile boolean backgroundWaitingForeground;
 
-    private static final String NOTIFICATION_CHANNEL_ID = "capyio-audio-node-v1";
-    private static final int NOTIFICATION_ID = 4101;
+    private AndroidNodeNotification nodeNotification;
     private static final String PROBLEM_FOREGROUND = "CAPY.ANDROID.FOREGROUND_DENIED";
     private static final String PROBLEM_PERMISSION = "CAPY.ANDROID.MIC_PERMISSION_DENIED";
 
@@ -94,13 +92,14 @@ public final class AudioNodeService extends Service {
     private final TouchpadNodeController touchpadController = new TouchpadNodeController();
     private final CapabilityLifecycleController hapticsController =
             new CapabilityLifecycleController();
-    private final AndroidSharingSelection sharingSelection = new AndroidSharingSelection();
+    private AndroidCatalogModule catalogModule;
 
     private CapabilityModuleRegistry capabilityRegistry;
     private MicrophoneSourceAdapter microphoneAdapter;
     private SpeakerSinkAdapter speakerAdapter;
     private ImuSourceAdapter imuAdapter;
     private volatile boolean gamepadMotionEnabled;
+    private int touchpadOptions=TouchpadTuning.DEFAULT;
     private long controllerSettingsRevision;
     private long controllerSettingsRequestId;
     private String controllerSettingsError = "";
@@ -108,14 +107,21 @@ public final class AudioNodeService extends Service {
     private TouchpadRouteAdapter touchpadAdapter;
     private AndroidHapticsSinkAdapter hapticsAdapter;
     private HapticsDataWorker hapticsDataWorker;
+    private EdgeClipboard edgeClipboard;
     private AndroidNativeCatalogRuntime catalogRuntime;
-    private AndroidNativeControlListener controlListener;
-    private static final String TOUCHPAD_TRUST_PREFERENCES = "capyio_touchpad_trust_v1";
+    private final AndroidResourceConsentModule resourceConsent = new AndroidResourceConsentModule(this);
     private long nextRememberedConsentCheck;
-    private boolean applyControllerPreferences(boolean enabled, int strength) {
+    // The remote settings acknowledgement must follow durable storage; rollback
+    // also uses commit so a failed revision is not acknowledged as persisted.
+    @android.annotation.SuppressLint("ApplySharedPref")
+    private boolean applyControllerPreferences(boolean enabled, int strength) {return applyControllerPreferences(enabled,strength,touchpadOptions);}
+    @android.annotation.SuppressLint("ApplySharedPref")
+    private boolean applyControllerPreferences(boolean enabled, int strength,int touchpad) {
+        if(!TouchpadTuning.valid(touchpad))return false;
         if (strength < 0 || strength > 100) return false;
-        if (enabled == gamepadMotionEnabled && strength == hapticsAdapter.strengthPercent()) return true;
+        if (touchpad==touchpadOptions && enabled == gamepadMotionEnabled && strength == hapticsAdapter.strengthPercent()) return true;
         boolean startedMotion = enabled && !gamepadMotionEnabled
+                && (controllerUse == null || !controllerUse.ownsRoute() || controllerRouteAdapter.motionStream != null)
                 && gamepadController.lifecycle().state() == CapabilityLifecycleState.ACTIVE;
         if (startedMotion && !imuAdapter.startForGamepad()) return false;
         int previousStrength = hapticsAdapter.strengthPercent();
@@ -126,16 +132,18 @@ public final class AudioNodeService extends Service {
         }
         long revision = controllerSettingsRevision + 1;
         boolean saved = getSharedPreferences("capyio-gamepad", MODE_PRIVATE).edit()
-                .putBoolean("motion-enabled", enabled).putInt("haptics-strength", strength)
+                .putInt("touchpad-options",touchpad).putBoolean("motion-enabled", enabled).putInt("haptics-strength", strength)
                 .putLong("settings-revision", revision).commit();
         if (!saved) {
             hapticsAdapter.setStrengthPercent(previousStrength);
             if (startedMotion) imuAdapter.stopForGamepad();
             getSharedPreferences("capyio-gamepad", MODE_PRIVATE).edit()
-                    .putBoolean("motion-enabled", gamepadMotionEnabled).putInt("haptics-strength", previousStrength)
+                    .putInt("touchpad-options",touchpadOptions).putBoolean("motion-enabled", gamepadMotionEnabled).putInt("haptics-strength", previousStrength)
                     .putLong("settings-revision", controllerSettingsRevision).commit();
             return false;
         }
+        touchpadAdapter.configure(touchpad);
+        touchpadOptions=touchpad;
         gamepadMotionEnabled = enabled;
         if (!enabled) imuAdapter.stopForGamepad();
         controllerSettingsRevision = revision;
@@ -150,7 +158,7 @@ public final class AudioNodeService extends Service {
     private void synchronizeControllerSettings() {
         try {
             String pending = catalogRuntime.controllerSettings(controllerSettingsRevision,
-                    gamepadMotionEnabled, hapticsAdapter.strengthPercent(),
+                    gamepadMotionEnabled, hapticsAdapter.strengthPercent(), touchpadOptions,
                     controllerSettingsRequestId, controllerSettingsError);
             if ("null".equals(pending)) return;
             org.json.JSONObject request = new org.json.JSONObject(pending);
@@ -163,7 +171,7 @@ public final class AudioNodeService extends Service {
                 int strength = request.getInt("hapticsStrength");
                 // Reject the complete edit if enabling an already-running controller's
                 // motion source fails, leaving the previous strength unchanged.
-                if (!applyControllerPreferences(enabled, strength)) error = "settings_apply_failed";
+                if (!applyControllerPreferences(enabled, strength, request.optInt("touchpadOptions",touchpadOptions))) error = "settings_apply_failed";
             }
             controllerSettingsRequestId = id;
             controllerSettingsError = error;
@@ -173,44 +181,21 @@ public final class AudioNodeService extends Service {
         }
     }
 
-    private String authenticatedControllerReceiver = "null";
-    private String controllerUseRoute = "";
-    private String controllerUseJson = "null";
-    private long controllerUseStartedAt;
-    private String controllerUseDiagnosticState = "";
-    private final java.util.Map<String, AudioRouteJob> audioRouteJobs = new java.util.HashMap<>();
-    private String audioUsesJson = "[]";
-    private String cameraUseJson = "{\"status\":\"idle\"}";
-    private String displayUseJson = "{\"status\":\"idle\"}";
-    private String displayOperation;
-    private boolean displayReceiverOpened;
-    private String cameraRouteId;
-    private long cameraRouteStartedAt;
-    private static final class AudioRouteJob {
-        final String id;
-        final AudioCapabilityKind kind;
-        final dev.capyio.android.lan.NativeLanRouteGuard guard;
-        final java.net.DatagramSocket socket;
-        boolean started;
-        long startedAt;
-        AudioRouteJob(String id, AudioCapabilityKind kind, dev.capyio.android.lan.NativeLanRouteGuard guard, java.net.DatagramSocket socket) {
-            this.id=id; this.kind=kind; this.guard=guard; this.socket=socket;
-        }
-    }
+    private AndroidControllerUseModule controllerUse;
+    private AndroidAudioUseModule audioUse;
+    private final AndroidCameraUseModule cameraUse = new AndroidCameraUseModule(this);
     private final Runnable secureTouchpadPoll = new Runnable() {
         @Override public void run() {
             synchronized (AudioNodeService.this) {
                 if (destroying || catalogRuntime == null) return;
                 synchronizeControllerSettings();
-                synchronizeControllerUse();
-                synchronizeAudioUses();
-                synchronizeCameraUse();
-                synchronizeDisplayUse();
+                controllerUse.synchronize(catalogRuntime);
+                audioUse.synchronize(catalogRuntime);
+                cameraUse.synchronize(catalogRuntime);
                 long now = android.os.SystemClock.elapsedRealtime();
                 if (now >= nextRememberedConsentCheck) {
                     nextRememberedConsentCheck = now + 1000;
-                    approveRememberedTouchpadRequests();
-                    configureAuthenticatedControllerReceiver();
+                    resourceConsent.approveRemembered(catalogRuntime, control.state(), control.directory());
                 }
                 long hapticsJob = AndroidNativeHapticsData.nativePending(catalogRuntime.nativeHandle());
                 if (hapticsJob > 0 && (hapticsDataWorker == null || !hapticsDataWorker.isAlive())) {
@@ -251,10 +236,8 @@ public final class AudioNodeService extends Service {
             mainHandler.postDelayed(this, 100);
         }
     };
-    private AndroidPairingDirectoryStore pairingDirectoryStore;
-    private byte[] pairedDirectoryJson;
-    private String pairingStoreState = "not_configured";
-    private int pairedPeerCount;
+    private AndroidControlModule control;
+    private AndroidFilelessPairing filelessPairing;
     private String nativeCatalogJson;
     private String nodeId;
     private HardwarePresence touchSurfacePresence;
@@ -262,279 +245,12 @@ public final class AudioNodeService extends Service {
     private boolean destroying;
     private Runnable stateListener;
 
-    private long activePairingGeneration(String peerId) throws org.json.JSONException {
-        if (!"ready".equals(pairingStoreState) || pairedDirectoryJson == null) return -1;
-        org.json.JSONArray peers = new org.json.JSONObject(new String(
-                pairedDirectoryJson, java.nio.charset.StandardCharsets.UTF_8)).getJSONArray("peers");
-        for (int index = 0; index < peers.length(); index++) {
-            org.json.JSONObject peer = peers.getJSONObject(index);
-            if (peerId.equals(peer.getString("nodeId"))
-                    && "active".equals(peer.getJSONObject("pairing").getString("state"))) {
-                return peer.getLong("pairedAtMs");
-            }
-        }
-        return -1;
-    }
-
-    private void approveRememberedTouchpadRequests() {
-        try {
-            org.json.JSONArray requests = new org.json.JSONArray(catalogRuntime.touchpadRequestsJson());
-            android.content.SharedPreferences trusted = getSharedPreferences(
-                    TOUCHPAD_TRUST_PREFERENCES, Context.MODE_PRIVATE);
-            for (int index = 0; index < requests.length(); index++) {
-                org.json.JSONObject request = requests.getJSONObject(index);
-                String peer = request.getString("peerNodeId");
-                long generation = activePairingGeneration(peer);
-                String key = resourceTrustKey(request);
-                // Legacy peer-only grants applied only to touchpad, never actuators.
-                if (ResourceConsentMemory.allows(request.optString("resourceKind"), generation,
-                        trusted.getLong(key, -1), trusted.getLong(peer, -1))) {
-                    catalogRuntime.resolveTouchpadRequest(request.getString("routeId"), true);
-                }
-            }
-        } catch (org.json.JSONException unavailable) {
-            // Keep the normal visible approval request when metadata is unavailable.
-        }
-    }
-
-    private static String resourceTrustKey(org.json.JSONObject request) throws org.json.JSONException {
-        return request.getString("peerNodeId") + ":" + request.getString("capabilityId");
-    }
-
     private void stopHapticsData() {
         if (hapticsDataWorker != null) hapticsDataWorker.stopData();
         hapticsAdapter.stop();
     }
 
-    private void configureAuthenticatedControllerReceiver() {
-        String current = catalogRuntime.controllerReceiverJson();
-        if (current.equals(authenticatedControllerReceiver)) return;
-        if (!controllerUseRoute.isEmpty()) {
-            // The authorized Route owner configured this exact session's endpoint.
-            // A repeated advertisement must not restart its live sender.
-            authenticatedControllerReceiver = current;
-            return;
-        }
-        controllerRouteAdapter.stop();
-        controllerRouteAdapter.clearEndpoint();
-        authenticatedControllerReceiver = current;
-        if (!"null".equals(current)) {
-            try {
-                org.json.JSONObject offer = new org.json.JSONObject(current);
-                UnifiedCameraNodeFacade.configurePeer(offer.getString("host"));
-                if (offer.getInt("port") != 0 && controllerRouteAdapter.configure(offer.getString("host"),
-                        offer.getInt("port"), offer.getString("token"))) {
-                    // Receiving an offer does not start sensors or touch controls.
-                    // Only an already explicitly active local Source may publish.
-                    startControllerRouteIfNeeded();
-                }
-            } catch (org.json.JSONException invalid) {
-                controllerRouteAdapter.clearEndpoint();
-            }
-        } else {
-            UnifiedCameraNodeFacade.stop(AudioNodeService.this);
-            UnifiedCameraNodeFacade.configurePeer(null);
-        }
-        notifyStateListener();
-    }
 
-    private void synchronizeControllerUse() {
-        try {
-            String current = catalogRuntime.controllerUse("poll", "", "", controllerUseRoute,
-                    controllerRouteAdapter.hasSentFrame());
-            controllerUseJson = current;
-            org.json.JSONObject use = "null".equals(current) ? null : new org.json.JSONObject(current);
-            String diagnostic = use == null ? "idle" : use.optString("routeId") + " "
-                    + use.optString("state") + " run=" + use.optBoolean("shouldRun")
-                    + " " + use.optString("error");
-            if (!diagnostic.equals(controllerUseDiagnosticState)) {
-                controllerUseDiagnosticState = diagnostic;
-                android.util.Log.i("CapyIOController", diagnostic);
-            }
-            if (use == null || !use.optBoolean("shouldRun")) {
-                if (!controllerUseRoute.isEmpty()) {
-                    controllerUseRoute = "";
-                    endGamepad();
-                    endImu();
-                    controllerRouteAdapter.stop();
-                }
-                return;
-            }
-            String route = use.getString("routeId");
-            if (route.equals(controllerUseRoute)) {
-                if (!controllerRouteAdapter.hasSentFrame()
-                        && ("active".equals(use.optString("state"))
-                        || android.os.SystemClock.elapsedRealtime() - controllerUseStartedAt > 10_000)) {
-                    controllerUseJson = catalogRuntime.controllerUse("failed", "", "", route, false);
-                    controllerUseRoute = "";
-                    endGamepad();
-                    endImu();
-                    controllerRouteAdapter.stop();
-                }
-                return;
-            }
-            endGamepad();
-            endImu();
-            controllerRouteAdapter.stop();
-            org.json.JSONObject endpoint = use.getJSONObject("receiver");
-            if (!controllerRouteAdapter.configure(endpoint.getString("host"), endpoint.getInt("port"), endpoint.getString("token"))) return;
-            controllerUseRoute = route;
-            controllerUseStartedAt = android.os.SystemClock.elapsedRealtime();
-            if ("dsu".equals(use.getString("mode"))) beginImu();
-            else beginGamepad();
-            notifyStateListener();
-        } catch (RuntimeException | org.json.JSONException failure) {
-            android.util.Log.w("CapyIOController", "Service controller handoff failed: " + failure.getClass().getSimpleName());
-            if (!controllerUseRoute.isEmpty()) {
-                controllerUseRoute = "";
-                endGamepad();
-                endImu();
-                controllerRouteAdapter.stop();
-            }
-        }
-    }
-
-    private void synchronizeDisplayUse() {
-        try {
-            displayUseJson=catalogRuntime.displayUse("poll","");
-            org.json.JSONObject state=new org.json.JSONObject(displayUseJson);
-            String phase=state.optString("status");
-            if(state.optBoolean("probe")&&!state.optString("routeId").isEmpty()
-                    &&("awaiting_consent".equals(phase)||"starting".equals(phase))) {
-                org.json.JSONObject selected=DisplayQualitySelection.choose(this,state);
-                displayUseJson=catalogRuntime.displayUse(selected!=null?"supported":"failed",
-                        selected!=null?selected.toString():"requested_display_mode_unsupported");
-            }
-            if(state.optBoolean("hasLaunch")&&displayOperation==null) {
-                String operation=state.getString("operationId");
-                byte[] record=catalogRuntime.displayRecord(null);
-                try {
-                    displayOperation=operation;
-                    displayReceiverOpened=false;
-                    dev.capyio.display.app.NodeDisplaySession.open(this,operation,record,new dev.capyio.display.app.NodeDisplaySession.Events(){
-                        public void acknowledged(byte[] acknowledgement){
-                            synchronized(AudioNodeService.this){try{catalogRuntime.displayRecord(acknowledgement);}finally{java.util.Arrays.fill(acknowledgement,(byte)0);}}
-                        }
-                        public void presented(long frames){
-                            synchronized(AudioNodeService.this){if(!destroying&&operation.equals(displayOperation))displayUseJson=catalogRuntime.displayUse("presented",Long.toString(frames));}
-                        }
-                        public void stopped(String failure){
-                            synchronized(AudioNodeService.this){if(!destroying&&operation.equals(displayOperation)){displayOperation=null;displayUseJson=catalogRuntime.displayUse(failure.isEmpty()?"stop":"failed",dev.capyio.display.app.DisplayReceiverPresentation.failure(failure));}}
-                        }
-                    });
-                } finally {java.util.Arrays.fill(record,(byte)0);}
-            }
-            if(displayOperation!=null&&state.optBoolean("ready")&&!displayReceiverOpened) {
-                dev.capyio.display.app.NodeDisplaySession.begin(this,displayOperation);displayReceiverOpened=true;
-            }
-            if(displayOperation!=null && ("idle".equals(phase)||"failed".equals(phase))) {
-                displayOperation=null;dev.capyio.display.app.NodeDisplaySession.stop();
-            }
-        } catch(RuntimeException|org.json.JSONException failure) {
-            displayOperation=null;dev.capyio.display.app.NodeDisplaySession.stop();
-            try{displayUseJson=catalogRuntime.displayUse("failed","display_receiver_failed");}catch(RuntimeException ignored){ }
-        }
-    }
-
-    private void synchronizeCameraUse() {
-        try {
-            cameraUseJson=catalogRuntime.cameraUse("poll","");
-            org.json.JSONObject use=new org.json.JSONObject(cameraUseJson);
-            String id=use.optString("routeId");
-            boolean run=use.optBoolean("shouldRun");
-            if(cameraRouteId!=null&&(!run||!cameraRouteId.equals(id))) {
-                UnifiedCameraNodeFacade.stop(this);cameraRouteId=null;
-            }
-            if(!run)return;
-            if(cameraRouteId==null) {
-                if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) {
-                    cameraUseJson=catalogRuntime.cameraUse("failed","");return;
-                }
-                org.json.JSONObject config=use.getJSONObject("config");
-                if(!UnifiedCameraNodeFacade.configureRoute(config.getString("host"),config.getString("streamId"),config.getLong("epoch"),use.getLong("expiresAtMs"))) {
-                    cameraUseJson=catalogRuntime.cameraUse("failed","");return;
-                }
-                cameraRouteId=id;cameraRouteStartedAt=android.os.SystemClock.elapsedRealtime();
-                UnifiedCameraNodeFacade.start(this);
-            }
-            UnifiedCameraNodeFacade.Snapshot snapshot=UnifiedCameraNodeFacade.snapshot();
-            if(snapshot.sentAccessUnits()>0&&"active".equals(snapshot.state())&&!"active".equals(use.optString("status")))
-                cameraUseJson=catalogRuntime.cameraUse("active","");
-            else if("failed".equals(snapshot.state())||("stopped".equals(snapshot.state())&&android.os.SystemClock.elapsedRealtime()-cameraRouteStartedAt>1000)
-                    ||(snapshot.sentAccessUnits()==0&&android.os.SystemClock.elapsedRealtime()-cameraRouteStartedAt>15000))
-                cameraUseJson=catalogRuntime.cameraUse("failed","");
-        }catch(RuntimeException|org.json.JSONException failed) {
-            if(cameraRouteId!=null){UnifiedCameraNodeFacade.stop(this);cameraRouteId=null;}
-            try{cameraUseJson=catalogRuntime.cameraUse("failed","");}catch(RuntimeException unavailable){/* Runtime teardown also stops capture. */}
-        }
-    }
-
-    private void synchronizeAudioUses() {
-        try {
-            audioUsesJson = catalogRuntime.audioUse("poll", "", "", "", 0);
-            org.json.JSONArray uses = new org.json.JSONArray(audioUsesJson);
-            java.util.Set<String> live = new java.util.HashSet<>();
-            for (int i=0;i<uses.length();i++) if (uses.getJSONObject(i).optBoolean("shouldPrepare")) live.add(uses.getJSONObject(i).getString("routeId"));
-            for (String id : new java.util.ArrayList<>(audioRouteJobs.keySet())) {
-                if (!live.contains(id)) {
-                    AudioRouteJob job=audioRouteJobs.remove(id);
-                    job.guard.revoke(); job.socket.close(); stopCapability(job.kind);
-                }
-            }
-            for (int i=0;i<uses.length();i++) {
-                org.json.JSONObject use=uses.getJSONObject(i);
-                if (!use.optBoolean("shouldPrepare")) continue;
-                String id=use.getString("routeId");
-                try {
-                boolean microphone="microphone".equals(use.getString("direction"));
-                AudioCapabilityKind kind=microphone?AudioCapabilityKind.MICROPHONE_SOURCE:AudioCapabilityKind.SPEAKER_SINK;
-                AudioRouteJob job=audioRouteJobs.get(id);
-                if (job==null) {
-                    AudioCapabilitySnapshot state=microphone?snapshot().microphone():snapshot().speaker();
-                    if (state.state()!=AudioCapabilityState.STOPPED && state.state()!=AudioCapabilityState.FAILED) {
-                        catalogRuntime.audioUse("busy", id,"","",0); continue;
-                    }
-                    org.json.JSONObject config=use.getJSONObject("config");
-                    dev.capyio.android.lan.NativeLanRouteBinding binding=new dev.capyio.android.lan.NativeLanRouteBinding(
-                            java.util.UUID.fromString(use.getString("sessionId")), java.util.UUID.fromString(id),
-                            java.util.UUID.fromString(config.getString("streamId")), config.getLong("epoch"), use.getLong("expiresAtMs"),System.currentTimeMillis());
-                    dev.capyio.android.lan.NativeLanRouteGuard guard=new dev.capyio.android.lan.NativeLanRouteGuard(binding);
-                    java.net.DatagramSocket socket=new java.net.DatagramSocket(0);
-                    boolean configured=false;
-                    try {
-                        configured=microphone?microphoneAdapter.configureRoute(binding.microphoneBaselineConfig(config.getString("host"),socket.getLocalPort(),config.getInt("peerPort"),System.currentTimeMillis()),guard,socket)
-                                :speakerAdapter.configureRoute(binding.speakerBaselineConfig(config.getString("host"),socket.getLocalPort(),config.getInt("peerPort"),System.currentTimeMillis()),guard,socket);
-                        if (!configured) {guard.revoke();socket.close();continue;}
-                        job=new AudioRouteJob(id,kind,guard,socket);
-                        audioRouteJobs.put(id,job);
-                        catalogRuntime.audioUse("prepared",id,"","",socket.getLocalPort());
-                    } catch (RuntimeException | org.json.JSONException failed) {guard.revoke();socket.close();throw failed;}
-                }
-                if (use.optBoolean("shouldRun") && !job.started) {
-                    if (microphone && checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED) {
-                        catalogRuntime.audioUse("failed",id,"","",0); continue;
-                    }
-                    job.started=true; job.startedAt=android.os.SystemClock.elapsedRealtime();
-                    startCapability(kind);
-                }
-                AudioCapabilitySnapshot state=microphone?snapshot().microphone():snapshot().speaker();
-                if (job.started && state.state()==AudioCapabilityState.ACTIVE && state.framesProcessed()>0 && !"active".equals(use.optString("status"))) {
-                    catalogRuntime.audioUse("active",id,"","",0);
-                } else if (job.started && (state.state()==AudioCapabilityState.FAILED || state.state()==AudioCapabilityState.STOPPED
-                        || (microphone && state.framesProcessed()==0 && android.os.SystemClock.elapsedRealtime()-job.startedAt>15_000))) {
-                    catalogRuntime.audioUse("failed",id,"","",0);
-                }
-                } catch (RuntimeException | org.json.JSONException | java.io.IOException failed) {
-                    AudioRouteJob failedJob=audioRouteJobs.remove(id);
-                    if (failedJob!=null) {failedJob.guard.revoke();failedJob.socket.close();stopCapability(failedJob.kind);}
-                    catalogRuntime.audioUse("failed",id,"","",0);
-                }
-            }
-        } catch (RuntimeException | org.json.JSONException failed) {
-            for (AudioRouteJob job:audioRouteJobs.values()) {job.guard.revoke();job.socket.close();stopCapability(job.kind);}
-            audioRouteJobs.clear();
-        }
-    }
 
     public static void startMicrophone(Context context) {
         startForegroundAction(context, ACTION_START_MICROPHONE);
@@ -615,38 +331,29 @@ public final class AudioNodeService extends Service {
                 .edit().putBoolean(BACKGROUND_WAITING_KEY, enabled).apply();
     }
 
+    private java.util.Set<String> disabledClipboardPeers() {
+        return getSharedPreferences("capyio-edge", MODE_PRIVATE)
+                .getStringSet("disabled", java.util.Set.of());
+    }
+
+    private synchronized void syncLocalClipboardChange() {
+        if (catalogRuntime == null) return;
+        catalogRuntime.syncClipboard("");
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
         nodeId = NodeIdentityStore.loadOrCreate(this);
-        pairingDirectoryStore = new AndroidPairingDirectoryStore(this, nodeId);
-        byte[] pendingControlCredential = null;
-        try {
-            pairedDirectoryJson = pairingDirectoryStore.load();
-            pairedPeerCount = pairingDirectoryStore.peerCount(pairedDirectoryJson);
-            AndroidCredentialStore credentialStore = new AndroidCredentialStore(this);
-            String[] activeHandles = pairingDirectoryStore.activeCredentialHandles(
-                    pairedDirectoryJson);
-            for (String handle : activeHandles) {
-                byte[] credential = credentialStore.load(handle);
-                if (activeHandles.length == 1) {
-                    pendingControlCredential = credential;
-                } else {
-                    java.util.Arrays.fill(credential, (byte) 0);
-                }
+        filelessPairing = new AndroidFilelessPairing(this, () -> mainHandler.post(() -> {
+            boolean ready = reloadControlPairing();
+            int port = 0;
+            if (ready && control.listener() != null) {
+                try { port = control.listener().port(); } catch (RuntimeException unavailable) { }
             }
-            pairingStoreState = "ready";
-        } catch (java.io.IOException
-                | AndroidCredentialStore.CredentialStoreException
-                | RuntimeException unavailable) {
-            if (pendingControlCredential != null) {
-                java.util.Arrays.fill(pendingControlCredential, (byte) 0);
-                pendingControlCredential = null;
-            }
-            pairedDirectoryJson = null;
-            pairedPeerCount = 0;
-            pairingStoreState = "failed";
-        }
+            if (filelessPairing != null) filelessPairing.controlReady(port);
+        }));
+        control = new AndroidControlModule(this, nodeId);
         AndroidHardwareInventory inventory = AndroidHardwareInventory.probe(this);
         touchSurfacePresence = inventory.touchSurfacePresence();
         capabilityRegistry = AndroidCapabilityModules.createRegistry(
@@ -694,7 +401,8 @@ public final class AudioNodeService extends Service {
                         stopControllerRouteIfUnused();
                         notifyStateListener();
                     }
-                });
+                },
+                this::currentDisplayRotation);
         gamepadMotionEnabled = getSharedPreferences("capyio-gamepad", MODE_PRIVATE)
                 .getBoolean("motion-enabled", true);
         controllerSettingsRevision = Math.max(1L, getSharedPreferences("capyio-gamepad", MODE_PRIVATE)
@@ -704,8 +412,16 @@ public final class AudioNodeService extends Service {
                 () -> imuController.snapshot().state() == CapabilityLifecycleState.ACTIVE
                         || (gamepadMotionEnabled
                         && gamepadController.lifecycle().state() == CapabilityLifecycleState.ACTIVE));
+        var tuning = getSharedPreferences("capyio-gamepad", MODE_PRIVATE);
+        controllerRouteAdapter.setTuning(tuning.getInt("deadzone", 0), tuning.getInt("gyro-percent", 100));
+        controllerUse = new AndroidControllerUseModule(controllerRouteAdapter,
+                mode -> beginGamepad(), this::endGamepad,
+                admitted -> {
+                    if (admitted && gamepadMotionEnabled) imuAdapter.startForGamepad();
+                    else imuAdapter.stopForGamepad();
+                }, this::notifyStateListener);
         hapticsAdapter = new AndroidHapticsSinkAdapter(
-                getSystemService(Vibrator.class), hapticsController, this::postStateChanged);
+                AndroidHardwareInventory.defaultVibrator(this), hapticsController, this::postStateChanged);
         hapticsAdapter.setStrengthPercent(getSharedPreferences("capyio-gamepad", MODE_PRIVATE)
                 .getInt("haptics-strength", 70));
         touchpadAdapter = new TouchpadRouteAdapter(new TouchpadRouteAdapter.Listener() {
@@ -724,7 +440,12 @@ public final class AudioNodeService extends Service {
                 failTouchpad(generation, problemCode);
             }
         });
-        createNotificationChannel();
+        touchpadOptions=getSharedPreferences("capyio-gamepad",MODE_PRIVATE).getInt("touchpad-options",TouchpadTuning.DEFAULT);
+        if(!TouchpadTuning.valid(touchpadOptions))touchpadOptions=TouchpadTuning.DEFAULT;
+        touchpadAdapter.configure(touchpadOptions);
+        nodeNotification = new AndroidNodeNotification(this,
+                new Intent(this, AudioNodeService.class).setAction(ACTION_STOP_ALL));
+        nodeNotification.createChannel();
         NativeLanMicrophoneSessionConfig microphoneConfig;
         try {
             microphoneConfig = NativeMicrophoneConfigLoader.load(this);
@@ -741,34 +462,17 @@ public final class AudioNodeService extends Service {
         }
         speakerAdapter = new SpeakerSinkAdapter(
                 listenerFor(AudioCapabilityKind.SPEAKER_SINK), speakerConfig);
-        CapabilityCatalogSnapshot startupCatalog = capabilityCatalogSnapshot();
-        // Preserve the previously automatic speaker publication once, then honor opt-outs.
-        android.content.SharedPreferences publicationPreferences = getSharedPreferences(NODE_PREFERENCES, MODE_PRIVATE);
-        if (!publicationPreferences.getBoolean("speaker-publication-migrated", false)) {
-            java.util.Set<String> migrated = new java.util.HashSet<>(publicationPreferences.getStringSet("shared-capabilities", java.util.Set.of()));
-            migrated.add(nodeId + ":android.speaker");
-            publicationPreferences.edit().putStringSet("shared-capabilities", migrated)
-                    .putBoolean("speaker-publication-migrated", true).commit();
-        }
-        for (String selected : getSharedPreferences(NODE_PREFERENCES, MODE_PRIVATE)
-                .getStringSet("shared-capabilities", java.util.Set.of())) {
-            sharingSelection.update(startupCatalog, selected, true);
-        }
-        publicationForeground = !sharingSelection.snapshot().isEmpty();
+        audioUse = new AndroidAudioUseModule(this, microphoneAdapter, speakerAdapter,
+                this::snapshot, this::startCapability, this::stopCapability);
+        catalogModule = new AndroidCatalogModule(getSharedPreferences(NODE_PREFERENCES, MODE_PRIVATE));
+        catalogModule.restore(capabilityCatalogSnapshot());
+        publicationForeground = !catalogModule.selectedIds().isEmpty();
         nativeCatalogJson = publicationCatalogJson();
+        try { edgeClipboard = new EdgeClipboard(getApplicationContext(), this::syncLocalClipboardChange); } catch (java.io.IOException unavailable) { edgeClipboard = null; }
         catalogRuntime = new AndroidNativeCatalogRuntime(nativeCatalogJson);
-        if (pendingControlCredential != null && pairedDirectoryJson != null) {
-            try {
-                controlListener = new AndroidNativeControlListener(
-                        catalogRuntime, nodeId, pairedDirectoryJson, pendingControlCredential);
-            } catch (RuntimeException unavailable) {
-                pairingStoreState = "failed";
-                pairedPeerCount = 0;
-                pairedDirectoryJson = null;
-            } finally {
-                java.util.Arrays.fill(pendingControlCredential, (byte) 0);
-            }
-        }
+        if (!catalogRuntime.clipboardPolicy(disabledClipboardPeers()))
+            throw new IllegalStateException("invalid clipboard preferences");
+        control.reload(catalogRuntime);
         mainHandler.post(secureTouchpadPoll);
     }
 
@@ -776,7 +480,7 @@ public final class AudioNodeService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
         if (ACTION_REFRESH_PUBLICATION.equals(action)) {
-            publicationForeground = !sharingSelection.snapshot().isEmpty();
+            publicationForeground = !catalogModule.selectedIds().isEmpty();
             refreshForegroundSafely();
         } else if (ACTION_ENABLE_BACKGROUND_WAITING.equals(action)) {
             backgroundWaitingForeground = controlListenerAvailable();
@@ -832,7 +536,7 @@ public final class AudioNodeService extends Service {
         } else if (ACTION_START_TOUCHPAD.equals(action)) {
             beginTouchpad();
         } else if (ACTION_STOP_TOUCHPAD.equals(action)) {
-            endTouchpad();
+            endTouchpad(false);
         } else if (ACTION_START_HAPTICS.equals(action)) {
             hapticsAdapter.start();
             refreshForegroundSafely();
@@ -847,7 +551,7 @@ public final class AudioNodeService extends Service {
             stopCapability(AudioCapabilityKind.SPEAKER_SINK);
             endImu();
             endGamepad();
-            endTouchpad();
+            endTouchpad(false);
             stopHapticsData();
             UnifiedCameraNodeFacade.stop(this);
             refreshForegroundSafely();
@@ -863,11 +567,10 @@ public final class AudioNodeService extends Service {
     @Override
     public synchronized void onDestroy() {
         destroying = true;
-        displayOperation=null;
-        dev.capyio.display.app.NodeDisplaySession.stop();
-        if(cameraRouteId!=null){UnifiedCameraNodeFacade.stop(this);cameraRouteId=null;}
-        for (AudioRouteJob job:audioRouteJobs.values()) {job.guard.revoke();job.socket.close();}
-        audioRouteJobs.clear();
+        if (edgeClipboard != null) edgeClipboard.close();
+        if (filelessPairing != null) filelessPairing.close();
+        cameraUse.close();
+        audioUse.close();
         mainHandler.removeCallbacks(secureTouchpadPoll);
         TransitionToken microphone = controller.beginStop(AudioCapabilityKind.MICROPHONE_SOURCE);
         if (microphone.accepted()) {
@@ -892,19 +595,13 @@ public final class AudioNodeService extends Service {
         }
         stopHapticsData();
         controllerRouteAdapter.stop();
-        if (controlListener != null) {
-            controlListener.close();
-            controlListener = null;
-        }
+        control.stopListener();
         if (catalogRuntime != null) {
             catalogRuntime.close();
             catalogRuntime = null;
             nativeCatalogJson = null;
         }
-        pairingDirectoryStore = null;
-        pairedDirectoryJson = null;
-        pairedPeerCount = 0;
-        pairingStoreState = "not_configured";
+        control.clearState();
         stateListener = null;
         super.onDestroy();
     }
@@ -939,38 +636,19 @@ public final class AudioNodeService extends Service {
     }
 
     private synchronized boolean reloadControlPairing() {
-        if (pairingDirectoryStore == null || catalogRuntime == null || destroying) return false;
-        if (controlListener != null) {
-            controlListener.close();
-            controlListener = null;
-        }
-        byte[] credential = null;
+        if (control == null || catalogRuntime == null || destroying) return false;
+        boolean ready = control.reload(catalogRuntime);
+        notifyStateListener();
+        return ready;
+    }
+
+    private int currentDisplayRotation() {
         try {
-            byte[] directory = pairingDirectoryStore.load();
-            String[] activeHandles = pairingDirectoryStore.activeCredentialHandles(directory);
-            if (activeHandles.length > 1) {
-                throw new IllegalStateException("Android alpha supports one active control peer");
-            }
-            if (activeHandles.length == 1) {
-                credential = new AndroidCredentialStore(this).load(activeHandles[0]);
-                controlListener = new AndroidNativeControlListener(
-                        catalogRuntime, nodeId, directory, credential);
-            }
-            pairedDirectoryJson = directory;
-            pairedPeerCount = pairingDirectoryStore.peerCount(directory);
-            pairingStoreState = "ready";
-            notifyStateListener();
-            return true;
-        } catch (java.io.IOException
-                | AndroidCredentialStore.CredentialStoreException
-                | RuntimeException unavailable) {
-            pairedDirectoryJson = null;
-            pairedPeerCount = 0;
-            pairingStoreState = "failed";
-            notifyStateListener();
-            return false;
-        } finally {
-            if (credential != null) java.util.Arrays.fill(credential, (byte) 0);
+            DisplayManager manager = getSystemService(DisplayManager.class);
+            Display display = manager == null ? null : manager.getDisplay(Display.DEFAULT_DISPLAY);
+            return display == null ? Surface.ROTATION_0 : display.getRotation();
+        } catch (RuntimeException unavailable) {
+            return Surface.ROTATION_0;
         }
     }
 
@@ -1007,7 +685,8 @@ public final class AudioNodeService extends Service {
                 return;
             }
             if (touchSurfacePresence == HardwarePresence.PRESENT) {
-                if (gamepadMotionEnabled && !imuAdapter.startForGamepad()) {
+                if (gamepadMotionEnabled && (controllerUse == null || !controllerUse.ownsRoute()
+                        || controllerRouteAdapter.motionStream != null) && !imuAdapter.startForGamepad()) {
                     gamepadController.fail(transition.generation(), imuAdapter.problemCode());
                     refreshForegroundSafely();
                     notifyStateListener();
@@ -1088,10 +767,10 @@ public final class AudioNodeService extends Service {
         notifyStateListener();
     }
 
-    private synchronized void endTouchpad() {
+    private synchronized void endTouchpad(boolean graceful) {
         TransitionToken transition = touchpadController.beginStop();
         if (transition.accepted()) {
-            touchpadAdapter.stop(transition.generation());
+            touchpadAdapter.stop(transition.generation(), graceful);
         }
         refreshForegroundSafely();
         notifyStateListener();
@@ -1123,6 +802,10 @@ public final class AudioNodeService extends Service {
             submitGamepad(gamepadLifecycle.generation(), gamepadRelease);
         }
 
+        releaseTouchpadContacts();
+    }
+
+    private void releaseTouchpadContacts() {
         CapabilityLifecycleSnapshot touchpadLifecycle = touchpadController.lifecycle();
         java.util.List<TouchpadContactSnapshot> touchpadRelease =
                 AndroidUiInputRelease.touchpad(
@@ -1171,6 +854,9 @@ public final class AudioNodeService extends Service {
             @Override
             public void onFailed(long generation, String problemCode) {
                 controller.fail(kind, generation, problemCode);
+                // Keep ordinary diagnostics off the audio callback thread.
+                mainHandler.post(() -> android.util.Log.w("CapyIOAudio",
+                        "kind=" + kind + " generation=" + generation + " problem=" + problemCode));
                 postStateChanged();
             }
         };
@@ -1260,7 +946,8 @@ public final class AudioNodeService extends Service {
             return;
         }
 
-        Notification notification = buildNotification(microphone, speaker, connectedDevice);
+        Notification notification = nodeNotification.build(microphone, speaker, connectedDevice,
+                publicationForeground, backgroundWaitingForeground);
         int serviceTypes = 0;
         if (microphone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             serviceTypes |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
@@ -1271,7 +958,7 @@ public final class AudioNodeService extends Service {
         if (connectedDevice) {
             serviceTypes |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
         }
-        startForeground(NOTIFICATION_ID, notification, serviceTypes);
+        startForeground(AndroidNodeNotification.ID, notification, serviceTypes);
         foreground = true;
     }
 
@@ -1287,62 +974,10 @@ public final class AudioNodeService extends Service {
 
     private boolean controlListenerAvailable() {
         try {
-            return controlListener != null && controlListener.port() > 0;
+            return control.listener() != null && control.listener().port() > 0;
         } catch (RuntimeException unavailable) {
             return false;
         }
-    }
-
-    private Notification buildNotification(
-            boolean microphone, boolean speaker, boolean connectedDevice) {
-        Intent openIntent = new Intent(this, MainActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent openPendingIntent = PendingIntent.getActivity(
-                this,
-                0,
-                openIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        PendingIntent stopPendingIntent = PendingIntent.getService(
-                this,
-                1,
-                new Intent(this, AudioNodeService.class).setAction(ACTION_STOP_ALL),
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
-        java.util.List<String> details = new java.util.ArrayList<>(3);
-        if (microphone) {
-            details.add(getString(R.string.notification_microphone));
-        }
-        if (speaker) {
-            details.add(getString(R.string.notification_speaker));
-        }
-        if (connectedDevice) {
-            details.add(publicationForeground ? "资源已共享 · 等待或保持设备连接"
-                    : backgroundWaitingForeground ? "节点在线 · 等待已配对设备"
-                    : getString(R.string.notification_connected_device));
-        }
-        return new Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_capyio)
-                .setContentTitle(getString(R.string.notification_title))
-                .setContentText(String.join(" · ", details))
-                .setContentIntent(openPendingIntent)
-                .setOngoing(true)
-                .setOnlyAlertOnce(true)
-                .setCategory(Notification.CATEGORY_SERVICE)
-                .addAction(new Notification.Action.Builder(
-                        null,
-                        getString(R.string.notification_stop_all),
-                        stopPendingIntent).build())
-                .build();
-    }
-
-    private void createNotificationChannel() {
-        NotificationChannel channel = new NotificationChannel(
-                NOTIFICATION_CHANNEL_ID,
-                getString(R.string.notification_channel_name),
-                NotificationManager.IMPORTANCE_LOW);
-        channel.setDescription(getString(R.string.notification_channel_description));
-        NotificationManager manager = getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(channel);
     }
 
     private AudioNodeSnapshot snapshot() {
@@ -1354,21 +989,15 @@ public final class AudioNodeService extends Service {
     }
 
     private String publicationCatalogJson() {
-        return encodeCoreCatalog(
-                sharingSelection.publicationCatalog(capabilityCatalogSnapshot()));
-    }
-
-    private static String encodeCoreCatalog(CapabilityCatalogSnapshot publication) {
-        return AndroidCoreCatalogJson.encode(
-                publication, Build.VERSION.RELEASE, BuildConfig.VERSION_NAME);
+        return catalogModule.publicationJson(capabilityCatalogSnapshot());
     }
 
     private void refreshNativeCatalog(CapabilityCatalogSnapshot catalog) {
-        replaceNativePublication(sharingSelection.publicationCatalog(catalog));
+        replaceNativePublication(catalogModule.publication(catalog));
     }
 
     private synchronized void replaceNativePublication(CapabilityCatalogSnapshot publication) {
-        String candidate = encodeCoreCatalog(publication);
+        String candidate = AndroidCatalogModule.encode(publication);
         if (candidate.equals(nativeCatalogJson)) {
             return;
         }
@@ -1407,50 +1036,107 @@ public final class AudioNodeService extends Service {
     }
 
     public final class NodeBinder extends Binder {
+        long displayRuntime() { return catalogRuntime.nativeHandle(); }
+        public String getRemoteCatalogJson(){synchronized(AudioNodeService.this){return catalogRuntime.remoteCatalogJson();}}
         public String getCameraPeersJson(){synchronized(AudioNodeService.this){return catalogRuntime.cameraUse("peers","");}}
-        public String getDisplayPeersJson(){synchronized(AudioNodeService.this){return catalogRuntime.displayUse("peers","");}}
-        public String getDisplayUseJson(){synchronized(AudioNodeService.this){try{return "idle".equals(new org.json.JSONObject(displayUseJson).optString("status"))?"null":displayUseJson;}catch(org.json.JSONException invalid){return "null";}}}
-        public boolean startDisplayUse(String peer,int width,int height,int refresh,int bitrate,boolean automatic){synchronized(AudioNodeService.this){try{
-            String request=new org.json.JSONObject().put("peerNodeId",peer).put("width",width).put("height",height).put("refreshMillihertz",refresh).put("bitrateKbps",bitrate).put("automatic",automatic).toString();
-            displayUseJson=catalogRuntime.displayUse("start",request);return true;
-        }catch(RuntimeException|org.json.JSONException failure){return false;}}}
-        public boolean stopDisplayUse(){synchronized(AudioNodeService.this){try{displayUseJson=catalogRuntime.displayUse("stop","");displayOperation=null;dev.capyio.display.app.NodeDisplaySession.stop();return true;}catch(RuntimeException failure){return false;}}}
-        public String getCameraUseJson(){synchronized(AudioNodeService.this){try{org.json.JSONObject use=new org.json.JSONObject(cameraUseJson);use.remove("config");use.remove("expiresAtMs");return use.toString();}catch(org.json.JSONException invalid){return "{\"status\":\"idle\"}";}}}
-        public boolean startCameraUse(String peer){synchronized(AudioNodeService.this){try{if(!setLocalCapabilityShared(nodeId+":android.camera",true))return false;cameraUseJson=catalogRuntime.cameraUse("start",peer);return true;}catch(RuntimeException failed){return false;}}}
-        public boolean stopCameraUse(){synchronized(AudioNodeService.this){try{cameraUseJson=catalogRuntime.cameraUse("stop","");synchronizeCameraUse();return true;}catch(RuntimeException failed){return false;}}}
+        public String startTouchpadUse(String peer) {
+            synchronized (AudioNodeService.this) {
+                if (touchpadController.lifecycle().state() == CapabilityLifecycleState.FAILED) {
+                    TransitionToken reset = touchpadController.beginStop();
+                    if (reset.accepted()) {
+                        touchpadController.completeStop(reset.generation());
+                    }
+                }
+                if (!setLocalCapabilityShared(nodeId + ":android.touchpad", true)) return "无法发布触控板";
+                return catalogRuntime.touchpadUse("start", peer);
+            }
+        }
+        public String stopTouchpadUse() {
+            synchronized (AudioNodeService.this) {
+                releaseTouchpadContacts();
+                String result = catalogRuntime.touchpadUse("stop", "");
+                endTouchpad(true);
+                return result;
+            }
+        }
+        public String touchpadUseStatus() {
+            synchronized (AudioNodeService.this) {
+                return catalogRuntime.touchpadUse("status", "");
+            }
+        }
+        public String getCameraUseJson() {
+            synchronized (AudioNodeService.this) {
+                return cameraUse.publicStateJson();
+            }
+        }
+
+        void refreshPermissionPublication() {
+            synchronized (AudioNodeService.this) {
+                if (catalogRuntime != null) {
+                    refreshNativeCatalog(capabilityCatalogSnapshot());
+                    catalogRuntime.clipboardPolicy(disabledClipboardPeers());
+                }
+            }
+        }
+
+        public boolean startCameraUse(String peer) {
+            synchronized (AudioNodeService.this) {
+                if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
+                    return false;
+                try {
+                    refreshPermissionPublication();
+                    cameraUse.start(catalogRuntime, peer, publicationCatalogJson());
+                    return true;
+                }
+                catch (RuntimeException unavailable) { return false; }
+            }
+        }
+
+        public boolean stopCameraUse() {
+            synchronized (AudioNodeService.this) {
+                try {
+                    cameraUse.stop(catalogRuntime);
+                    return true;
+                } catch (RuntimeException failed) { return false; }
+            }
+        }
         public String getAudioPeersJson() { synchronized(AudioNodeService.this) { return catalogRuntime.audioUse("peers","","","",0); } }
         public String getAudioUsesJson() {
-            synchronized(AudioNodeService.this) {
+            synchronized (AudioNodeService.this) {
+                return audioUse.publicStateJson();
+            }
+        }
+
+        public boolean setMix(String route, double gain, boolean muted) {
+            synchronized (AudioNodeService.this) { return audioUse.setMix(route, gain, muted); }
+        }
+
+        public boolean audioSelfCheck(String route, String request, boolean cancel) {
+            synchronized (AudioNodeService.this) {
+                try { audioUse.selfCheck(catalogRuntime, route, request, cancel); return true; }
+                catch (RuntimeException failed) { return false; }
+            }
+        }
+        public boolean startAudioUse(String peer, String direction) {
+            synchronized (AudioNodeService.this) {
                 try {
-                    org.json.JSONArray uses=new org.json.JSONArray(audioUsesJson);
-                    java.util.Map<String,org.json.JSONObject> current=new java.util.LinkedHashMap<>();
-                    for(int i=0;i<uses.length();i++) {
-                        org.json.JSONObject item=uses.getJSONObject(i);
-                        item.remove("config");item.remove("sessionId");item.remove("expiresAtMs");
-                        String direction=item.getString("direction");
-                        org.json.JSONObject old=current.get(direction);
-                        boolean live=!"idle".equals(item.optString("status"))&&!"failed".equals(item.optString("status"));
-                        boolean oldLive=old!=null&&!"idle".equals(old.optString("status"))&&!"failed".equals(old.optString("status"));
-                        if(old==null||live||(!oldLive&&!"idle".equals(item.optString("status")))) current.put(direction,item);
-                    }
-                    return new org.json.JSONArray(current.values()).toString();
-                } catch(org.json.JSONException invalid) {return "[]";}
+                    if ("microphone".equals(direction)
+                            && !setLocalCapabilityShared(nodeId + ":android.microphone", true)) return false;
+                    audioUse.start(catalogRuntime, peer, direction);
+                    return true;
+                } catch (RuntimeException failed) { return false; }
             }
         }
-        public boolean startAudioUse(String peer,String direction) {
-            synchronized(AudioNodeService.this) {
+
+        public boolean stopAudioUse(String direction, String routeId) {
+            synchronized (AudioNodeService.this) {
                 try {
-                    if ("microphone".equals(direction) && !setLocalCapabilityShared(nodeId+":android.microphone",true)) return false;
-                    audioUsesJson=catalogRuntime.audioUse("start","",peer,direction,0);return true;
-                } catch(RuntimeException failed) {return false;}
+                    audioUse.stop(catalogRuntime, direction, routeId);
+                    return true;
+                } catch (RuntimeException failed) { return false; }
             }
         }
-        public boolean stopAudioUse(String direction) {
-            synchronized(AudioNodeService.this) {
-                try {audioUsesJson=catalogRuntime.audioUse("stop","","",direction,0);synchronizeAudioUses();return true;}
-                catch(RuntimeException failed) {return false;}
-            }
-        }
+
         public String getControllerPeersJson() {
             synchronized (AudioNodeService.this) {
                 try { return catalogRuntime.controllerUse("peers", "", "", "", false); }
@@ -1459,20 +1145,7 @@ public final class AudioNodeService extends Service {
         }
         public String getControllerUseJson() {
             synchronized (AudioNodeService.this) {
-                try {
-                    org.json.JSONObject state = new org.json.JSONObject(controllerUseJson);
-                    state.remove("receiver"); // Transport credential never crosses the WebView boundary.
-                    String routeState = state.optString("state");
-                    state.put("status", switch (routeState) {
-                        case "draft" -> "awaiting_consent";
-                        case "prepared", "starting" -> "starting";
-                        case "active" -> state.optBoolean("shouldRun") ? "active" : "failed";
-                        case "stopping" -> "stopping";
-                        case "stopped" -> "idle";
-                        default -> "failed";
-                    });
-                    return state.toString();
-                } catch (org.json.JSONException unavailable) { return "null"; }
+                return controllerUse.publicStateJson();
             }
         }
 
@@ -1480,7 +1153,7 @@ public final class AudioNodeService extends Service {
             synchronized (AudioNodeService.this) {
                 try {
                     if (!setLocalCapabilityShared(nodeId + ":android.gamepad", true)) return false;
-                    controllerUseJson = catalogRuntime.controllerUse("start", peerNodeId, mode, "", false);
+                    controllerUse.start(catalogRuntime, peerNodeId, mode);
                     return true;
                 } catch (RuntimeException unavailable) { return false; }
             }
@@ -1489,8 +1162,7 @@ public final class AudioNodeService extends Service {
         public boolean stopControllerUse() {
             synchronized (AudioNodeService.this) {
                 try {
-                    controllerUseJson = catalogRuntime.controllerUse("stop", "", "", "", false);
-                    synchronizeControllerUse();
+                    controllerUse.stop(catalogRuntime);
                     return true;
                 } catch (RuntimeException unavailable) { return false; }
             }
@@ -1568,78 +1240,47 @@ public final class AudioNodeService extends Service {
         }
 
         public java.util.Set<String> selectedSharedCapabilityIds() {
-            return sharingSelection.snapshot();
+            return catalogModule.selectedIds();
         }
 
         public String pairingStoreState() {
-            return pairingStoreState;
+            return control.state();
         }
 
         public int pairedPeerCount() {
-            return pairedPeerCount;
+            return control.peerCount();
         }
 
         public String pairedPeerMetadataJson() {
             synchronized (AudioNodeService.this) {
-                return projectPairedPeerMetadataJson();
-            }
-        }
-
-        private String projectPairedPeerMetadataJson() {
-            if (!"ready".equals(pairingStoreState) || pairedDirectoryJson == null) return "[]";
-            try {
-                org.json.JSONArray peers = new org.json.JSONObject(
-                        new String(pairedDirectoryJson, java.nio.charset.StandardCharsets.UTF_8))
-                        .getJSONArray("peers");
-                org.json.JSONArray projected = new org.json.JSONArray();
-                if (peers.length() > 64) return "[]";
-                for (int index = 0; index < peers.length(); index++) {
-                    org.json.JSONObject peer = peers.getJSONObject(index);
-                    projected.put(new org.json.JSONObject()
-                            .put("nodeId", peer.getString("nodeId"))
-                            .put("displayName", peer.getString("displayName"))
-                            .put("pairedAtMs", peer.getLong("pairedAtMs"))
-                            .put("revoked", !"active".equals(
-                                    peer.getJSONObject("pairing").getString("state"))));
-                }
-                return projected.toString();
-            } catch (org.json.JSONException invalid) {
-                return "[]";
+                return control.peerMetadataJson();
             }
         }
 
         public boolean authenticatedCatalogConnected() {
-            return controlListener != null && controlListener.connected();
+            return control.connectedCount() > 0;
         }
 
         public String controlConnectionFailure() {
-            if (controlListener == null) return "控制监听未就绪";
-            String failure = controlListener.failure();
+            if (control.listener() == null) return "控制监听未就绪";
+            String failure = control.listener().failure();
             return failure == null ? "" : failure.substring(0, Math.min(failure.length(), 512));
         }
 
-        public boolean connectPairedPeerAt(String host, int port) {
+        public int connectedPeerCount() { return control.connectedCount(); }
+        public String meshStatus() { return control.status().toString(); }
+        public String meshCommand(String request) {
             synchronized (AudioNodeService.this) {
-                if (controlListener == null || pairedDirectoryJson == null
-                        || !"ready".equals(pairingStoreState)) return false;
-                byte[] credential = null;
-                try {
-                    String[] handles = pairingDirectoryStore.activeCredentialHandles(
-                            pairedDirectoryJson);
-                    if (handles.length != 1) return false;
-                    credential = new AndroidCredentialStore(AudioNodeService.this).load(handles[0]);
-                    return controlListener.requestDial(
-                            host, port, pairedDirectoryJson, credential);
-                } catch (AndroidCredentialStore.CredentialStoreException | RuntimeException error) {
-                    return false;
-                } finally {
-                    if (credential != null) java.util.Arrays.fill(credential, (byte) 0);
+                try { return control.command(catalogRuntime, request); }
+                catch (Exception e) {
+                    try { return new org.json.JSONObject().put("error", String.valueOf(e.getMessage())).toString(); }
+                    catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
                 }
             }
         }
 
         public boolean discoveryAnnouncing() {
-            return controlListener != null && controlListener.discoveryAnnouncing();
+            return control.status().optBoolean("announcing");
         }
 
         public boolean setBackgroundWaitingEnabled(boolean enabled) {
@@ -1657,9 +1298,9 @@ public final class AudioNodeService extends Service {
         }
 
         public int controlListenPort() {
-            if (controlListener == null) return 0;
+            if (control.listener() == null) return 0;
             try {
-                return controlListener.port();
+                return control.listener().port();
             } catch (RuntimeException unavailable) {
                 return 0;
             }
@@ -1669,8 +1310,19 @@ public final class AudioNodeService extends Service {
             return AudioNodeService.this.reloadControlPairing();
         }
 
+        public String enrollmentStatusJson() {
+            return filelessPairing == null ? "{\"phase\":\"idle\",\"message\":\"节点服务尚未就绪\"}" : filelessPairing.status();
+        }
+
+        public String enrollmentActionJson(String request) {
+            try {
+                if (filelessPairing == null) throw new IllegalStateException("节点服务尚未就绪");
+                return filelessPairing.action(request);
+            } catch (RuntimeException error) { return AndroidFilelessPairing.errorStatus(error.getMessage()); }
+        }
+
         public CapabilityCatalogSnapshot publicationCatalog() {
-            return sharingSelection.publicationCatalog(
+            return catalogModule.publication(
                     AudioNodeService.this.capabilityCatalogSnapshot());
         }
 
@@ -1680,18 +1332,16 @@ public final class AudioNodeService extends Service {
 
         public boolean setLocalCapabilityShared(String capabilityId, boolean selected) {
             CapabilityCatalogSnapshot catalog = AudioNodeService.this.capabilityCatalogSnapshot();
-            boolean accepted = sharingSelection.update(
+            boolean accepted = catalogModule.select(
                     catalog,
                     capabilityId,
                     selected,
                     AudioNodeService.this::replaceNativePublication);
             if (accepted) {
-                getSharedPreferences(NODE_PREFERENCES, MODE_PRIVATE).edit()
-                        .putStringSet("shared-capabilities", new java.util.HashSet<>(sharingSelection.snapshot()))
-                        .apply();
+                publicationForeground = !catalogModule.selectedIds().isEmpty();
                 // A started Service, not merely a bound foreground Service, owns
                 // the waiting listener when the Activity leaves the foreground.
-                if (!sharingSelection.snapshot().isEmpty()) {
+                if (publicationForeground) {
                     startForegroundAction(AudioNodeService.this, ACTION_REFRESH_PUBLICATION);
                 } else {
                     startServiceAction(AudioNodeService.this, ACTION_REFRESH_PUBLICATION);
@@ -1727,7 +1377,35 @@ public final class AudioNodeService extends Service {
 
         public boolean gamepadMotionEnabled() { return gamepadMotionEnabled; }
 
+        public boolean syncClipboard(String peer) {
+            synchronized(AudioNodeService.this) {
+                return catalogRuntime != null && catalogRuntime.syncClipboard(peer);
+            }
+        }
+        public void onWindowFocusGained() {
+            syncLocalClipboardChange();
+        }
+        public boolean clipboardEnabled(String peer){
+            try{if(!java.util.UUID.fromString(peer).toString().equals(peer))return false;}catch(IllegalArgumentException bad){return false;}
+            return !disabledClipboardPeers().contains(peer);
+        }
+        @android.annotation.SuppressLint("ApplySharedPref")
+        public boolean setClipboardEnabled(String peer,boolean enabled){
+            try{if(!java.util.UUID.fromString(peer).toString().equals(peer))return false;}catch(IllegalArgumentException bad){return false;}
+            synchronized(AudioNodeService.this){
+                var prefs=getSharedPreferences("capyio-edge",MODE_PRIVATE);
+                var previous=prefs.getStringSet("disabled",java.util.Set.of());
+                var next=new java.util.HashSet<>(previous);
+                if(enabled)next.remove(peer);else next.add(peer);
+                if(next.size()>64 || catalogRuntime==null || !catalogRuntime.clipboardPolicy(next))return false;
+                if(prefs.edit().putStringSet("disabled",next).commit())return true;
+                catalogRuntime.clipboardPolicy(previous);return false;
+            }
+        }
+        public int touchpadOptions(){synchronized(AudioNodeService.this){return touchpadOptions;}}
+        public boolean setTouchpadOptions(int options){synchronized(AudioNodeService.this){return applyControllerPreferences(gamepadMotionEnabled,hapticsAdapter.strengthPercent(),options);}}
         public int hapticsStrength() { return hapticsAdapter.strengthPercent(); }
+        public long hapticsRumbleCount() { return hapticsAdapter.rumbleCount(); }
         public long hapticsExecutedFrames() { return hapticsDataWorker == null ? 0 : hapticsDataWorker.executedFrames(); }
         public boolean hapticsNetworkActive() { return hapticsDataWorker != null && hapticsDataWorker.isAlive(); }
 
@@ -1745,19 +1423,30 @@ public final class AudioNodeService extends Service {
                     && imuAdapter.latestSample().accelerationTimestampNanos() > 0;
         }
 
+        public boolean gamepadGyroCalibrated() {
+            return imuAdapter.isCalibrated();
+        }
+
+        public boolean calibrateGamepadGyro() {
+            imuAdapter.requestCalibration();
+            return true;
+        }
+
+        public boolean setGamepadTuning(int deadzone, int gyro) {
+            if (deadzone < 0 || deadzone > 40 || gyro < 25 || gyro > 300) return false;
+            controllerRouteAdapter.setTuning(deadzone, gyro);
+            getSharedPreferences("capyio-gamepad", MODE_PRIVATE).edit()
+                    .putInt("deadzone", deadzone).putInt("gyro-percent", gyro).apply();
+            return true;
+        }
+
         public boolean setGamepadMotionEnabled(boolean enabled) {
             synchronized (AudioNodeService.this) {
                 return applyControllerPreferences(enabled, hapticsAdapter.strengthPercent());
             }
         }
 
-        public boolean configureControllerRoute(String host, int port, String token) {
-            boolean accepted = controllerRouteAdapter.configure(host, port, token);
-            if (accepted) {
-                startControllerRouteIfNeeded();
-            }
-            return accepted;
-        }
+
 
         public String controllerRouteEndpoint() {
             return controllerRouteAdapter.endpointLabel();
@@ -1796,36 +1485,14 @@ public final class AudioNodeService extends Service {
 
         public boolean resolveTouchpadRequestRemembered(String routeId, boolean allow, boolean remember) {
             synchronized (AudioNodeService.this) {
-                if (catalogRuntime == null) return false;
-                try {
-                    org.json.JSONArray requests = new org.json.JSONArray(catalogRuntime.touchpadRequestsJson());
-                    for (int index = 0; index < requests.length(); index++) {
-                        org.json.JSONObject request = requests.getJSONObject(index);
-                        if (!routeId.equals(request.getString("routeId"))) continue;
-                        String peer = request.getString("peerNodeId");
-                        long generation = activePairingGeneration(peer);
-                        if (remember && generation < 0) return false;
-                        if (!catalogRuntime.resolveTouchpadRequest(routeId, allow)) return false;
-                        android.content.SharedPreferences.Editor edit = getSharedPreferences(
-                                TOUCHPAD_TRUST_PREFERENCES, Context.MODE_PRIVATE).edit();
-                        String key = resourceTrustKey(request);
-                        if (allow && remember) edit.putLong(key, generation);
-                        else if (!allow) edit.remove(key);
-                        // Migration must not let an old touchpad choice revive a denial.
-                        if ("touchpad".equals(request.optString("resourceKind"))) edit.remove(peer);
-                        edit.apply();
-                        return true;
-                    }
-                } catch (org.json.JSONException unavailable) {
-                    return false;
-                }
-                return false;
+                return resourceConsent.resolve(catalogRuntime, control.state(),
+                        control.directory(), routeId, allow, remember);
             }
         }
 
         public boolean clearRememberedTouchpadPermissions() {
             synchronized (AudioNodeService.this) {
-                getSharedPreferences(TOUCHPAD_TRUST_PREFERENCES, Context.MODE_PRIVATE).edit().clear().apply();
+                resourceConsent.clear();
                 return true;
             }
         }

@@ -1,3 +1,5 @@
+use capyio_core::{RouteId, StreamId};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     env,
     io::Read,
@@ -8,8 +10,6 @@ use std::{
     thread,
     time::Duration,
 };
-use std::sync::atomic::{AtomicU64, Ordering};
-use capyio_core::{RouteId, StreamId};
 
 use capyio_windows_input::{VhfBrokerInterfaceProbe, probe_vhf_broker_interface};
 use capyio_windows_service::{
@@ -27,7 +27,6 @@ const CAMERA_PORT: u16 = 38_173;
 const STDERR_TAIL_LIMIT: usize = 4_096;
 const READY_LINE_LIMIT: usize = 512;
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
-const BROKER_READY_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ReceiverKind {
@@ -124,6 +123,12 @@ impl Receiver {
         }
     }
 
+    fn local_camera_lab(&self) -> bool {
+        cfg!(feature = "camera-local-lab")
+            && self.kind == ReceiverKind::SystemCamera
+            && self.route_binding.is_some()
+    }
+
     fn start(&mut self) -> Result<(), String> {
         self.poll();
         if self.process.is_some() {
@@ -144,7 +149,17 @@ impl Receiver {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let projection = if self.kind == ReceiverKind::SystemCamera {
+        let local_lab = self.local_camera_lab();
+        if local_lab {
+            let scope = arguments
+                .iter_mut()
+                .find(|a| a.as_str() == "--publish-shared")
+                .ok_or("camera publication scope missing")?;
+            *scope = "--publish-shared-local-lab".into();
+        }
+        let projection = if local_lab {
+            "NV12 shared frames (session-local lab)"
+        } else if self.kind == ReceiverKind::SystemCamera {
             "NV12 shared frames → system camera"
         } else if self.kind == ReceiverKind::Camera {
             "AVC → NV12 decode"
@@ -154,11 +169,21 @@ impl Receiver {
             "user-mode synthetic"
         };
         if let Some((stream, epoch, expiry)) = self.route_binding {
-            arguments.extend(["--route-stream".into(), stream.to_string(), "--route-epoch".into(), epoch.to_string(), "--route-expires-at-ms".into(), expiry.to_string()]);
+            arguments.extend([
+                "--route-stream".into(),
+                stream.to_string(),
+                "--route-epoch".into(),
+                epoch.to_string(),
+                "--route-expires-at-ms".into(),
+                expiry.to_string(),
+            ]);
         }
         let endpoint = if let Some(serial) = serial.as_deref() {
             configure_reverse(&adb_path()?, serial, self.kind.port())?;
             format!("ADB {serial} · 127.0.0.1:{}", self.kind.port())
+        } else if self.route_binding.is_some() {
+            arguments.push("--leased-stdin".into());
+            "CDP1 → CAVC decoder".into()
         } else {
             let (bind, peer) = self.camera_peer.expect("camera peer was checked");
             arguments.extend([
@@ -171,7 +196,11 @@ impl Receiver {
         };
         let mut child = Command::new(&executable)
             .args(arguments)
-            .stdin(Stdio::null())
+            .stdin(if self.route_binding.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -352,11 +381,22 @@ fn read_camera_progress(reader: &mut impl Read, progress: &AtomicU64) {
     let mut byte = [0];
     while reader.read(&mut byte).ok() == Some(1) {
         if byte[0] == b'\n' {
-            if !overflow && let Ok(text) = std::str::from_utf8(&line)
-                && let Some(value) = text.trim().strip_prefix("CAPYIO_AVC_ROUTE_FRAME published=")
-                && let Ok(value) = value.parse::<u64>() { progress.fetch_max(value, Ordering::Release); }
-            line.clear(); overflow = false;
-        } else if line.len() < 512 { line.push(byte[0]); } else { overflow = true; }
+            if !overflow
+                && let Ok(text) = std::str::from_utf8(&line)
+                && let Some(value) = text
+                    .trim()
+                    .strip_prefix("CAPYIO_AVC_ROUTE_FRAME published=")
+                && let Ok(value) = value.parse::<u64>()
+            {
+                progress.fetch_max(value, Ordering::Release);
+            }
+            line.clear();
+            overflow = false;
+        } else if line.len() < 512 {
+            line.push(byte[0]);
+        } else {
+            overflow = true;
+        }
     }
 }
 
@@ -402,6 +442,16 @@ pub(crate) fn capture_stderr_tail(
                 break;
             };
             append_stderr_tail(&mut bytes, &chunk[..count]);
+            if cfg!(feature = "camera-local-lab") && bytes.ends_with(b"\n") {
+                let detail = String::from_utf8_lossy(&bytes);
+                if let Some(reason) = detail
+                    .lines()
+                    .last()
+                    .and_then(|s| s.strip_prefix("CAPYIO_AVC_LAB_ERROR "))
+                {
+                    eprintln!("camera decoder: {reason}");
+                }
+            }
         }
     });
 }
@@ -522,7 +572,12 @@ impl AndroidReceiverActions {
         operation: QuickActionOperation,
     ) -> Result<UiQuickAction, String> {
         self.poll_system_camera();
-        if self.camera_route.is_some() && matches!(action_id, SYSTEM_CAMERA_ACTION_ID | CAMERA_RECEIVER_ACTION_ID) {
+        if self.camera_route.is_some()
+            && matches!(
+                action_id,
+                SYSTEM_CAMERA_ACTION_ID | CAMERA_RECEIVER_ACTION_ID
+            )
+        {
             return Err("摄像头由远程资源 Route 使用中，请在该资源页停止；兼容入口不能接管".into());
         }
         if action_id == SYSTEM_CAMERA_ACTION_ID {
@@ -582,16 +637,6 @@ impl AndroidReceiverActions {
         if self.camera_session.is_some() {
             return Ok(());
         }
-        match crate::camera_session::process_is_elevated() {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err(
-                    "当前原型需以管理员身份运行 CapyIO Windows 客户端，才能创建系统摄像头共享通道"
-                        .to_owned(),
-                );
-            }
-            Err(error) => return Err(error),
-        }
         self.camera.poll();
         if self.camera.process.is_some() {
             return Err("请先停止仅解码接收，再启动系统摄像头".to_owned());
@@ -601,6 +646,9 @@ impl AndroidReceiverActions {
         self.system_camera
             .camera_peer
             .ok_or("请先连接已配对的 Android 节点，再启动系统摄像头")?;
+        if self.system_camera.local_camera_lab() {
+            return self.system_camera.start();
+        }
         let mut session = crate::camera_session::CameraSession::start()?;
         if let Err(error) = self.system_camera.start() {
             let cleanup = session.stop();
@@ -610,69 +658,79 @@ impl AndroidReceiverActions {
         Ok(())
     }
 
-    pub(crate) fn start_camera_route(&mut self, route: RouteId, stream: StreamId, epoch: u64, expiry: u64, bind: Ipv4Addr, peer: Ipv4Addr) -> Result<(), String> {
+    pub(crate) fn start_camera_route(
+        &mut self,
+        route: RouteId,
+        stream: StreamId,
+        epoch: u64,
+        expiry: u64,
+        bind: Ipv4Addr,
+        peer: Ipv4Addr,
+    ) -> Result<(), String> {
         self.poll_system_camera();
-        if self.camera_route == Some(route) { return Ok(()); }
-        if self.camera_route.is_some() || self.camera_session.is_some() || self.camera.process.is_some() || self.system_camera.process.is_some() { return Err("系统摄像头已被其他操作占用".into()); }
+        if self.camera_route == Some(route) {
+            return Ok(());
+        }
+        if self.camera_route.is_some()
+            || self.camera_session.is_some()
+            || self.camera.process.is_some()
+            || self.system_camera.process.is_some()
+        {
+            return Err("系统摄像头已被其他操作占用".into());
+        }
         self.configure_camera_peer(bind, peer)?;
         self.system_camera.route_binding = Some((stream, epoch, expiry));
-        if let Err(error) = self.start_system_camera() { self.system_camera.route_binding = None; return Err(error); }
+        if let Err(error) = self.start_system_camera() {
+            self.system_camera.route_binding = None;
+            return Err(error);
+        }
         self.camera_route = Some(route);
         Ok(())
     }
+    #[cfg(windows)]
+    pub(crate) fn camera_binding(
+        &self,
+        route: Option<RouteId>,
+    ) -> Option<(RouteId, StreamId, u64)> {
+        let active = self.camera_route?;
+        if route.is_some_and(|id| id != active) {
+            return None;
+        }
+        let (stream, epoch, _) = self.system_camera.route_binding?;
+        Some((active, stream, epoch))
+    }
+
+    pub(crate) fn camera_input(&mut self, id: RouteId) -> Result<std::process::ChildStdin, String> {
+        if self.camera_route != Some(id) {
+            return Err("camera Route owner changed".into());
+        }
+        self.system_camera
+            .process
+            .as_mut()
+            .and_then(|p| p.child.stdin.take())
+            .ok_or("camera decoder pipe unavailable".into())
+    }
     pub(crate) fn camera_route_progress(&mut self, route: RouteId) -> Result<u64, String> {
         self.poll_system_camera();
-        if self.camera_route != Some(route) { return Err("相机 Route 已结束".into()); }
-        let process = self.system_camera.process.as_ref().ok_or_else(|| self.system_camera.problem.clone().unwrap_or_else(|| "相机接收器已退出".into()))?;
+        if self.camera_route != Some(route) {
+            return Err("相机 Route 已结束".into());
+        }
+        let process = self.system_camera.process.as_ref().ok_or_else(|| {
+            self.system_camera
+                .problem
+                .clone()
+                .unwrap_or_else(|| "相机接收器已退出".into())
+        })?;
         Ok(process.published_frames.load(Ordering::Acquire))
     }
     pub(crate) fn stop_camera_route(&mut self, route: RouteId) -> Result<(), String> {
-        if self.camera_route != Some(route) { return Ok(()); }
+        if self.camera_route != Some(route) {
+            return Ok(());
+        }
         let result = self.stop_system_camera();
         self.camera_route = None;
         self.system_camera.route_binding = None;
         result
-    }
-
-    fn invoke_camera_broker(
-        &mut self,
-        operation: QuickActionOperation,
-    ) -> Result<Option<UiQuickAction>, String> {
-        let client = CameraBrokerClient::default();
-        let mut status = client.try_status();
-        if status.is_err()
-            && !matches!(operation, QuickActionOperation::Stop)
-            && !crate::camera_session::process_is_elevated()?
-        {
-            launch_elevated_camera_broker()?;
-            let deadline = std::time::Instant::now() + BROKER_READY_TIMEOUT;
-            while std::time::Instant::now() < deadline {
-                status = client.try_status();
-                if status.is_ok() {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(25));
-            }
-            if status.is_err() {
-                return Err("摄像头 Broker 未在授权等待时间内就绪".to_owned());
-            }
-        }
-        if status.is_err() {
-            return Ok(None);
-        }
-        let result = match operation {
-            QuickActionOperation::Start | QuickActionOperation::Retry => client.start(),
-            QuickActionOperation::Stop => client.stop(),
-        };
-        let snapshot = match result {
-            Ok(snapshot) => snapshot,
-            Err(error) => client.status().unwrap_or(CameraBrokerSnapshot {
-                state: CameraBrokerState::Failed,
-                generation: 0,
-                problem_code: Some(error),
-            }),
-        };
-        Ok(Some(system_camera_broker_action(snapshot)))
     }
 
     fn stop_system_camera(&mut self) -> Result<(), String> {
@@ -719,7 +777,7 @@ fn apply_system_camera_permission(action: &mut UiQuickAction, elevated: Result<b
         Ok(true) => {}
         Ok(false) => {
             action.connection_hint = Some(
-                "直连系统摄像头当前需以管理员身份打开 CapyIO；仅解码接收不需要提升权限".to_owned(),
+                "普通权限摄像头需要安装并配置 CapyIO 相机共享服务；仅解码接收无需该服务".to_owned(),
             );
         }
         Err(error) => {
@@ -759,50 +817,6 @@ fn system_camera_broker_action(snapshot: CameraBrokerSnapshot) -> UiQuickAction 
         problem_code: snapshot.problem_code,
         problem,
     }
-}
-
-#[cfg(windows)]
-fn launch_elevated_camera_broker() -> Result<(), String> {
-    use std::{iter, ptr};
-    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_HIDE};
-
-    fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
-        use std::os::windows::ffi::OsStrExt;
-        value.encode_wide().chain(iter::once(0)).collect()
-    }
-
-    let executable =
-        env::current_exe().map_err(|error| format!("无法定位摄像头 Broker 宿主: {error}"))?;
-    let verb = wide(std::ffi::OsStr::new("runas"));
-    let executable = wide(executable.as_os_str());
-    let user_sid = capyio_windows_service::current_process_user_sid()?;
-    let parameters = format!("--camera-broker-host {user_sid}");
-    let parameters = wide(std::ffi::OsStr::new(&parameters));
-    // SAFETY: all strings are immutable terminated UTF-16 for the duration of
-    // the call. The executable and command are fixed; the sole value is the
-    // Windows-validated SID of this ordinary process token.
-    let result = unsafe {
-        ShellExecuteW(
-            ptr::null_mut(),
-            verb.as_ptr(),
-            executable.as_ptr(),
-            parameters.as_ptr(),
-            ptr::null(),
-            SW_HIDE,
-        )
-    };
-    if result as usize <= 32 {
-        Err(format!(
-            "Windows 未启动摄像头 Broker（ShellExecute={result:p}）"
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(not(windows))]
-fn launch_elevated_camera_broker() -> Result<(), String> {
-    Err("摄像头 Broker 仅支持 Windows".to_owned())
 }
 
 impl Drop for AndroidReceiverActions {
@@ -1265,7 +1279,7 @@ mod tests {
     }
 
     #[test]
-    fn system_camera_offers_broker_launch_without_elevating_the_ui() {
+    fn ordinary_system_camera_explains_service_requirement() {
         let mut action = Receiver::new(ReceiverKind::SystemCamera).dto();
         apply_system_camera_permission(&mut action, Ok(false));
         assert_eq!(action.status, "idle");
@@ -1275,7 +1289,7 @@ mod tests {
             action
                 .connection_hint
                 .unwrap()
-                .contains("主界面保持普通权限")
+                .contains("普通权限摄像头需要安装并配置 CapyIO 相机共享服务")
         );
     }
 

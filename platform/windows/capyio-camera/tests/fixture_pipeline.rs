@@ -182,3 +182,11 @@ fn invalid_epoch_capacity_and_payload_are_rejected() {
         })
     );
 }
+
+#[test]
+fn hd_queue_respects_the_existing_byte_budget() {
+    let mode = capyio_windows_camera::CameraMode::Hd1080p60;
+    let policy = FrameQueueOverflowPolicy::DropOldest;
+    assert!(BoundedFrameQueue::for_mode(5, policy, mode).is_ok());
+    assert!(BoundedFrameQueue::for_mode(6, policy, mode).is_err());
+}

@@ -13,7 +13,11 @@ fn now() -> Result<u64, String> {
         .as_millis() as u64)
 }
 
-fn authorized(host: &AndroidCatalogRuntimeV1, route: &capyio_core::Route, now: u64) -> bool {
+pub(super) fn authorized(
+    host: &AndroidCatalogRuntimeV1,
+    route: &capyio_core::Route,
+    now: u64,
+) -> bool {
     host.runtime
         .session(route.session_id)
         .is_ok_and(|s| s.state == SessionState::Ready)
@@ -46,25 +50,53 @@ pub(super) fn fail(
             },
         )
         .map_err(|e| e.to_string())?;
-    host.controller_status_pending = Some(id);
+    host.audio_status_pending.insert(id);
     Ok(())
+}
+
+pub(super) fn controller_in_use(
+    host: &AndroidCatalogRuntimeV1,
+    requested: Option<capyio_core::RouteId>,
+) -> bool {
+    host.controller_use
+        .filter(|id| Some(*id) != requested)
+        .and_then(|id| host.runtime.route(id).ok())
+        .is_some_and(|route| {
+            !matches!(
+                route.state,
+                RouteState::Stopped | RouteState::Failed | RouteState::Offline
+            ) && route.authorization != AuthorizationState::Denied
+        })
 }
 
 fn current(host: &AndroidCatalogRuntimeV1, now: u64) -> Option<serde_json::Value> {
     let route = host.runtime.route(host.controller_use?).ok()?;
     let session = host.runtime.session(route.session_id).ok()?;
     let mode = match route.sink.capability_id.to_string().as_str() {
-        "d41251b3-63ed-4e83-807e-4c4ab9b20c21" => "dualshock4",
-        "d41251b3-63ed-4e83-807e-4c4ab9b20c22" => "xbox360",
         "d41251b3-63ed-4e83-807e-4c4ab9b20c23" => "dsu",
+        "d41251b3-63ed-4e83-807e-4c4ab9b20c21" => "xbox360",
+        "d41251b3-63ed-4e83-807e-4c4ab9b20c22" => "ds4",
         _ => return None,
     };
     let valid = matches!(route.state, RouteState::Starting | RouteState::Active)
         && authorized(host, route, now);
-    let offer = host
-        .controller_receiver
-        .as_ref()
-        .filter(|(id, offer)| *id == route.session_id && offer.port != 0);
+    let motion = host
+        .media_streams
+        .iter()
+        .find(|(_, m)| {
+            m.motion
+                && m.session == route.session_id
+                && host.runtime.route(m.route).is_ok_and(|r| {
+                    r.sink.node_id == route.sink.node_id
+                        && authorized(host, r, now)
+                        && matches!(r.state, RouteState::Starting | RouteState::Active)
+                })
+        })
+        .map(|(stream, _)| stream.to_string());
+    let stream = capyio_core::StreamId::from_uuid(route.id.as_uuid());
+    let encrypted = host.media_streams.get(&stream).is_some_and(|m| {
+        m.route == route.id && m.session == route.session_id && m.epoch == route.epoch
+    });
     let problem = if route.diagnostic_ids.is_empty() {
         None
     } else {
@@ -78,9 +110,10 @@ fn current(host: &AndroidCatalogRuntimeV1, now: u64) -> Option<serde_json::Value
     Some(serde_json::json!({
         "routeId": route.id.to_string(), "peerNodeId": session.remote_node_id.to_string(),
         "mode": mode, "state": format!("{:?}", route.state).to_lowercase(),
-        "shouldRun": valid && offer.is_some(),
+        "shouldRun": valid && encrypted,
         "error": problem.map(|problem| format!("{}: {}", problem.code, problem.human_message)),
-        "receiver": offer.map(|(_, offer)| serde_json::json!({"host":offer.host,"port":offer.port,"token":offer.token})),
+        "streamId": encrypted.then(|| stream.to_string()),
+        "motionStream": motion,
     }))
 }
 
@@ -122,9 +155,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeCatalogRuntime_nativ
                             capability.class == CapabilityClass::Gamepad
                                 && matches!(
                                     capability.id.to_string().as_str(),
-                                    "d41251b3-63ed-4e83-807e-4c4ab9b20c21"
-                                        | "d41251b3-63ed-4e83-807e-4c4ab9b20c22"
-                                        | "d41251b3-63ed-4e83-807e-4c4ab9b20c23"
+                                    "d41251b3-63ed-4e83-807e-4c4ab9b20c23"
                                 )
                                 && capability.ports.values().any(|port| {
                                     port.direction == PortDirection::Sink
@@ -141,16 +172,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeCatalogRuntime_nativ
             }
             match action.as_str() {
                 "start" => {
-                    if host
-                        .controller_use
-                        .and_then(|id| host.runtime.route(id).ok())
-                        .is_some_and(|route| {
-                            !matches!(
-                                route.state,
-                                RouteState::Stopped | RouteState::Failed | RouteState::Offline
-                            )
-                        })
-                    {
+                    if controller_in_use(host, None) {
                         return Err("stop current controller use before changing mode".into());
                     }
                     let snapshot = host.runtime.snapshot();
@@ -181,9 +203,9 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeCatalogRuntime_nativ
                         })
                         .ok_or("publish local gamepad first")?;
                     let suffix = match mode.as_str() {
-                        "dualshock4" => ("21", "31"),
-                        "xbox360" => ("22", "32"),
                         "dsu" => ("23", "33"),
+                        "xbox360" => ("21", "31"),
+                        "ds4" => ("22", "32"),
                         _ => return Err("unknown controller mode".into()),
                     };
                     let sink = PortRef {
@@ -201,7 +223,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeCatalogRuntime_nativ
                         .map_err(|e| e.to_string())?;
                     host.controller_use = Some(id);
                     host.controller_local_intent = Some(id);
-                    host.controller_status_pending = Some(id);
+                    host.audio_status_pending.insert(id);
                 }
                 "stop" => {
                     if let Some(id) = host.controller_use {
@@ -239,7 +261,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeCatalogRuntime_nativ
                             }
                             host.runtime.stop_route(id).map_err(|e| e.to_string())?;
                         }
-                        host.controller_status_pending = Some(id);
+                        host.audio_status_pending.insert(id);
                     }
                 }
                 "failed" => {
@@ -256,15 +278,14 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeCatalogRuntime_nativ
                             fail(host, id, "连接、授权或资源租约已结束")?;
                         }
                     }
-                    if let Some(id) = host.controller_use.filter(|id| id.to_string() == completed) {
-                        if ready
-                            && current(host, now).is_some_and(|v| v["shouldRun"] == true)
-                            && host.runtime.route(id).map_err(|e| e.to_string())?.state
-                                == RouteState::Starting
-                        {
-                            host.runtime.activate_route(id).map_err(|e| e.to_string())?;
-                            host.controller_status_pending = Some(id);
-                        }
+                    if let Some(id) = host.controller_use.filter(|id| id.to_string() == completed)
+                        && ready
+                        && current(host, now).is_some_and(|v| v["shouldRun"] == true)
+                        && host.runtime.route(id).map_err(|e| e.to_string())?.state
+                            == RouteState::Starting
+                    {
+                        host.runtime.activate_route(id).map_err(|e| e.to_string())?;
+                        host.audio_status_pending.insert(id);
                     }
                 }
                 _ => return Err("unknown controller use action".into()),
@@ -273,7 +294,7 @@ pub extern "system" fn Java_dev_capyio_android_AndroidNativeCatalogRuntime_nativ
                 let state = host.runtime.route(id).map_err(|e| e.to_string())?.state;
                 if host.controller_observed_state != Some((id, state)) {
                     host.controller_observed_state = Some((id, state));
-                    host.controller_status_pending = Some(id);
+                    host.audio_status_pending.insert(id);
                 }
             }
             Ok(current(host, now)

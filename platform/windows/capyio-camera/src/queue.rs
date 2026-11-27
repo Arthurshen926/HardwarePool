@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use crate::{CameraFixtureError, GeneratedVideoFrame, fixture_stream_spec};
+use crate::{CameraFixtureError, CameraMode, GeneratedVideoFrame};
 
 pub const MAX_FIXTURE_QUEUE_FRAMES: usize = 12;
 pub const MAX_FIXTURE_QUEUE_BYTES: usize = 1_382_400 * MAX_FIXTURE_QUEUE_FRAMES;
@@ -28,6 +28,7 @@ pub struct FrameQueueMetrics {
 
 #[derive(Clone, Debug)]
 pub struct BoundedFrameQueue {
+    mode: CameraMode,
     capacity: usize,
     overflow_policy: FrameQueueOverflowPolicy,
     frames: VecDeque<GeneratedVideoFrame>,
@@ -39,14 +40,25 @@ impl BoundedFrameQueue {
         capacity: usize,
         overflow_policy: FrameQueueOverflowPolicy,
     ) -> Result<Self, CameraFixtureError> {
-        fixture_stream_spec().validate()?;
-        if capacity == 0 || capacity > MAX_FIXTURE_QUEUE_FRAMES {
+        Self::for_mode(capacity, overflow_policy, CameraMode::default())
+    }
+
+    pub fn for_mode(
+        capacity: usize,
+        overflow_policy: FrameQueueOverflowPolicy,
+        mode: CameraMode,
+    ) -> Result<Self, CameraFixtureError> {
+        let (width, height, _) = mode.dimensions();
+        let frame_bytes = width as usize * height as usize * 3 / 2;
+        let maximum = MAX_FIXTURE_QUEUE_FRAMES.min(MAX_FIXTURE_QUEUE_BYTES / frame_bytes);
+        if capacity == 0 || capacity > maximum {
             return Err(CameraFixtureError::InvalidQueueCapacity {
                 actual: capacity,
-                maximum: MAX_FIXTURE_QUEUE_FRAMES,
+                maximum,
             });
         }
         Ok(Self {
+            mode,
             capacity,
             overflow_policy,
             frames: VecDeque::with_capacity(capacity),
@@ -58,7 +70,7 @@ impl BoundedFrameQueue {
         &mut self,
         mut frame: GeneratedVideoFrame,
     ) -> Result<FrameQueuePushOutcome, CameraFixtureError> {
-        frame.validate(&fixture_stream_spec())?;
+        frame.validate(&self.mode.spec())?;
         let outcome = if self.frames.len() == self.capacity {
             self.metrics.overflow_events = self.metrics.overflow_events.saturating_add(1);
             match self.overflow_policy {

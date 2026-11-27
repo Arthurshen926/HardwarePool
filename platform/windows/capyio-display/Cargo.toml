@@ -11,6 +11,7 @@ publish = false
 capyio-core = { path = "../../../crates/capyio-core" }
 capyio-display = { path = "../../../crates/capyio-display" }
 capyio-display-transport = { path = "../../../crates/capyio-display-transport" }
+capyio-transport = { path = "../../../crates/capyio-transport" }
 capyio-display-tls = { path = "../../../crates/capyio-display-tls" }
 capyio-video = { path = "../../../crates/capyio-video" }
 thiserror.workspace = true
@@ -26,6 +27,7 @@ windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Devices_Display",
     "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D_Fxc",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
@@ -38,6 +40,7 @@ windows = { workspace = true, features = [
     "Win32_System_WinRT_Direct3D11",
     "Win32_UI_HiDpi",
     "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 windows-future.workspace = true
 windows-sys = { workspace = true, features = [
@@ -50,3 +53,8 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Memory",
     "Win32_System_RemoteDesktop",
 ] }
+
+[dev-dependencies]
+capyio-android-display = { path = "../../android/capyio-display" }
+capyio-runtime = { path = "../../../crates/capyio-runtime" }
+capyio-testkit = { path = "../../../crates/capyio-testkit" }

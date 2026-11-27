@@ -1,8 +1,8 @@
 # CapyIO Requirements Traceability
 
-> Updated: 2026-08-31 for the native-audio media-contract slice.
+> Updated: 2026-11-24 for the v2 M0 baseline.
 >
-> Scope: the 84 normative Requirement IDs in `PRODUCT_REQUIREMENTS.md`.
+> Scope: the 88 normative Requirement IDs in `PRODUCT_REQUIREMENTS.md`.
 
 ## Status rules
 
@@ -40,7 +40,7 @@ hardware, networking, security or performance behavior has run.
 |---|---|---|---|
 | `FR-SCEN-001` | implemented | Gate 8 | Controlled-lab evidence in CAPY-MIC-001D/001E proves the paired endpoint foundation; CAPY-MIC-001H drives the trusted-configured Runtime Quick Action through ordinary-client non-zero PCM, bounded disconnect-to-exact-silence, fresh-process retry and stop. Release qualification remains. |
 | `FR-SCEN-002` | implemented | Gate 7 | Controlled-lab evidence: Gate 7A retains system-mix playback; Gate 7B proves a separately enumerated `CapyIO Speaker`, real post-mix PCM, Android playback, endpoint volume/mute and service-owned ordinary-user control. Release qualification, background/focus/performance and production security continue in `CAPY-AUDIO-001C`. |
-| `FR-SCEN-003` | planned | Gate 6 | `CAPY-IO-CONTRACTS-001` defines separate gamepad, IMU and haptics semantics; DSU/VIIPER and reverse-feedback evidence remain planned. |
+| `FR-SCEN-003` | planned | Gate 6 | The typed gamepad, IMU and haptics profiles remain distinct. DSU has a local receiver. Complete cross-device scenario evidence is pending. |
 | `FR-SCEN-004` | planned | Gate 9 | `CAPY-IO-CONTRACTS-001` defines raw-video semantics; generated preview and Windows virtual-camera evidence remain active plan work. |
 | `FR-SCEN-005` | planned | Gates 10–11 | Mirror evidence at Gate 10 and separate extended-display evidence at Gate 11. |
 | `FR-SCEN-006` | planned | Gate 10 | `CAPY-IO-CONTRACTS-001` and `CAPY-PTP-000..002W` define contracts and the bounded Android-to-Windows path; physical evidence proves tap, one-finger motion, two-finger pan and four contacts on the synthetic path. ADR 1107 and completed `CAPY-PTP-003A..003T` add the KMDF/VHF fallback, protected fixed Broker ABI, exact Win32 client, fail-closed Runtime factory, corrected running device, live four-contact Android submission and bounded multi-contact motion tuning. Exact VHF desktop acceptance proves cursor motion, one click, one wheel event and Windows Shell reactions to both fixed three-/four-finger fixtures; the user also confirms both live gesture classes affect Windows. OEM gesture-conflict qualification, authenticated production transport and production lifecycle integration remain planned. |
@@ -59,7 +59,7 @@ hardware, networking, security or performance behavior has run.
 | `FR-ADAPTER-002` | verified | Gate 3 | Manifest model/schema tests cover InProcess, Sidecar, ExternalService and DriverBacked declarations. |
 | `FR-ADAPTER-003` | verified | Gate 2 | Adapter descriptors, Runtime snapshots and UI expose state, health and owned Capabilities/Routes. |
 | `FR-ADAPTER-004` | verified | Gate 3 | Adapter Host crash-isolation test scopes failure to owned Capabilities/Routes. |
-| `FR-ADAPTER-005` | verified | Gate 3 | Core backend/interoperability validation constrains AdapterManaged Routes; the SensorServer external-protocol boundary has separate mapping tests and provenance. |
+| `FR-ADAPTER-005` | verified | Gate 3 | Core validates AdapterManaged compatibility. Desktop controller catalog tests bind the DSU Sink to its admitted profile and authorization requirement. |
 | `FR-ADAPTER-006` | verified | Gate 3 | Committed manifest schema, Rust validation tests and `cargo xtask validate-manifests`. |
 | `FR-CAP-001` | verified | Gate 2 | Capability descriptor validation covers class, owner, availability, permission and metadata; Android A01B2 records hardware presence separately and A01B3 independently projects the attached IMU Adapter lifecycle. |
 | `FR-CAP-002` | verified | Gate 2 | Catalog validation rejects routable Capabilities without valid Ports. |
@@ -70,7 +70,7 @@ hardware, networking, security or performance behavior has run.
 | `FR-PORT-001` | verified | Gate 2 | PortDirection enum and Route direction-rejection tests. |
 | `FR-PORT-002` | verified | Gate 2 | Port descriptor validation and protocol round trips cover Profile, formats, QoS, clock, availability and permission. |
 | `FR-PORT-003` | verified | Gate 2 | ProfileId is transport/platform-neutral and Core dependency validation guards the boundary. |
-| `FR-PORT-004` | verified | Gate 5 | IMU fixture, SensorServer pairing tests and the physical Tauri panel preserve envelope plus per-component timestamps, sequence, units, frame, accuracy and calibration. |
+| `FR-PORT-004` | verified | Gate 5 | Typed IMU sample and fixture/replay tests retain per-component timing, sequence, units, frame, accuracy and calibration. |
 | `FR-PORT-005` | verified | Gate 2 | Profile-major compatibility and unknown/zero protocol enum rejection tests. |
 | `FR-ROUTE-001` | verified | Gate 2 | Route constructor requires exactly one Source PortRef and one Sink PortRef. |
 | `FR-ROUTE-002` | verified | Gate 2 | Direction, Profile, format, QoS and interoperability rejection tests. |
@@ -80,7 +80,7 @@ hardware, networking, security or performance behavior has run.
 | `FR-ROUTE-006` | verified | Gate 2 | Deterministic fixture activates opposite-direction Routes simultaneously; private touchpad ingress is scoped to one exact Route/Session/endpoints tuple. |
 | `FR-ROUTE-007` | verified | Gate 2 | RouteBackend enum is explicit; backend support/interoperability rejection is tested and touchpad ingress accepts only AdapterManaged. |
 | `FR-ROUTE-008` | verified | Gate 2 | Route descriptor/snapshot round trips retain format, QoS, authorization, diagnostics and epoch. |
-| `FR-DIAG-001` | verified | Gate 2 | Problem validation/protocol tests plus B3B retain stable Route-related SensorServer disconnect diagnostics. |
+| `FR-DIAG-001` | verified | Gate 2 | Core Problem validation, protocol round trips and runtime route lifecycle tests retain typed codes and Route references. |
 | `FR-DIAG-002` | verified | Gate 2 | Runtime tests assert bounded monotonic events; B3B projects Route state, epoch and Problem code to the Tauri DTO. |
 | `FR-DIAG-003` | verified | Gate 3 | Adapter Host tests exercise bounded/truncated stderr retention. |
 | `FR-DIAG-004` | verified | Gate 3 | Sidecar stdout/stderr separation tests and repository secret scanning; finite sample data stays test-only. |
@@ -122,9 +122,9 @@ hardware, networking, security or performance behavior has run.
 | `NFR-RT-002` | implemented | Gate 7 | Fixed-capacity queue/underrun models plus ADR 0046 non-blocking Android PCM Sink and bounded Windows render accumulation are implemented and tested; physical timing/soak qualification remains. |
 | `NFR-RT-003` | planned | Gate 7 | Clock-domain timestamps and user-mode recovery/resampling evidence. |
 | `NFR-MAINT-001` | verified | Gate 3 | PR #10 passed exact-head Windows/Linux/macOS Rust/Adapter, UI, repository and Windows Tauri hosted checks. |
-| `NFR-MAINT-002` | verified | Gate 3 | Cargo dependency boundaries and validator rules keep SensorServer features minimal and private touchpad framing/receiver/ingress inside its Adapter with platform dependencies outside Core. |
+| `NFR-MAINT-002` | verified | Gate 3 | Cargo dependency and M0 retirement rules in scripts/validate_repository.py keep platform bindings outside Core and enforce the workspace boundary. |
 | `NFR-MAINT-003` | verified | Gate 3 | ADRs, compatibility docs and tests cover audio public seams and private wires; ADR 1103 plus packet/receiver/Route-ingress tests keep touchpad framing explicitly private. |
-| `NFR-MAINT-004` | verified | Gate 5 | Validator-checked SensorServer repository, pinned commit, GPL-3.0-only external-service mode, empty imported paths and distribution risk record. |
+| `NFR-MAINT-004` | verified | Gate 5 | third_party/THIRD_PARTY.yml and THIRD_PARTY_NOTICES.md record retained upstream revisions, licenses, imported paths and modifications, including the SysVAD derivative. |
 | `NFR-MAINT-005` | verified | Gate 1 | `xtask` commands are non-privileged; AGENTS and offline rules exclude deployment operations. |
 
 ## Updating this report

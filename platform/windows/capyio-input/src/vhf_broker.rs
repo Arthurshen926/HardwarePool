@@ -25,7 +25,7 @@ pub struct VhfBrokerContact {
     pub y: u16,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct VhfBrokerSnapshot {
     pub scan_time: u16,
     pub buttons: u8,
@@ -37,6 +37,41 @@ impl VhfBrokerSnapshot {
     #[must_use]
     pub fn contacts(&self) -> &[VhfBrokerContact] {
         &self.contacts[..usize::from(self.contact_count)]
+    }
+
+    /// Accept only the canonical DATA encoding for this lease sequence.
+    pub fn decode_data(
+        record: &[u8; VHF_BROKER_RECORD_SIZE],
+        sequence: u32,
+    ) -> Result<Self, VhfBrokerCodecError> {
+        let count = usize::from(record[18]);
+        if count > VHF_BROKER_MAX_CONTACTS {
+            return Err(VhfBrokerCodecError::TooManyContacts(count));
+        }
+        let mut snapshot = Self {
+            scan_time: read_u16(record, 16),
+            buttons: record[19],
+            contact_count: record[18],
+            ..Self::default()
+        };
+        for (i, contact) in snapshot.contacts[..count].iter_mut().enumerate() {
+            let p = 20 + 6 * i;
+            *contact = VhfBrokerContact {
+                contact_id: record[p],
+                confidence: record[p + 1] & CONFIDENCE != 0,
+                x: read_u16(record, p + 2),
+                y: read_u16(record, p + 4),
+            };
+        }
+        let mut encoder = VhfBrokerRecordEncoder {
+            state: State::Open,
+            generation: 1,
+            next_sequence: sequence,
+        };
+        if encoder.data(snapshot.scan_time, snapshot.buttons, snapshot.contacts())? != *record {
+            return Err(VhfBrokerCodecError::InvalidState);
+        }
+        Ok(snapshot)
     }
 }
 

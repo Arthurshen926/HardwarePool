@@ -11,12 +11,17 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+mod v2;
+pub use v2::PairedPeerDirectoryV2 as PairedPeerDirectory;
+pub use v2::*;
+
+pub const PAIRED_DIRECTORY_SCHEMA_VERSION: u8 = DIRECTORY_SCHEMA_V2;
 pub const MAX_PAIRED_PEERS: usize = 64;
 pub const MAX_PEER_DISPLAY_NAME_BYTES: usize = 128;
 pub const MAX_SERVER_NAME_BYTES: usize = 253;
 pub const MAX_CREDENTIAL_HANDLE_BYTES: usize = 256;
 pub const MAX_PAIRED_DIRECTORY_JSON_BYTES: usize = 65_536;
-pub const PAIRED_DIRECTORY_SCHEMA_VERSION: u8 = 1;
+pub const LEGACY_PAIRED_DIRECTORY_SCHEMA_VERSION: u8 = 1;
 pub const MAX_PAIRING_INVITATION_CREDENTIAL_BYTES: usize = 65_536;
 pub const MAX_PAIRING_INVITATION_BYTES: usize =
     28 + MAX_PAIRED_DIRECTORY_JSON_BYTES + MAX_PAIRING_INVITATION_CREDENTIAL_BYTES;
@@ -128,7 +133,7 @@ impl PairingInvitation {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]
 pub struct CertificateFingerprint([u8; 32]);
 
 impl CertificateFingerprint {
@@ -177,7 +182,8 @@ impl CredentialHandle {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum PairingState {
     Active,
     Revoked { revoked_at_ms: u64 },
@@ -241,12 +247,12 @@ pub enum CandidateTrust {
 }
 
 #[derive(Clone, Debug)]
-pub struct PairedPeerDirectory {
+pub struct LegacyPairedPeerDirectory {
     local_node_id: NodeId,
     peers: BTreeMap<NodeId, PairedPeerRecord>,
 }
 
-impl PairedPeerDirectory {
+impl LegacyPairedPeerDirectory {
     pub fn new(local_node_id: NodeId) -> Result<Self, PairingError> {
         if local_node_id.as_uuid().is_nil() {
             return Err(PairingError::InvalidNodeId);
@@ -319,7 +325,7 @@ impl PairedPeerDirectory {
 
     pub fn encode_json(&self) -> Result<Vec<u8>, PairingError> {
         let document = PairedDirectoryDocument {
-            schema_version: PAIRED_DIRECTORY_SCHEMA_VERSION,
+            schema_version: LEGACY_PAIRED_DIRECTORY_SCHEMA_VERSION,
             peers: self
                 .peers
                 .values()
@@ -340,7 +346,7 @@ impl PairedPeerDirectory {
         }
         let document: PairedDirectoryDocument =
             serde_json::from_slice(encoded).map_err(|_| PairingError::InvalidDirectoryJson)?;
-        if document.schema_version != PAIRED_DIRECTORY_SCHEMA_VERSION {
+        if document.schema_version != LEGACY_PAIRED_DIRECTORY_SCHEMA_VERSION {
             return Err(PairingError::UnsupportedDirectorySchema);
         }
         if document.peers.len() > MAX_PAIRED_PEERS {
@@ -474,6 +480,14 @@ fn validate_server_name(value: &str) -> Result<(), PairingError> {
 
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum PairingError {
+    #[error("RePairRequired: run the local reset_v2_pairing command and pair again")]
+    RePairRequired,
+    #[error("duplicate peer leaf fingerprint")]
+    DuplicateLeaf,
+    #[error("trust revision changed")]
+    RevisionConflict,
+    #[error("invalid or exhausted trust revision")]
+    InvalidRevision,
     #[error("paired Node ID is invalid")]
     InvalidNodeId,
     #[error("local Node cannot be added as a paired peer")]
@@ -520,7 +534,7 @@ mod tests {
     fn exact_pairing_upgrades_only_matching_fresh_discovery_candidate() {
         let local = NodeId::new();
         let peer = NodeId::new();
-        let mut directory = PairedPeerDirectory::new(local).expect("directory");
+        let mut directory = LegacyPairedPeerDirectory::new(local).expect("directory");
         directory.add(record(peer, 100)).expect("pair peer");
         let candidate = candidate(peer, 110);
 
@@ -538,7 +552,7 @@ mod tests {
     fn unpaired_expired_and_revoked_candidates_never_become_connectable() {
         let local = NodeId::new();
         let peer = NodeId::new();
-        let mut directory = PairedPeerDirectory::new(local).expect("directory");
+        let mut directory = LegacyPairedPeerDirectory::new(local).expect("directory");
         assert_eq!(
             directory.classify(candidate(peer, 10), 20),
             CandidateTrust::Unpaired
@@ -591,7 +605,7 @@ mod tests {
     #[test]
     fn directory_is_bounded_and_rejects_silent_repairing() {
         let local = NodeId::new();
-        let mut directory = PairedPeerDirectory::new(local).expect("directory");
+        let mut directory = LegacyPairedPeerDirectory::new(local).expect("directory");
         let first = NodeId::new();
         directory.add(record(first, 1)).expect("first");
         assert!(matches!(
@@ -619,7 +633,7 @@ mod tests {
         let local = NodeId::new();
         let first = NodeId::new();
         let second = NodeId::new();
-        let mut directory = PairedPeerDirectory::new(local).expect("directory");
+        let mut directory = LegacyPairedPeerDirectory::new(local).expect("directory");
         directory.add(record(first, 10)).expect("first peer");
         directory.add(record(second, 20)).expect("second peer");
         directory.revoke(second, 30).expect("revoke second");
@@ -631,7 +645,7 @@ mod tests {
         assert!(!text.contains("certificate"));
         assert!(!text.contains("private"));
 
-        let decoded = PairedPeerDirectory::decode_json(local, &encoded).expect("decode");
+        let decoded = LegacyPairedPeerDirectory::decode_json(local, &encoded).expect("decode");
         assert_eq!(decoded.peers().len(), 2);
         assert!(matches!(
             decoded
@@ -648,12 +662,12 @@ mod tests {
     fn directory_decode_fails_closed_on_schema_shape_size_and_duplicates() {
         let local = NodeId::new();
         assert_eq!(
-            PairedPeerDirectory::decode_json(local, br#"{"schemaVersion":2,"peers":[]}"#)
+            LegacyPairedPeerDirectory::decode_json(local, br#"{"schemaVersion":2,"peers":[]}"#)
                 .expect_err("schema"),
             PairingError::UnsupportedDirectorySchema
         );
         assert_eq!(
-            PairedPeerDirectory::decode_json(
+            LegacyPairedPeerDirectory::decode_json(
                 local,
                 br#"{"schemaVersion":1,"peers":[],"privateKey":"bad"}"#,
             )
@@ -661,7 +675,7 @@ mod tests {
             PairingError::InvalidDirectoryJson
         );
         assert_eq!(
-            PairedPeerDirectory::decode_json(
+            LegacyPairedPeerDirectory::decode_json(
                 local,
                 &vec![b' '; MAX_PAIRED_DIRECTORY_JSON_BYTES + 1],
             )
@@ -670,7 +684,7 @@ mod tests {
         );
 
         let peer = NodeId::new();
-        let mut directory = PairedPeerDirectory::new(local).expect("directory");
+        let mut directory = LegacyPairedPeerDirectory::new(local).expect("directory");
         directory.add(record(peer, 1)).expect("peer");
         let one = String::from_utf8(directory.encode_json().expect("encode")).expect("UTF-8");
         let peer_object = one
@@ -681,7 +695,7 @@ mod tests {
             .expect("peers suffix");
         let duplicate = format!("{{\"schemaVersion\":1,\"peers\":[{peer_object},{peer_object}]}}");
         assert!(matches!(
-            PairedPeerDirectory::decode_json(local, duplicate.as_bytes()),
+            LegacyPairedPeerDirectory::decode_json(local, duplicate.as_bytes()),
             Err(PairingError::DuplicatePeer(id)) if id == peer
         ));
     }

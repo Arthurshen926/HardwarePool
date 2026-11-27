@@ -1,5 +1,9 @@
 # CapyIO 统一版本实机验收清单与使用指南
 
+> 历史验收流程：下文保留旧版本页面和配置描述，不作为当前安装入口。
+> 当前包与验收边界见 [本地候选交付](LOCAL_ALPHA_CANDIDATE_20261003.md)，
+> 当前使用流程见 [Windows 入门](FIRST_RUN_WINDOWS.md)。
+
 状态：适用于 `codex/capyio-integrated-alpha` 的 0.5.11-dev 集成版本。
 
 界面迭代说明：2026-09-17 的新构建已将导航改为“本机共享、远程资源、设置”。

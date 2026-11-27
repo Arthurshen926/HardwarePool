@@ -34,6 +34,16 @@ pub struct IddMonitorMode {
 }
 
 impl IddMonitorMode {
+    /// SudoVDA and CCD carry modes independently of the landscape-only IDD mapping.
+    pub(crate) fn validate_desktop(self) -> Result<(), IddControlError> {
+        Self {
+            width: self.width.max(self.height),
+            height: self.width.min(self.height),
+            ..self
+        }
+        .validate()
+    }
+
     pub fn validate(self) -> Result<(), IddControlError> {
         if self.width == 0
             || self.height == 0

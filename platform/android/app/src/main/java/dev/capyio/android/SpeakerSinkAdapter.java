@@ -31,10 +31,9 @@ final class SpeakerSinkAdapter implements AudioPlatformAdapter {
     private static final int REASSEMBLY_CAPACITY = 8;
     private static final int SOCKET_TIMEOUT_MILLIS = 50;
 
+    final SpeakerMixer mixer = new SpeakerMixer();
     private final Listener listener;
     private NativeLanSpeakerSessionConfig config;
-    private dev.capyio.android.lan.NativeLanRouteGuard routeGuard;
-    private java.net.DatagramSocket reservedRouteSocket;
 
     private volatile AudioTrack track;
     private NativeLanReceiverWorker receiverWorker;
@@ -52,7 +51,7 @@ final class SpeakerSinkAdapter implements AudioPlatformAdapter {
             listener.onFailed(generation, PROBLEM_BUSY);
             return;
         }
-        if (config == null) {
+        if (config == null && !mixer.prepared()) {
             listener.onFailed(generation, PROBLEM_CONFIG);
             return;
         }
@@ -104,15 +103,20 @@ final class SpeakerSinkAdapter implements AudioPlatformAdapter {
                 return;
             }
 
+            if (mixer.prepared()) {
+                track = candidate;
+                activeGeneration = generation;
+                mixer.start(candidate, generation, listener);
+                listener.onStarted(generation, actualFormat);
+                return;
+            }
             NativeLanPacketQueue queue = new NativeLanPacketQueue(
                     config.binding, PACKET_QUEUE_CAPACITY, PACKET_QUEUE_BYTES);
-            java.net.DatagramSocket reserved = reservedRouteSocket;
-            reservedRouteSocket = null;
-            NativeLanUdpEndpoint endpoint = reserved == null ? NativeLanUdpEndpoint.bind(
+            NativeLanUdpEndpoint endpoint = NativeLanUdpEndpoint.bind(
                     config.localAddress,
                     config.peerAddress,
                     config.binding,
-                    SOCKET_TIMEOUT_MILLIS) : new NativeLanUdpEndpoint(reserved, config.peerAddress, config.binding, SOCKET_TIMEOUT_MILLIS);
+                    SOCKET_TIMEOUT_MILLIS);
             NativeLanReceiverWorker receiver = new NativeLanReceiverWorker(
                     endpoint,
                     new NativeLanPacketReassembler(config.binding, REASSEMBLY_CAPACITY),
@@ -126,7 +130,6 @@ final class SpeakerSinkAdapter implements AudioPlatformAdapter {
                     new NativeLanPcmSinkWorker.PcmSink() {
                         @Override
                         public int write(byte[] payload, int offset, int length) {
-                            if (routeGuard != null && !routeGuard.isLive()) return -1;
                             return renderTrack.write(
                                     payload,
                                     offset,
@@ -169,22 +172,7 @@ final class SpeakerSinkAdapter implements AudioPlatformAdapter {
     synchronized boolean configure(NativeLanSpeakerSessionConfig next, Runnable persist) {
         if (track != null || receiverWorker != null || sinkWorker != null) return false;
         persist.run();
-        if (routeGuard != null) routeGuard.revoke();
-        routeGuard = null;
-        if (reservedRouteSocket != null) reservedRouteSocket.close();
-        reservedRouteSocket = null;
         config = next;
-        return true;
-    }
-
-    synchronized boolean configureRoute(NativeLanSpeakerSessionConfig next,
-            dev.capyio.android.lan.NativeLanRouteGuard guard, java.net.DatagramSocket socket) {
-        if (track != null || receiverWorker != null || sinkWorker != null || !guard.isLive()
-                || !next.binding.matches(guard.route.binding)) return false;
-        if (routeGuard != null) routeGuard.revoke();
-        config = next;
-        routeGuard = guard;
-        reservedRouteSocket = socket;
         return true;
     }
 
@@ -194,9 +182,6 @@ final class SpeakerSinkAdapter implements AudioPlatformAdapter {
         NativeLanReceiverWorker receiver;
         NativeLanPcmSinkWorker writer;
         synchronized (this) {
-            if (routeGuard != null) routeGuard.revoke();
-            if (reservedRouteSocket != null) reservedRouteSocket.close();
-            reservedRouteSocket = null;
             current = track;
             receiver = receiverWorker;
             writer = sinkWorker;
@@ -211,6 +196,7 @@ final class SpeakerSinkAdapter implements AudioPlatformAdapter {
         if (writer != null) {
             writer.stop();
         }
+        mixer.stop();
         if (current != null) {
             releaseTrack(current);
         }
@@ -223,6 +209,7 @@ final class SpeakerSinkAdapter implements AudioPlatformAdapter {
     }
 
     synchronized TransportMetrics transportMetrics() {
+        if (mixer.prepared()) return mixer.metrics();
         NativeLanReceiverWorker receiver = receiverWorker;
         if (receiver == null) {
             return TransportMetrics.EMPTY;

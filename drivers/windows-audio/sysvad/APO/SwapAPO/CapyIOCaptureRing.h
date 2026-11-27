@@ -97,4 +97,19 @@ public:
     // number of non-silent frames copied from the ring.
     std::uint32_t TryRead(float* output, std::uint32_t frame_count) noexcept;
 };
+// Callback-local state. A rational phase avoids drift across 44.1 kHz blocks.
+class OutputAdapter
+{
+public:
+    void Reset(std::uint32_t sample_rate, std::uint32_t channels) noexcept;
+    bool Read(Consumer& ring, float* output, std::uint32_t frame_count) noexcept;
+
+private:
+    std::uint32_t rate_ = kSampleRate;
+    std::uint32_t channels_ = kChannels;
+    std::uint32_t phase_ = 0;
+    bool has_history_ = false;
+    bool history_valid_ = false;
+    float history_ = 0;
+};
 } // namespace capyio::capture_ring

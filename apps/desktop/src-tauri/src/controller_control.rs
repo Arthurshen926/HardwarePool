@@ -1,7 +1,20 @@
 //! Authenticated control-owner orchestration; the UI never owns data lifetime.
 use super::*;
+use capyio_core::{FormatDescriptor, StreamId};
 use controller_workflow::ControllerMode;
 use std::sync::OnceLock;
+
+static INBOX: route_status_inbox::RouteStatusInbox = route_status_inbox::RouteStatusInbox::new();
+
+pub(super) fn defer(status: &capyio_protocol::ValidatedRouteStatus) -> bool {
+    controller_workflow::mode_for_sink(status.route.sink.port_id).is_some()
+        && status.route.profile == capyio_core::ProfileId::gamepad_state_v1()
+        && INBOX.defer(status)
+}
+
+pub(super) fn remove_session(session: capyio_core::SessionId) {
+    INBOX.remove_session(session);
+}
 
 fn normal_stop(state: RouteState, authorization: &AuthorizationState) -> bool {
     state == RouteState::Stopped && *authorization != AuthorizationState::Denied
@@ -24,23 +37,46 @@ mod tests {
     use super::*;
     #[test]
     fn normal_peer_stop_is_not_reported_as_a_failure() {
-        assert!(normal_stop(RouteState::Stopped, &AuthorizationState::Authorized { expires_at_ms: Some(100) }));
-        assert!(normal_stop(RouteState::Stopped, &AuthorizationState::Pending));
-        assert!(!normal_stop(RouteState::Stopped, &AuthorizationState::Denied));
-        assert!(!normal_stop(RouteState::Offline, &AuthorizationState::Authorized { expires_at_ms: Some(100) }));
-        assert!(!normal_stop(RouteState::Failed, &AuthorizationState::Pending));
+        assert!(normal_stop(
+            RouteState::Stopped,
+            &AuthorizationState::Authorized {
+                expires_at_ms: Some(100)
+            }
+        ));
+        assert!(normal_stop(
+            RouteState::Stopped,
+            &AuthorizationState::Pending
+        ));
+        assert!(!normal_stop(
+            RouteState::Stopped,
+            &AuthorizationState::Denied
+        ));
+        assert!(!normal_stop(
+            RouteState::Offline,
+            &AuthorizationState::Authorized {
+                expires_at_ms: Some(100)
+            }
+        ));
+        assert!(!normal_stop(
+            RouteState::Failed,
+            &AuthorizationState::Pending
+        ));
     }
     #[test]
     fn cancelled_consent_does_not_stop_existing_manual_receiver() {
-        let node = Arc::new(Mutex::new(DesktopNodeState::demo().unwrap()));
-        let gamepad = Arc::new(Mutex::new(GamepadLab::new().unwrap()));
+        let (state, route) = DesktopNodeState::with_test_microphone_route();
+        let node = Arc::new(Mutex::new(state));
+        let gamepad = Arc::new(Mutex::new(ControllerReceiver::default()));
         let port = {
             let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
             socket.local_addr().unwrap().port()
         };
-        gamepad.lock().unwrap().start_android(port).unwrap();
+        gamepad
+            .lock()
+            .unwrap()
+            .prepare_controller_receiver(port)
+            .unwrap();
         let before = gamepad.lock().unwrap().controller_receiver_endpoint();
-        let route = node.lock().unwrap().demo_routes.phone_microphone_to_windows;
         let peer = node
             .lock()
             .unwrap()
@@ -68,7 +104,6 @@ mod tests {
             gamepad.lock().unwrap().workflow.snapshot().unwrap().status,
             "idle"
         );
-        gamepad.lock().unwrap().stop_android().unwrap();
     }
 }
 pub(super) fn requests() -> &'static Mutex<BTreeMap<RouteId, ResourceRequest>> {
@@ -91,10 +126,11 @@ pub(super) struct Coordinator {
     started: bool,
     receiver_owned: bool,
     projected: bool,
+    peer_status: Option<Route>,
+    last_sent: Option<Route>,
     deadline: Option<Instant>,
     renew_at: Option<Instant>,
     input_lost_at: Option<Instant>,
-    pub feedback_requested: bool,
 }
 impl Coordinator {
     pub fn owns(&self, id: RouteId) -> bool {
@@ -104,7 +140,7 @@ impl Coordinator {
         &mut self,
         link: &mut CatalogControlLink,
         node: &Arc<Mutex<DesktopNodeState>>,
-        gamepad: &Arc<Mutex<GamepadLab>>,
+        gamepad: &Arc<Mutex<ControllerReceiver>>,
         mode: ControllerMode,
     ) -> Result<(), String> {
         let route = {
@@ -167,14 +203,14 @@ impl Coordinator {
             ..Self::default()
         };
         link.send_route_status(&route).map_err(|e| e.to_string())?;
-        receive_route_status_for(link, node, route.id)?;
+        self.peer_status = Some(receive_route_status_for(link, node, route.id)?);
         Ok(())
     }
     pub fn receive(
         &mut self,
         link: &mut CatalogControlLink,
         node: &Arc<Mutex<DesktopNodeState>>,
-        gamepad: &Arc<Mutex<GamepadLab>>,
+        gamepad: &Arc<Mutex<ControllerReceiver>>,
         dial: &ResolvedControlDial,
         status: &capyio_protocol::ValidatedRouteStatus,
     ) -> Result<bool, String> {
@@ -198,6 +234,45 @@ impl Coordinator {
             .map_err(|e| e.to_string())?;
         let new_request = !self.owns(status.route.id);
         if new_request {
+            let prior = self
+                .route
+                .and_then(|id| state.runtime.route(id).ok())
+                .filter(|route| {
+                    route.session_id == link.session_id()
+                        && [route.source.node_id, route.sink.node_id].contains(&link.peer_node_id())
+                })
+                .map(|route| route.id);
+            if let Some(id) = prior {
+                drop(state);
+                self.local_stop(node, gamepad)?;
+                let previous = {
+                    let mut state = node.lock().map_err(|_| "Node lock poisoned")?;
+                    let previous = state.runtime.route(id).map_err(|e| e.to_string())?;
+                    if previous.state == RouteState::Draft
+                        && matches!(
+                            previous.authorization,
+                            AuthorizationState::Authorized { .. }
+                        )
+                    {
+                        state
+                            .runtime
+                            .cancel_personal_route(id)
+                            .map_err(|e| e.to_string())?;
+                    } else if !matches!(
+                        previous.state,
+                        RouteState::Stopped | RouteState::Offline | RouteState::Failed
+                    ) {
+                        state
+                            .runtime
+                            .set_route_active(id, false, unix_now_ms()?)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    state.runtime.route(id).map_err(|e| e.to_string())?.clone()
+                };
+                link.send_route_status(&previous)
+                    .map_err(|e| e.to_string())?;
+                state = node.lock().map_err(|_| "Node lock poisoned")?;
+            }
             let mut lab = gamepad.lock().map_err(|_| "gamepad lock poisoned")?;
             if lab
                 .workflow
@@ -224,34 +299,52 @@ impl Coordinator {
                 deadline: Some(Instant::now() + Duration::from_secs(60)),
                 ..Self::default()
             };
-            if controller_permission::allows(dial, status.route.sink.capability_id) {
-                state.runtime.authorize_route(status.route.id, Some(unix_now_ms()? + 3_600_000)).map_err(|e| e.to_string())?;
+            if controller_permission::personal(dial)
+                || controller_permission::allows(dial, status.route.sink.capability_id)
+            {
+                state
+                    .runtime
+                    .authorize_route(status.route.id, Some(unix_now_ms()? + 3_600_000))
+                    .map_err(|e| e.to_string())?;
             } else {
-            let name = state
-                .runtime
-                .snapshot()
-                .peers
-                .iter()
-                .find(|p| p.id == link.peer_node_id())
-                .map(|p| p.display_name.clone())
-                .unwrap_or_else(|| "已认证设备".into());
-            requests()
-                .lock()
-                .map_err(|_| "controller requests lock poisoned")?
-                .insert(
-                    status.route.id,
-                    ResourceRequest {
-                        route_id: status.route.id,
-                        peer_node_id: link.peer_node_id(),
-                        peer_name: name,
-                        capability_name: format!("Windows {:?} 手柄输出", mode),
-                        resource_kind: "gamepad",
-                        capability_id: status.route.sink.capability_id,
-                        expires_at_ms: unix_now_ms()? + 60_000,
-                    },
-                );
+                let name = state
+                    .runtime
+                    .snapshot()
+                    .peers
+                    .iter()
+                    .find(|p| p.id == link.peer_node_id())
+                    .map(|p| p.display_name.clone())
+                    .unwrap_or_else(|| "已认证设备".into());
+                requests()
+                    .lock()
+                    .map_err(|_| "controller requests lock poisoned")?
+                    .insert(
+                        status.route.id,
+                        ResourceRequest {
+                            route_id: status.route.id,
+                            peer_node_id: link.peer_node_id(),
+                            peer_name: name,
+                            capability_name: format!("Windows {:?} 手柄输出", mode),
+                            resource_kind: "gamepad",
+                            capability_id: status.route.sink.capability_id,
+                            expires_at_ms: unix_now_ms()? + 60_000,
+                        },
+                    );
             }
         }
+        if !self.incoming
+            && let AuthorizationState::Authorized { expires_at_ms } = status.route.authorization
+            && state
+                .runtime
+                .route(status.route.id)
+                .is_ok_and(|r| r.authorization == AuthorizationState::Pending)
+        {
+            state
+                .runtime
+                .authorize_route(status.route.id, expires_at_ms)
+                .map_err(|e| e.to_string())?;
+        }
+        self.peer_status = Some(status.route.clone());
         let local = state
             .runtime
             .route(status.route.id)
@@ -267,13 +360,18 @@ impl Coordinator {
             if matches!(status.route.state, RouteState::Failed | RouteState::Offline)
                 || status.route.authorization == AuthorizationState::Denied
             {
-                gamepad.lock().map_err(|_| "gamepad lock poisoned")?.workflow.fail(
-                    if status.route.authorization == AuthorizationState::Denied {
-                        "对端拒绝了本次手柄使用"
-                    } else {
-                        "平板手柄发送已失败或离线，请检查平板的运行状态"
-                    }.into(),
-                );
+                gamepad
+                    .lock()
+                    .map_err(|_| "gamepad lock poisoned")?
+                    .workflow
+                    .fail(
+                        if status.route.authorization == AuthorizationState::Denied {
+                            "对端拒绝了本次手柄使用"
+                        } else {
+                            "平板手柄发送已失败或离线，请检查平板的运行状态"
+                        }
+                        .into(),
+                    );
             }
         }
         if new_request {
@@ -284,7 +382,7 @@ impl Coordinator {
     pub fn resolve(
         &mut self,
         node: &Arc<Mutex<DesktopNodeState>>,
-        gamepad: &Arc<Mutex<GamepadLab>>,
+        gamepad: &Arc<Mutex<ControllerReceiver>>,
         dial: &ResolvedControlDial,
         id: RouteId,
         allow: bool,
@@ -301,7 +399,9 @@ impl Coordinator {
         let now = unix_now_ms()?;
         let mut node = node.lock().map_err(|_| "Node lock poisoned")?;
         if allow && request.expires_at_ms > now {
-            if remember { controller_permission::remember(dial, request.capability_id)?; }
+            if remember {
+                controller_permission::remember(dial, request.capability_id)?;
+            }
             node.runtime
                 .authorize_route(id, Some(now + 3_600_000))
                 .map_err(|e| e.to_string())?;
@@ -320,7 +420,7 @@ impl Coordinator {
     pub fn local_stop(
         &mut self,
         node: &Arc<Mutex<DesktopNodeState>>,
-        gamepad: &Arc<Mutex<GamepadLab>>,
+        gamepad: &Arc<Mutex<ControllerReceiver>>,
     ) -> Result<(), String> {
         let Some(id) = self.route.take() else {
             return Ok(());
@@ -329,6 +429,18 @@ impl Coordinator {
             .lock()
             .map_err(|_| "controller requests lock poisoned")?
             .remove(&id);
+        // The receive worker checks live Route authority under the Node mutex.
+        // Release the listener and join it outside both lifecycle locks.
+        let listener = if self.receiver_owned {
+            gamepad
+                .lock()
+                .map_err(|_| "gamepad lock poisoned")?
+                .android_listener
+                .take()
+        } else {
+            None
+        };
+        let stopped = listener.map(|mut listener| listener.stop()).transpose();
         let mut node = node.lock().map_err(|_| "Node lock poisoned")?;
         let mut lab = gamepad.lock().map_err(|_| "gamepad lock poisoned")?;
         lab.workflow.stopping();
@@ -336,7 +448,8 @@ impl Coordinator {
             lab.stop_authorized_controller(&mut node.runtime)
         } else {
             Ok(())
-        };
+        }
+        .and(stopped.map(|_| ()));
         if node.runtime.route(id).is_ok_and(|r| {
             r.state == RouteState::Draft && r.authorization == AuthorizationState::Pending
         }) {
@@ -355,7 +468,7 @@ impl Coordinator {
         &mut self,
         link: &mut CatalogControlLink,
         node: &Arc<Mutex<DesktopNodeState>>,
-        gamepad: &Arc<Mutex<GamepadLab>>,
+        gamepad: &Arc<Mutex<ControllerReceiver>>,
     ) -> Result<(), String> {
         let route = self
             .route
@@ -375,13 +488,34 @@ impl Coordinator {
         })();
         local_result.and(remote_result)
     }
+    pub(super) fn receive_deferred(
+        &mut self,
+        link: &mut CatalogControlLink,
+        node: &Arc<Mutex<DesktopNodeState>>,
+        gamepad: &Arc<Mutex<ControllerReceiver>>,
+        dial: &ResolvedControlDial,
+    ) -> Result<(), String> {
+        let mut pending = INBOX.drain(link.session_id());
+        pending.sort_by_key(|status| {
+            !matches!(
+                status.route.state,
+                RouteState::Stopped | RouteState::Failed | RouteState::Offline
+            ) && status.route.authorization != AuthorizationState::Denied
+        });
+        for status in pending {
+            self.receive(link, node, gamepad, dial, &status)?;
+        }
+        Ok(())
+    }
+
     pub fn tick(
         &mut self,
         link: &mut CatalogControlLink,
         node: &Arc<Mutex<DesktopNodeState>>,
-        gamepad: &Arc<Mutex<GamepadLab>>,
+        gamepad: &Arc<Mutex<ControllerReceiver>>,
         dial: &ResolvedControlDial,
     ) -> Result<(), String> {
+        self.receive_deferred(link, node, gamepad, dial)?;
         let Some(id) = self.route else { return Ok(()) };
         if self.deadline.is_some_and(|d| Instant::now() >= d) {
             return Err("手柄启动等待超时".into());
@@ -406,8 +540,15 @@ impl Coordinator {
         if self.incoming && route.authorization == AuthorizationState::Pending {
             return Ok(());
         }
-        link.send_route_status(&route).map_err(|e| e.to_string())?;
-        let remote = receive_route_status_for(link, node, id)?;
+        if self.last_sent.as_ref() != Some(&route) {
+            link.send_route_status(&route).map_err(|e| e.to_string())?;
+            self.last_sent = Some(route.clone());
+        }
+        // The peer publishes consent and state changes asynchronously. Identical
+        // RouteStatus messages may be coalesced and do not solicit a reply.
+        let Some(remote) = &self.peer_status else {
+            return Ok(());
+        };
         if remote.authorization == AuthorizationState::Pending {
             return Ok(());
         }
@@ -416,10 +557,7 @@ impl Coordinator {
             return Ok(());
         }
         if remote.authorization == AuthorizationState::Denied
-            || matches!(
-                remote.state,
-                RouteState::Offline | RouteState::Failed
-            )
+            || matches!(remote.state, RouteState::Offline | RouteState::Failed)
         {
             return Err("对端已拒绝或停止手柄".into());
         }
@@ -448,25 +586,51 @@ impl Coordinator {
                     .acquire_route_port_lease(id, route.sink, now + ttl, now)
                     .map_err(|e| e.to_string())?;
             }
-            let (port, token) = gamepad
-                .lock()
-                .map_err(|_| "gamepad lock poisoned")?
-                .prepare_controller_receiver(31580)?;
-            self.receiver_owned = true;
-            let socket = std::net::UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
-            socket
-                .connect(dial.candidate.endpoint)
+            let route = {
+                let mut node = node.lock().map_err(|_| "Node lock poisoned")?;
+                if matches!(route.state, RouteState::Draft | RouteState::Stopped) {
+                    node.runtime
+                        .prepare_route(
+                            id,
+                            Some(FormatDescriptor::new("gamepad-state-v1")),
+                            QosMode::Interactive,
+                            now,
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+                node.runtime
+                    .begin_route_start(id, now)
+                    .map_err(|e| e.to_string())?;
+                node.runtime.route(id).map_err(|e| e.to_string())?.clone()
+            };
+            let media = link
+                .open_stream(
+                    &route,
+                    StreamId::from_uuid(id.as_uuid()),
+                    capyio_control_link::media::Delivery::DeadlineDatagram,
+                    now,
+                )
                 .map_err(|e| e.to_string())?;
-            link.send_controller_receiver_offer(capyio_protocol::v1::ControllerReceiverOffer {
-                host: socket
-                    .local_addr()
-                    .map_err(|e| e.to_string())?
-                    .ip()
-                    .to_string(),
-                port: port.into(),
-                token,
-            })
-            .map_err(|e| e.to_string())?;
+            let owner = Arc::downgrade(node);
+            let epoch = route.epoch;
+            let live = move || {
+                owner.upgrade().is_some_and(|node| node.lock().is_ok_and(|node| {
+                let Ok(now) = unix_now_ms() else {return false};
+                node.runtime.route(id).is_ok_and(|r| r.epoch == epoch
+                    && matches!(r.state, RouteState::Starting | RouteState::Active)
+                    && matches!(r.authorization,AuthorizationState::Authorized{expires_at_ms:Some(t)} if t>now)
+                    && node.runtime.route_port_lease_claim(id,r.sink).is_some_and(|l|l.expires_at_ms>now))
+            }))
+            };
+            let mut lab = gamepad.lock().map_err(|_| "gamepad lock poisoned")?;
+            if lab.android_listener.is_some() {
+                return Err("手柄接收器已占用".into());
+            }
+            lab.android_listener = Some(android_gamepad::AndroidGamepadListener::encrypted(
+                media, id, live,
+            )?);
+            drop(lab);
+            self.receiver_owned = true;
             gamepad
                 .lock()
                 .map_err(|_| "gamepad lock poisoned")?
@@ -474,7 +638,7 @@ impl Coordinator {
                 .starting();
             link.send_route_command(id, RouteCommandAction::Start)
                 .map_err(|e| e.to_string())?;
-            receive_route_status_for(link, node, id)?;
+            self.peer_status = Some(receive_route_status_for(link, node, id)?);
             self.started = true;
             self.renew_at = Some(Instant::now() + touchpad_lease::RENEW_INTERVAL);
             return Ok(());
@@ -483,7 +647,7 @@ impl Coordinator {
             && gamepad
                 .lock()
                 .map_err(|_| "gamepad lock poisoned")?
-                .controller_input_live()
+                .controller_projection_ready()
         {
             let mut node = node.lock().map_err(|_| "Node lock poisoned")?;
             let mut lab = gamepad.lock().map_err(|_| "gamepad lock poisoned")?;
@@ -491,7 +655,7 @@ impl Coordinator {
             lab.activate_authorized_controller(&mut node.runtime, id, mode, now)?;
             self.projected = true;
         }
-        if self.projected && remote.state == RouteState::Active {
+        if self.projected && route.state == RouteState::Active {
             gamepad
                 .lock()
                 .map_err(|_| "gamepad lock poisoned")?
@@ -501,7 +665,11 @@ impl Coordinator {
         }
         if self.projected {
             let lab = gamepad.lock().map_err(|_| "gamepad lock poisoned")?;
-            if !lab.workflow.mode().is_some_and(|mode| lab.controller_projection_live(mode)) {
+            if !lab
+                .workflow
+                .mode()
+                .is_some_and(|mode| lab.controller_projection_live(mode))
+            {
                 return Err("Windows 手柄输出已停止".into());
             }
             drop(lab);

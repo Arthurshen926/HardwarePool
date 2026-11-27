@@ -16,4 +16,3 @@ dependencyResolutionManagement {
 
 rootProject.name = "capyio-display-android"
 include(":display-sink")
-include(":display-app")

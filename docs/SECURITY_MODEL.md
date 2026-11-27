@@ -1,12 +1,110 @@
 # CapyIO Security Model
 
-ADR 1505's display workflow reuses paired control TLS for bounded launch/ACK
-material. This never goes through WebView or diagnostic logs. Local resource
-consent remains independent at both endpoints. The requester-SID Windows service
-owns the worker, accepts only typed parameters and keeps a finite renewable
-generation-bound deadline. No node private key is copied to LocalSystem. Ready
-means worker-start acknowledgement; Active requires receiver frame evidence.
-This does not broaden the existing GameStream adapter's media security claims.
+## Personal Edge Flow
+
+Crossing a display edge or triggering an enabled manual switch changes focus within admitted personal keyboard and pointer Routes (each lane may be enabled independently). Desktop reconnect requires a current enable preference, fresh personal trust and newly published input Sinks for the desired lane(s). Android treats an enabled, published input projection as its local restore opt-in for those two Sinks. Reconnect continues through the normal finite grants and exclusive leases. [ADR 1611](adr/1611-live-hardware-fixes-hifi-audio-and-unified-ux.md) [ADR 1615](adr/1615-touchpad-vhf-pacer-uipi-kvm-and-independent-input-switches.md) Independent clipboard access requires a trusted personal peer, a finite byte Route grant and lease, and each endpoint’s per-peer sync setting. A new standalone setup requires explicit activation. Android stores positive peer selections and re-requests opt-in on migration from the former deny-list preference. The receiver bounds encoded and decoded image sizes and verifies the digest before writing. Android clipboard URIs use a private read-only provider. Clipboard payloads, typed text and helper challenges stay out of diagnostic logs.
+
+Clipboard change observers use the same opted-in peer and live Route gates.
+Inbound writes are suppressed for automatic outbound sync. Android persists
+the positive peer policy in SharedPreferences and follows Android clipboard
+focus and sensitivity restrictions. An encrypted, published Camera Port may
+admit a trusted personal peer once the catalog reflects CAMERA permission.
+Phone IMU and Phone Vibration companion Routes require a trusted personal
+peer and an authenticated encrypted published Port, plus a same-Session
+starting or active controller or explicit manual Route intent. Each Route
+still acquires its own finite grant and lease.
+[ADR 1612](adr/1612-microphone-modes-audio-anti-jitter-and-ergonomic-hub.md)
+
+The preferred Android accessibility endpoint verifies the installed application's UID at both ends of its abstract local socket. Only Android may bind the service using BIND_ACCESSIBILITY_SERVICE. The Hub exposes the system control for enabling and revoking this access. The optional shell helper checks the installed application UID and its client verifies shell UID 2000. Both paths use a fresh challenge per connection. [ADR 1610](adr/1610-android-accessibility-kvm-and-installer-sid-acl.md) Keyboard, pointer and probe sockets have distinct operations. Lease loss, timeout and preemption end projection. Windows returns local control when its output queue fills. [ADR 1606](adr/1606-edge-kvm-clipboard-and-android-native-input.md)
+
+Windows login startup is an opt-in current-user setting. The write is scoped
+to the application value under the Windows Run key and derives the quoted
+command from the running executable. Opening the shell, reconnecting, and
+reading settings never writes the value. The preset editor and Host save
+boundary exclude microphone and camera from newly opted-in automatic restore.
+The Route owner still checks actual endpoint classes when a restore is attempted.
+[ADR 1604](adr/1604-spatial-desk-tray-and-android-hub.md)
+
+## Workstation authority (M1.3)
+
+Only a locally trusted pinned identity can receive automatic personal grants. Automatic triggers require local opt-in and eligibility checks at construction and authorization. The allowlist is display, keyboard, pointer, touchpad and speaker. Client identity comes from the OS pipe token. The grant is bound to the connection and cannot name a device path, executable, handle or IOCTL. See [ADR 1603](adr/1603-zero-uac-broker-preemption-and-spatial-presets.md).
+
+Each service endpoint uses its independently configured account SID. The server requires an interactive token and pins the verified logon across the connection. DesktopHost checks the pipe server PID against the running SCM service before sending a binding. Lease identifiers derive from fresh randomness and the broker checks a monotonic fence. Input starts neutral and submits a neutral snapshot and close on release. Monitor cleanup retries failed removals using broker-owned target identities. First-time privileged provisioning remains a separate administrator operation.
+
+Both the command constructor and the Port owner inspect the actual endpoint classes. Reconnect, wake, startup and automatic preset actions require restore opt-in and an eligible class at both ends. A manual camera or microphone action still requires platform capture authorization. Owner admission also verifies current local personal trust, publication on the authenticated connection, and a compatible Route. A fenced Route cannot renew its old claim or submit old data while cleanup is pending.
+
+## Personal mesh v2
+
+A v2 listener verifies the TLS 1.3 signature, role EKU, validity, Node DNS SAN, active exact leaf pin and its associated issuer. Current-user DPAPI protects the Windows operational key. Version-1 records require explicit local reset and re-pairing. Personal trust is opt-in and confers no automatic capture permission. See [ADR 1601](adr/1601-node-identity-v2-and-symmetric-control-mesh.md).
+
+Android requires a hardware-backed, non-exportable P-256 signing key.
+Only the TLS message and DER signature cross JNI during signing. The
+installation's public leaf and issuer live in private no-backup storage.
+Schema-v2 enrollment saves a public prepare journal after both approvals,
+then commits the peer at the approved directory revision under a file lock.
+A stale or revoked peer cannot acquire another peer's Session or Route.
+
+
+The committed v2 TLS 1.3 Session derives a memory-only exporter root for CDP1. Stream keys bind both Nodes, the exact Session, Route, Stream, epoch and direction. Session path proofs use separate keys. A public receiver handle alone grants no authority. A forged high counter cannot move the replay window. Route workers require live authorization and owner leases before hardware submission. Windows Broker audio workers use a local per-stream inherited pipe and receive no exporter material. Route-bound camera decoding uses inherited stdin. Legacy direct camera quick actions require an authorized Route. Unbound controller UDP is unavailable to mesh Routes. [ADR 1602](adr/1602-tri-path-encrypted-capy-data-plane.md)
+
+For v2, installed Windows audio workers accept validated Route bindings from the SID-scoped Broker. Camera allocation retains its separate SID and SCM-verified handoff. [ADR 1600](adr/1600-v2-personal-mesh-baseline-and-legacy-purge.md)
+
+ADR 1518 permits explicit short self-checks of already authorized audio Routes.
+The Windows Node owns a fixed 3-second pulsed output or 5-second virtual-input
+consumer. It validates endpoint, Session, epoch and live lease, checks cancellation
+and authority while running, and stores summaries only. No default audio device,
+Android permission, driver or service configuration is changed. Authenticated
+peer requests use bounded metadata and operation IDs; repeated IDs do not replay
+sound. A self-check does not prove access by unrelated desktop applications.
+
+ADR 1515 exposes only low-rate peak summaries from an already-authorized Android
+microphone Route to its authenticated Sink. It neither opens another recorder nor
+retains PCM. Summaries expire locally and do not activate Routes. Last audio target
+preferences contain public Node IDs only; restoring a selection grants no access.
+
+ADR 1514's device-readiness page is read-only except for opening the current
+Android package's application-details settings through a fixed intent. It never
+grants permissions, starts media, reconnects peers, deploys components or elevates.
+Diagnostics contain public build metadata and bounded semantic observations;
+peer-reported versions do not attest binaries. Missing/access-denied checks remain
+unknown. Existing local Node command allowlists are unchanged.
+
+ADR 1511 adds explicit service allocation for ordinary-user camera shared memory.
+The service handles allocation only; user processes retain media and camera lifetime.
+The ordinary-user path passed local-lab media validation on 2026-10-04 with the
+explicitly configured service (see ALPHA_GAP_CLOSEOUT_20261003.md). Previously
+packaged installers still require separate service deployment; this is not a
+clean-machine or production installation claim.
+
+ADR 1509 separates Windows UI from the Node Host. The local API uses exact-user
+SID DACLs, per-login-session pipe names, remote-client rejection and first-instance
+creation. Clients verify the server executable path before sending data. Requests
+are versioned and dispatch only the 53 existing typed operations plus Host status/
+shutdown; frames are limited to 1 MiB and four fixed workers serve requests.
+Node API reads are explicitly nonblocking with time bounds; response acknowledgement
+avoids unbounded pipe flush waits. Existing service pipes retain their old limits.
+No elevation or low-integrity ACL is added. Same-user arbitrary-code compromise is
+not isolated by this API. A UI from another install must exit the old Host first.
+UI close does not revoke active Routes; explicit node exit runs normal cleanup.
+
+ADR 1507's opt-in enrollment recovery reuses the exact approved protected key and
+peer record. A pending journal is not an active control grant; normal enrollment
+commits only after both peers report durable preparation. Explicit local recovery
+never replaces a different existing peer record and does not assert remote completion.
+
+ADR 1506 adds an explicitly opened local-alpha first-enrollment channel, separate
+from control TLS. An eight-digit one-attempt PIN authenticates ordered public
+Node/certificate hellos through the pinned SPAKE2 implementation; directional
+confirmation is followed by ordinary exact-leaf mTLS and bilateral user consent.
+Only locally generated private keys enter native DPAPI/Keystore storage. Existing
+pins are never overwritten by this entry. No hardware permission is granted by
+pairing. The dependency is not independently audited; durable interrupted-commit
+recovery and full physical acceptance remain open, so this is not production
+enrollment. See ADR 1506 and its dependency note before extending this boundary.
+
+ADR 1600 retires the ADR 1505 display launch/ACK and provisioning paths.
+Through M1 a display request returns CAPY.DISPLAY.ENGINE_UNAVAILABLE before
+acquiring authority over a Route or monitor.
 
 ADR 1503 binds the existing C23 camera lab worker to an authenticated control
 Route with resource consent, endpoint leases, expected Stream/epoch and finite
@@ -71,29 +169,10 @@ credentials, arbitrary preferences or effective build configuration. The UI
 validates exact keys and bounds; reads never start hardware or establish trust.
 See ADR 1431.
 
-Android display credentials are imported only through the system document
-picker into a native, fixed-schema bundle parser. The WebView receives no URI,
-path or credential bytes. Archives are bounded by entry count, exact root names,
-per-entry sizes and total uncompressed size; paths, symbolic links, duplicates,
-unknown content and schema/transport mismatches fail closed. Installation uses
-only fixed app-private managed directories and preserves the prior configuration
-until staging completes. Import does not establish trust: certificate/key
-parsing, peer authentication and Route binding remain later gates.
-
-Android GameStream expectation properties are derived by the Windows service's
-strict schema-3 parser rather than duplicated by hand. The metadata-only
-converter substitutes a fixed placeholder for credential reads and emits no
-server key or certificate bytes. The bundle writer subsequently receives an
-explicit client credential set; its ZIP output contains a private key and must
-be transferred and deleted according to credential-handling policy. Public
-device storage is not an approved implicit transfer channel.
-
-The display receiver bridge (ADR 1424) exposes only a bounded prerequisite DTO
-and one fixed unexported Activity. It accepts no paths, credentials or launch
-arguments from web content. File presence and library load are not trust or
-media-readiness evidence; full validation and mutual authentication stay at the
-receiver transport boundary. Missing GameStream code cannot silently fall back
-to a different transport.
+The M0 Android app has no display credential import, native client or
+provisioning bridge. Legacy transport records are consumed at the feature
+boundary. Product camera starts, including Windows receiver Quick Actions,
+require the secure transport planned for M1.
 
 Runtime audio lab settings (ADR 1423) accept only canonical private/overlay
 IPv4 literals and explicit per-direction UDP ports after visible lab-risk
@@ -142,7 +221,7 @@ Microphone/camera/screen capture never starts silently.
 Production paths require mutual authentication, authenticated encryption,
 Session/Route/epoch binding, replay windows, fresh keys and version binding.
 The current Mock/Sidecar loop is local test behavior, not a secure network.
-The Gate 5 SensorServer `ws://` protocol Adapter is likewise restricted to an
+The retired Gate 5 SensorServer `ws://` protocol Adapter was restricted to an
 explicitly approved trusted lab. A Tailscale address can protect overlay transit
 but does not supply CapyIO Capability authorization, application identity,
 message replay protection or downgrade binding.
@@ -179,7 +258,7 @@ authentication, encryption or replay defense by themselves. A network backend
 must cryptographically bind that control-approved value before production use.
 
 ADR 0042 makes backend security claims explicit alongside metadata fidelity.
-The current Audio Share and MicYou compatibility contracts set peer
+The retired Audio Share and MicYou compatibility contracts set peer
 authentication, confidentiality, integrity, replay protection and downgrade
 binding to false. The descriptor prevents UI/runtime code from mistaking a
 private compatibility path for a production-secure backend, but does not add
@@ -201,12 +280,12 @@ self-declared Route tuple do not prove peer identity. The default Android build
 disables the lab receiver unless an explicit peer IPv4 is supplied at build
 time.
 
-The SensorServer lab client rejects DNS names, arbitrary paths, credentials,
+The retired SensorServer lab client rejected DNS names, arbitrary paths, credentials,
 redirects, binary sensor payloads and frames/messages above 4 KiB. TCP and
 WebSocket operations have deadlines. These controls limit attack surface but do
 not authenticate the external app or authorize a Capability.
 
-The Audio Share lab likewise requires an explicit IP-literal bind address,
+The retired Audio Share lab likewise required an explicit IP-literal bind address,
 non-zero port and enumerated playback endpoint; the CLI is launched directly,
 never through a shell. Probe output, lines and deadlines are bounded. These
 controls do not authenticate the Android receiver or secure Audio Share's
@@ -342,9 +421,9 @@ The service checks direction, fixed PCM preset, binding, finite grant and endpoi
 and bounds owner liveness with a 15-second renewable monotonic lease. Requests
 cannot change executables, SIDs, devices or persistent configuration. Dynamic
 endpoints belong only to one worker launch. Legacy operations cannot change a
-Route-owned worker. The desktop handoff is restricted to the explicitly approved
-Windows/Y700 lab endpoints; it does not encrypt native UDP or claim production
-security. Broader endpoint policy and real-device validation remain release work.
+Route-owned worker. ADR 1516 admits Android/Windows audio on trusted private or
+shared-overlay IPv4 using the live authenticated control socket's addresses.
+Native UDP remains plaintext and requires a trusted network.
 
 ADR 1426 adds an opt-in display configuration path only to trusted service
 launch arguments, not to that interactive-user pipe. The existing bounded,
@@ -1392,3 +1471,26 @@ closes the created socket before propagating failure; only successful setup
 transfers ownership. CPD1 temporary caller-owned key bytes are wiped after
 configuration copying, and GameStream binding validation precedes key loading.
 Neither preflight nor these lifecycle fixes issue credentials or grant peer trust.
+
+## M4 projection authority
+
+The v2 camera mapping retains a fixed production name and OS access control: write access (`GA`) remains restricted to `LocalSystem` (`SY`) and the configured desktop account SID, while `LocalService` (`LS`) and `ALL APPLICATION PACKAGES` (`AC`) receive read-only (`GR`) view access with a `LW` integrity label so impersonated UWP/AppContainer camera apps can open the shared frame stream under `FrameServer` without write capability ([ADR 1614](adr/1614-camera-multiclient-ptp-125hz-imu-orientation-and-multimonitor-kvm.md)). Each MF reader opens a read-only view. It cannot release another reader’s frame. Remote camera controls require authenticated peer identity, matching current Route/epoch/Control Port and live Source lease. The Android service checks the active stream again before invoking Camera2.
+
+On Android personal trust sessions, peer clipboard sync defaults to allowed for `TrustedPersonal` peers unless the user records a per-peer opt-out, while continuing to enforce UID peer-credential verification, focus-gated reads, and `IS_SENSITIVE` suppression ([ADR 1614](adr/1614-camera-multiclient-ptp-125hz-imu-orientation-and-multimonitor-kvm.md)).
+
+Gamepad, motion and reverse haptics are separately scoped. Motion requires a live input projection to the same peer and finite authority on the sensor Source. Late datagrams cannot authorize new hardware access. The Windows user-mode client enumerates only the designated bus interface and owns one target serial. See [ADR 1608](adr/1608-camera-1080p60-remote-control-fanout-and-rust-gamepad.md).
+
+The explicitly built DesktopHost `camera-local-lab` feature selects the existing fixed current-session lab mapping for an admitted camera Route and skips system camera registration for that Route. The installed DesktopHost and registered MF source use the production path. See [ADR 1608](adr/1608-camera-1080p60-remote-control-fanout-and-rust-gamepad.md).
+
+### Unified peer controls
+
+A tablet-initiated touchpad request is bound to one operation on an
+authenticated, encrypted control session. Each node checks its own personal
+pairing record. Android grants only the published touchpad Source on that
+session and Windows acquires the existing exclusive lease. Exiting the surface,
+expiry, trust loss and link shutdown terminate input through the route owner.
+
+Windows preview reads the active camera route's ingress by stream and epoch.
+The current-user Node API rechecks the finite grant after thumbnail encoding.
+The thumbnail stays in memory. Local microphone monitoring duplicates authorized
+PCM to a local playback endpoint and expires with that route.

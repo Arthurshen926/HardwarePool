@@ -12,7 +12,9 @@ const emit = defineEmits<{ update: [value: TouchpadControlUpdate]; exit: [] }>()
 const visibleContacts = ref<UiTouchpadContact[]>([]);
 const pointerSlots = new Map<number, number>();
 const INITIAL_MOVE_SETTLE_MS = 24;
-const ADDED_CONTACT_SETTLE_MS = 72;
+const ADDED_CONTACT_SETTLE_MS = 24;
+const FIVE_FINGER_TAP_MAX_MS = 350;
+const FIVE_FINGER_TAP_MAX_MOVE = 200;
 let pendingFrame: number | null = null;
 let suppressMovesUntil = 0;
 let primaryPointerId: number | null = null;
@@ -24,6 +26,9 @@ let priorTapX = 0;
 let priorTapY = 0;
 let dragFeedbackSent = false;
 let primaryMaxContacts = 0;
+let fiveFingerOrigin: UiTouchpadContact[] | null = null;
+let fiveFingerStartedAt = 0;
+let fiveFingerMoved = false;
 let exitHoldOrigin: UiTouchpadContact[] | null = null;
 let exitHoldTimer: ReturnType<typeof setTimeout> | null = null;
 let exitHoldCancelled = false;
@@ -35,6 +40,28 @@ function clearExitHold(): void {
 }
 
 function updateExitHold(): void {
+  if (visibleContacts.value.length === 5 && fiveFingerOrigin === null) {
+    fiveFingerOrigin = visibleContacts.value.map(contact => ({ ...contact }));
+    fiveFingerStartedAt = performance.now();
+    fiveFingerMoved = false;
+  } else if (visibleContacts.value.length === 5 && fiveFingerOrigin !== null && !fiveFingerMoved) {
+    fiveFingerMoved = visibleContacts.value.some((contact, index) => {
+      const origin = fiveFingerOrigin?.[index];
+      return !origin || origin.contactId !== contact.contactId
+        || Math.hypot(contact.x - origin.x, contact.y - origin.y) > FIVE_FINGER_TAP_MAX_MOVE;
+    });
+  } else if (visibleContacts.value.length === 0) {
+    if (
+      primaryMaxContacts === 5
+      && fiveFingerOrigin !== null
+      && !fiveFingerMoved
+      && performance.now() - fiveFingerStartedAt <= FIVE_FINGER_TAP_MAX_MS
+    ) {
+      window.CapyIOAndroid?.performTouchpadHaptic?.("tap");
+    }
+    fiveFingerOrigin = null;
+    fiveFingerMoved = false;
+  }
   if (!props.immersive || props.disabled) return;
   const status = fiveFingerExitHoldState(visibleContacts.value, exitHoldOrigin);
   if (status === "idle") {
@@ -150,6 +177,8 @@ function maybeSignalTap(event: PointerEvent): void {
 function cancelAll(): void {
   clearExitHold();
   exitHoldCancelled = false;
+  fiveFingerOrigin = null;
+  fiveFingerMoved = false;
   if (pointerSlots.size === 0 && visibleContacts.value.length === 0) return;
   pointerSlots.clear();
   visibleContacts.value = [];
@@ -161,6 +190,8 @@ function cancelAll(): void {
 function clearLocalState(): void {
   clearExitHold();
   exitHoldCancelled = false;
+  fiveFingerOrigin = null;
+  fiveFingerMoved = false;
   suppressMovesUntil = 0;
   if (pendingFrame !== null) cancelAnimationFrame(pendingFrame);
   pendingFrame = null;
@@ -255,9 +286,11 @@ onUnmounted(() => {
     @contextmenu.prevent
     @blur="cancelAll"
   >
+    <button class="touchpad-exit" type="button"
+      @pointerdown.stop @pointerup.stop @pointermove.stop @click.stop="cancelAll(); emit('exit')">退出触控板</button>
     <div class="touchpad-surface__copy">
       <strong>{{ disabled ? "请先启动 Touchpad surface" : "1–5 指触控区域" }}</strong>
-      <span>{{ immersive ? "五指静止长按 2 秒退出并停止使用" : `完整触点帧 · sequence ${state.sequence}` }}</span>
+      <span>{{ immersive ? "五指轻点切换穿屏指针 · 五指静止长按 2 秒退出并停止使用" : `完整触点帧 · sequence ${state.sequence}` }}</span>
     </div>
     <i
       v-for="contact in visibleContacts"
@@ -272,6 +305,7 @@ onUnmounted(() => {
 .touchpad-surface { position: relative; min-height: 430px; overflow: hidden; touch-action: none; user-select: none; border: 1px solid rgba(121,227,179,.28); border-radius: 28px; background: radial-gradient(circle at 50% 35%, rgba(58,111,88,.44), transparent 45%), linear-gradient(145deg,#172a22,#0d1914); box-shadow: inset 0 1px rgba(255,255,255,.08),0 24px 50px rgba(13,34,25,.22); }
 .touchpad-surface--disabled { opacity: .55; pointer-events: none; }
 .touchpad-surface--immersive { position: fixed; inset: 0; z-index: 1000; width: 100dvw; height: 100dvh; min-height: 100dvh; border: 0; border-radius: 0; }
+.touchpad-exit { position:absolute; top:max(12px,env(safe-area-inset-top)); right:max(12px,env(safe-area-inset-right)); z-index:2; min-height:48px; padding:0 18px; border:1px solid #a1c9b6; border-radius:10px; background:#203f32; color:white; pointer-events:auto; }
 .touchpad-surface__copy { position: absolute; inset: 0; display: grid; place-content: center; gap: 8px; text-align: center; color: #9fb9ad; pointer-events: none; }
 .touchpad-surface__copy strong { color: #eefbf5; font-size: 22px; }
 .touchpad-surface__copy span { font-size: 12px; letter-spacing: .08em; }

@@ -3,6 +3,8 @@
 //! In-memory and encoded representation of an already-issued control identity.
 //! This crate does not issue certificates, enroll peers or persist plaintext.
 
+mod identity;
+pub use identity::{NodeIdentityV2, validate_node_certificate};
 use thiserror::Error;
 
 pub const MAX_CONTROL_CREDENTIAL_BUNDLE_BYTES: usize = 65_536;

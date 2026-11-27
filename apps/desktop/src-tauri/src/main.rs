@@ -1,6 +1,64 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+#[cfg(windows)]
+fn attach_cli_console() {
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        System::Console::{
+            ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        },
+    };
+    let missing = |kind| {
+        let handle = unsafe { GetStdHandle(kind) };
+        handle.is_null() || handle == INVALID_HANDLE_VALUE
+    };
+    if missing(STD_OUTPUT_HANDLE) && missing(STD_ERROR_HANDLE) {
+        // A release shell has no console at login. CLI callers can still use
+        // their existing console; inherited stdout/stderr pipes take priority.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    {
+        // The headless host and the Tauri shell both use physical monitor coordinates.
+        // The manifest may already have selected this process context.
+        let _ = capyio_windows_display::configure_process_display_dpi_awareness();
+        let mut args = std::env::args().skip(1);
+        match (args.next().as_deref(), args.next().as_deref(), args.next()) {
+            (Some("--tray"), None, None) | (Some("--node-host"), Some("--tray"), None) => {
+                capyio_desktop_lib::run_tray();
+                return;
+            }
+            (Some("--node-host"), _, _) => {
+                attach_cli_console();
+                if let Err(error) = capyio_desktop_lib::run_node_host() {
+                    eprintln!("CAPYIO_NODE_HOST_FAILED: {error}");
+                    std::process::exit(2);
+                }
+                return;
+            }
+            (Some(command), _, _) if command.starts_with("--") => attach_cli_console(),
+            _ => {}
+        }
+    }
     let mut broker_arguments = std::env::args().skip(1);
     let broker_command = broker_arguments.next();
+    if broker_command.as_deref() == Some("--reset-v2-pairing") {
+        if broker_arguments.next().is_some() {
+            eprintln!("usage: capyio-desktop --reset-v2-pairing");
+            std::process::exit(2);
+        }
+        if let Err(e) = capyio_windows_pairing_store::WindowsPairingStore::open_v2_for_user()
+            .and_then(|s| s.reset_v2_pairing())
+        {
+            eprintln!("CAPYIO_RESET_V2_PAIRING_FAILED: {e}");
+            std::process::exit(2);
+        }
+        println!("CAPYIO_PAIRING_V2_READY");
+        return;
+    }
     if broker_command.as_deref() == Some("--camera-broker-host") {
         let requesting_user_sid = broker_arguments.next();
         if requesting_user_sid.is_none() || broker_arguments.next().is_some() {
@@ -245,171 +303,6 @@ fn main() {
             }
         }
         return;
-    }
-    #[cfg(debug_assertions)]
-    {
-        let mut arguments = std::env::args().skip(1);
-        let command = arguments.next();
-        if command.as_deref() == Some("--gamepad-physical-gate") {
-            let android_port = arguments
-                .next()
-                .unwrap_or_else(|| "31581".to_owned())
-                .parse::<u16>();
-            let dsu_port = arguments
-                .next()
-                .unwrap_or_else(|| "26761".to_owned())
-                .parse::<u16>();
-            let result = match (android_port, dsu_port) {
-                (Ok(android_port), Ok(dsu_port)) => {
-                    capyio_desktop_lib::run_gamepad_physical_gate(android_port, dsu_port)
-                }
-                _ => Err(
-                    "usage: capyio-desktop --gamepad-physical-gate [android-port] [dsu-port]"
-                        .to_owned(),
-                ),
-            };
-            if let Err(error) = result {
-                eprintln!("CAPYIO_PHYSICAL_GAMEPAD_FAILED: {error}");
-                std::process::exit(2);
-            }
-            println!("CAPYIO_PHYSICAL_GAMEPAD_PASSED");
-            return;
-        }
-        if command.as_deref() == Some("--gamepad-viiper-physical-gate") {
-            let android_port = arguments
-                .next()
-                .unwrap_or_else(|| "31581".to_owned())
-                .parse::<u16>();
-            let dsu_port = arguments
-                .next()
-                .unwrap_or_else(|| "26761".to_owned())
-                .parse::<u16>();
-            let viiper_port = arguments
-                .next()
-                .unwrap_or_else(|| "3242".to_owned())
-                .parse::<u16>();
-            let hold_seconds = arguments
-                .next()
-                .unwrap_or_else(|| "90".to_owned())
-                .parse::<u64>();
-            let result = match (android_port, dsu_port, viiper_port, hold_seconds) {
-                (Ok(android_port), Ok(dsu_port), Ok(viiper_port), Ok(hold_seconds)) => {
-                    capyio_desktop_lib::run_gamepad_viiper_physical_gate(
-                        android_port,
-                        dsu_port,
-                        viiper_port,
-                        hold_seconds,
-                    )
-                }
-                _ => Err(
-                    "usage: capyio-desktop --gamepad-viiper-physical-gate [android-port] [dsu-port] [viiper-api-port] [hold-seconds]"
-                        .to_owned(),
-                ),
-            };
-            if let Err(error) = result {
-                eprintln!("CAPYIO_PHYSICAL_VIIPER_GAMEPAD_FAILED: {error}");
-                std::process::exit(2);
-            }
-            println!("CAPYIO_PHYSICAL_VIIPER_GAMEPAD_PASSED");
-            return;
-        }
-        if command.as_deref() == Some("--gamepad-ds4-physical-gate") {
-            let android_port = arguments
-                .next()
-                .unwrap_or_else(|| "31581".to_owned())
-                .parse::<u16>();
-            let viiper_port = arguments
-                .next()
-                .unwrap_or_else(|| "3242".to_owned())
-                .parse::<u16>();
-            let hold_seconds = arguments
-                .next()
-                .unwrap_or_else(|| "90".to_owned())
-                .parse::<u64>();
-            let result = match (android_port, viiper_port, hold_seconds) {
-                (Ok(android_port), Ok(viiper_port), Ok(hold_seconds)) => {
-                    capyio_desktop_lib::run_gamepad_ds4_physical_gate(
-                        android_port,
-                        viiper_port,
-                        hold_seconds,
-                    )
-                }
-                _ => Err(
-                    "usage: capyio-desktop --gamepad-ds4-physical-gate [android-port] [viiper-api-port] [hold-seconds]"
-                        .to_owned(),
-                ),
-            };
-            if let Err(error) = result {
-                eprintln!("CAPYIO_PHYSICAL_DS4_GAMEPAD_FAILED: {error}");
-                std::process::exit(2);
-            }
-            println!("CAPYIO_PHYSICAL_DS4_GAMEPAD_PASSED");
-            return;
-        }
-        if command.as_deref() == Some("--gamepad-windows-read-only-preflight") {
-            if arguments.next().is_some() {
-                eprintln!(
-                    "CAPYIO_WINDOWS_GAMEPAD_PREFLIGHT_FAILED: usage: capyio-desktop --gamepad-windows-read-only-preflight"
-                );
-                std::process::exit(2);
-            }
-            if let Err(error) = capyio_desktop_lib::run_windows_gamepad_read_only_preflight() {
-                eprintln!("CAPYIO_WINDOWS_GAMEPAD_PREFLIGHT_FAILED: {error}");
-                std::process::exit(2);
-            }
-            println!("CAPYIO_WINDOWS_GAMEPAD_PREFLIGHT_PASSED");
-            return;
-        }
-        if command.as_deref() == Some("--gamepad-windows-ds4-runtime-gate") {
-            let android_port = arguments
-                .next()
-                .unwrap_or_else(|| "31581".to_owned())
-                .parse::<u16>();
-            let hold_seconds = arguments
-                .next()
-                .unwrap_or_else(|| "90".to_owned())
-                .parse::<u64>();
-            let result = match (android_port, hold_seconds) {
-                (Ok(android_port), Ok(hold_seconds)) if arguments.next().is_none() => {
-                    capyio_desktop_lib::run_windows_ds4_runtime_gate(
-                        android_port,
-                        hold_seconds,
-                    )
-                }
-                _ => Err("usage: capyio-desktop --gamepad-windows-ds4-runtime-gate [android-port] [hold-seconds]".to_owned()),
-            };
-            if let Err(error) = result {
-                eprintln!("CAPYIO_WINDOWS_DS4_RUNTIME_GATE_FAILED: {error}");
-                std::process::exit(2);
-            }
-            println!("CAPYIO_WINDOWS_DS4_RUNTIME_GATE_PASSED");
-            return;
-        }
-        if command.as_deref() == Some("--gamepad-windows-ds4-only-runtime-gate") {
-            let android_port = arguments
-                .next()
-                .unwrap_or_else(|| "31581".to_owned())
-                .parse::<u16>();
-            let hold_seconds = arguments
-                .next()
-                .unwrap_or_else(|| "90".to_owned())
-                .parse::<u64>();
-            let result = match (android_port, hold_seconds) {
-                (Ok(android_port), Ok(hold_seconds)) if arguments.next().is_none() => {
-                    capyio_desktop_lib::run_windows_ds4_only_runtime_gate(
-                        android_port,
-                        hold_seconds,
-                    )
-                }
-                _ => Err("usage: capyio-desktop --gamepad-windows-ds4-only-runtime-gate [android-port] [hold-seconds]".to_owned()),
-            };
-            if let Err(error) = result {
-                eprintln!("CAPYIO_WINDOWS_DS4_ONLY_RUNTIME_GATE_FAILED: {error}");
-                std::process::exit(2);
-            }
-            println!("CAPYIO_WINDOWS_DS4_ONLY_RUNTIME_GATE_PASSED");
-            return;
-        }
     }
     capyio_desktop_lib::run();
 }

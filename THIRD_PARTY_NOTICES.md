@@ -12,16 +12,6 @@ under the Microsoft Public License (`LICENSES/MS-PL.txt`). CapyIO-specific
 identity, bounded monitor control and local frame-handoff changes are local
 modifications. This frozen reference is not an installed or release driver.
 
-## Optional display native engines
-
-The unified source includes CapyIO-owned integration boundaries for the pinned
-Vibepollo and Moonlight Common C engines. Default builds omit their native
-binaries; ADR 1425 permits locally rebuilt Moonlight-derived code in an opt-in
-debug APK with included GPL/MIT notices. No upstream binary is committed.
-Their GPL-3.0-only corresponding-source and public-distribution
-requirements remain open gates documented in `docs/VIBEPOLLO_DISTRIBUTION_PLAN.md`
-and `docs/MOONLIGHT_ANDROID_DISTRIBUTION_PLAN.md`.
-
 ## Microsoft Windows Driver Samples — SysVAD
 
 CapyIO vendors a modified subset of Microsoft's SysVAD sample from
@@ -36,8 +26,10 @@ The initial dependency families include Rust crates (`serde`, `uuid`, `prost`, `
 
 The generic Node control transport reuses the workspace-pinned `rustls` 0.23.43
 crate (Apache-2.0 OR ISC OR MIT) and its ring provider for user-mode mutual TLS
-1.3. `rcgen` 0.14.5 (MIT OR Apache-2.0) is used only by deterministic tests to
-create ephemeral certificates; it is not a production enrollment mechanism.
+1.3. `rcgen` 0.14.5 (MIT OR Apache-2.0) creates certificates in deterministic
+tests and in the opt-in Alpha enrollment identity path (`capyio-enrollment`).
+The latter follows ADR 1506 and the platform-protected credential store; it is
+not a claim of audited production enrollment.
 No upstream source or binary is vendored by this integration.
 
 The optional Windows camera support probe, COM projection/class factory and
@@ -55,6 +47,16 @@ Tools 36.0.0 are external developer tools and are not included in the
 repository or redistributed by CapyIO. The application uses only Android
 platform APIs and the local `camera-contract` module; no CameraX, networking,
 codec or test library is linked into the APK.
+
+The Windows audio Hub uses `opus` 0.4.0 (MIT OR Apache-2.0) and the bundled
+libopus 1.6.1 from `opusic-sys` 0.7.7 (BSD-3-Clause) when the system Media
+Foundation transform is unavailable. Cargo resolves `SpaceManiac/opus-rs`
+revision `31e8ba1ae8abfa31bbe37817dbf0a8ebdeffc31c` and
+`DoumanAsh/opusic-sys` revision `4b98811c3a21916bc19fad1ea19646194386343c`
+as registry packages. `opusic-sys` builds its `opus/` distribution from Xiph's
+v1.6.1 release with the changes in its shipped `opus.patch`. CapyIO builds
+these sources in Cargo's cache for static linkage without local patches.
+See ADR 1611, Cargo.lock and `LICENSES/Opus-BSD-3-Clause.txt`.
 
 Before merging a new production dependency:
 

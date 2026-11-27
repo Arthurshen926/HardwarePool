@@ -22,6 +22,7 @@ def contractTestOutput = layout.buildDirectory.dir('classes/java/contractTest')
 tasks.register('compileContractTest', JavaCompile) {
     group = 'verification'
     source = sourceSets.main.allJava.plus(fileTree('src/contractTest/java'))
+            .plus(fileTree('../native-lan-contract/src/test/java'))
     classpath = files()
     destinationDirectory = contractTestOutput
     options.release = 17

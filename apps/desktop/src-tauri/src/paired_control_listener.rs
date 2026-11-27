@@ -1,6 +1,5 @@
 use std::{
     collections::BTreeSet,
-    io::ErrorKind,
     net::{IpAddr, SocketAddr, TcpListener},
     str::FromStr,
     thread,
@@ -8,9 +7,8 @@ use std::{
 };
 
 use capyio_control_link::CatalogControlLink;
-use capyio_control_tls::{
-    AuthenticatedControlServer, ControlTlsError, ControlTlsNodeBinding, ControlTlsServerIdentity,
-};
+#[cfg(test)]
+use capyio_control_tls::{AuthenticatedControlServer, ControlTlsError};
 use capyio_core::NodeId;
 use capyio_pairing::PairingState;
 use capyio_runtime::NodeRuntime;
@@ -19,7 +17,6 @@ use capyio_windows_pairing_store::WindowsPairingStore;
 use super::DesktopNodeState;
 
 const ACCEPT_WINDOW: Duration = Duration::from_secs(20);
-const CONTROL_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) fn verify_once(
     target_node_id: &str,
@@ -36,8 +33,7 @@ pub(super) fn verify_once(
     }
     let mut node = DesktopNodeState::production()?;
     let local_id = node.runtime.snapshot().local_node.id;
-    let store =
-        WindowsPairingStore::default_for_user(local_id).map_err(|error| error.to_string())?;
+    let store = WindowsPairingStore::open_v2_for_user().map_err(|error| error.to_string())?;
     let directory = store.load_directory().map_err(|error| error.to_string())?;
     let peer = directory
         .peers()
@@ -46,34 +42,41 @@ pub(super) fn verify_once(
     if !matches!(peer.state, PairingState::Active) {
         return Err("inbound peer pairing is revoked".to_owned());
     }
-    let credential = store
-        .load_control_credential(&peer.credential_handle)
-        .map_err(|error| format!("paired control credential could not be loaded: {error}"))?;
-    let identity = ControlTlsServerIdentity::from_bundle(peer.peer_certificate_sha256, credential);
-    let expected =
-        ControlTlsNodeBinding::new(local_id, peer_id).map_err(|error| error.to_string())?;
-    let listener = TcpListener::bind(SocketAddr::new(host, port))
-        .map_err(|error| format!("control listen bind failed: {error}"))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|error| format!("control listen setup failed: {error}"))?;
-    let server = AuthenticatedControlServer::from_listener_fresh_session(
-        listener,
-        identity,
-        expected,
-        CONTROL_IO_TIMEOUT,
-    )
-    .map_err(|error| error.to_string())?;
-    on_listening(server.local_addr().map_err(|error| error.to_string())?);
-    accept_and_exchange(
-        &server,
-        &mut node.runtime,
-        peer_id,
-        &peer.display_name,
-        ACCEPT_WINDOW,
-    )
+    let _owner = store.claim_daemon().map_err(|e| e.to_string())?;
+    let endpoint = super::desktop_host::mesh_endpoint(&store)?;
+    let sessions = capyio_control_link::MeshSessions::new(local_id);
+    let socket = TcpListener::bind(SocketAddr::new(host, port)).map_err(|e| e.to_string())?;
+    let mut server = capyio_control_tls::MultiPeerControlServer::new(socket, endpoint)
+        .map_err(|e| e.to_string())?;
+    on_listening(server.local_addr().map_err(|e| e.to_string())?);
+    let deadline = Instant::now() + ACCEPT_WINDOW;
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    loop {
+        if Instant::now() >= deadline {
+            return Err("paired listener probe timed out".into());
+        }
+        let send = send.clone();
+        let sessions = sessions.clone();
+        server
+            .poll(move |c| {
+                if c.peer() == peer_id
+                    && let Ok(s) = sessions.arbitrate(c)
+                {
+                    let _ = send.try_send(s);
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        if let Ok(s) = receive.try_recv() {
+            let link = s
+                .admit(&mut node.runtime, peer.display_name.clone())
+                .map_err(|e| e.to_string())?;
+            return exchange(link, &mut node.runtime, peer_id);
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
+#[cfg(test)]
 pub(crate) fn accept_and_exchange(
     server: &AuthenticatedControlServer,
     runtime: &mut NodeRuntime,
@@ -88,7 +91,7 @@ pub(crate) fn accept_and_exchange(
         }
         match server.accept() {
             Ok(channel) => break channel,
-            Err(ControlTlsError::Io(error)) if error.kind() == ErrorKind::WouldBlock => {
+            Err(ControlTlsError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(25));
             }
             Err(_) => {
@@ -98,8 +101,15 @@ pub(crate) fn accept_and_exchange(
             }
         }
     };
-    let mut link = CatalogControlLink::admit_accepted_peer(runtime, channel, peer_name.to_owned())
+    let link = CatalogControlLink::admit_accepted_peer(runtime, channel, peer_name.to_owned())
         .map_err(|error| error.to_string())?;
+    exchange(link, runtime, peer_id)
+}
+fn exchange(
+    mut link: CatalogControlLink,
+    runtime: &mut NodeRuntime,
+    peer_id: NodeId,
+) -> Result<usize, String> {
     let exchange = (|| -> Result<usize, String> {
         let incoming = link.receive_catalog().map_err(|error| error.to_string())?;
         link.apply_catalog(runtime, incoming)

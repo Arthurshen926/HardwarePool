@@ -31,8 +31,9 @@ export function displayProblemHint(code: string | null | undefined): string {
     case "CAPY.DISPLAY.ENGINE_START_FAILED":
       return "显示引擎未能启动。请修复完整显示组件，包括 DLL、assets、include 和 tools 运行目录；只替换 EXE 可能导致黑屏，不需要重新配对。";
     case "CAPY.DISPLAY.MONITOR_CREATE_FAILED":
+      return "无法创建 CapyIO 扩展屏。请检查虚拟显示组件及 Windows 显示设置，然后停止并重试。";
     case "CAPY.DISPLAY.OUTPUT_BIND_FAILED":
-      return "无法创建或绑定 CapyIO 扩展屏。请检查虚拟显示组件及 Windows 显示设置，然后停止并重试。";
+      return "Windows 未能绑定本次 CapyIO 扩展屏。若正在使用微软远程桌面（RDP），请停止共享，切回本地交互会话或非 RDP 远控后重试；否则检查虚拟显示组件及显示设置。此错误不代表节点配对失败。";
     case "CAPY.DISPLAY.STREAMING_FAILED":
       return "显示传输已中断。请确认扩展屏仍启用及两端网络正常，然后重新启动共享。";
     case "CAPY.DISPLAY.CONTROL_UNAVAILABLE":

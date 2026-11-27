@@ -1,116 +1,85 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
-import DisplayUsePanel from './DisplayUsePanel.vue';
-import type { CapyIOApi, UiDisplayReceiverState, UiDisplaySenderState } from "../lib/types";
-import { displaySenderCanStart, displaySenderCanStop, displayProblemHint } from "../lib/display-control";
-const props = defineProps<{ api: CapyIOApi }>();
-const state = ref<UiDisplayReceiverState | null>(null);
-const sender = ref<UiDisplaySenderState | null>(null);
-const senderLabels = { unavailable: "服务未连接", stopped: "已停止", starting: "正在启动", running: "后台已就绪（尚不代表出画）", stopping: "正在停止并清理", failed: "运行失败" };
-let refreshTimer: ReturnType<typeof setInterval> | undefined;
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import type { CapyIOApi, UiDisplayPeer, UiDisplayUse } from '../lib/types';
+const props = defineProps<{api: CapyIOApi; peerId?: string; compact?: boolean; online?:boolean}>();
+const peers = ref<UiDisplayPeer[]>([]);
+const state = ref<UiDisplayUse | null>(null);
 const busy = ref(false);
-const error = ref("");
-const viewing = ref({ fullscreen: true, keepAwake: true, showStatistics: false });
+const error = ref('');
+const target = ref('');
+const outputs = ref<{selected: string | null; secondary: string[]}>();
+const mirrorMode=ref(false);
+const modeIndex = ref(-1);
+const peer = computed(() => peers.value.find(p => p.nodeId === (props.peerId || target.value)));
+const modes = computed(() => [...new Map((peer.value?.modes ?? []).map(m => [m.width+'x'+m.height+'@'+m.refreshMillihertz, m])).values()]);
+const active = computed(() => state.value?.routes?.filter(r => ['starting','active','stopping'].includes(r.state.toLowerCase()) && (!props.peerId || r.peer === props.peerId)) ?? []);
+const displayMode = computed(() => active.value[0]?.mode ?? modes.value[0]);
 async function refresh() {
+  [peers.value, state.value] = await Promise.all([props.api.getDisplayPeers(), props.api.getDisplayUse()]);
+  if (!props.peerId && props.api.getDisplayOutputs) outputs.value = await props.api.getDisplayOutputs();
+  if (!peers.value.some(p => p.nodeId === target.value)) target.value = peers.value[0]?.nodeId ?? '';
+}
+async function action(work: () => Promise<unknown>) {
   if (busy.value) return;
   busy.value = true;
-  error.value = "";
-  try {
-    [state.value, sender.value] = await Promise.all([props.api.getDisplayReceiverState(), props.api.getDisplaySenderState()]);
-    if (state.value?.viewingOptions) viewing.value = { ...state.value.viewingOptions };
-  }
-  catch (failure) { state.value = null; sender.value = null; error.value = String(failure); }
+  error.value = '';
+  try { await work(); await refresh(); } catch (e) { error.value = String(e); }
   finally { busy.value = false; }
 }
-async function open() {
-  busy.value = true;
-  error.value = "";
-  try { await props.api.openDisplayReceiver(viewing.value); }
-  catch (failure) { error.value = String(failure); }
-  finally { busy.value = false; }
+function start(mirror = false) {
+  const id = peer.value?.nodeId;
+  if (!id) return;
+  const mode = modes.value[modeIndex.value];
+  void action(() => props.api.startDisplayUse(id, {
+    mirror, automatic: !mode, width: mode?.width ?? 0, height: mode?.height ?? 0,
+    refreshMillihertz: mode?.refreshMillihertz ?? 0, bitrateKbps: 48000,
+  }));
 }
-async function importProvisioning() {
-  busy.value = true;
-  error.value = "";
-  try { await props.api.importDisplayProvisioning(); }
-  catch (failure) { error.value = String(failure); }
-  finally { busy.value = false; }
+watch(() => peer.value?.nodeId, () => { modeIndex.value = -1; });
+let alive=true, timer:ReturnType<typeof setTimeout>;
+async function poll(){
+  try{if(!busy.value && !document.hidden)await refresh();}catch(e){if(alive)error.value=String(e);}
+  if(alive && props.compact)timer=setTimeout(poll,1200);
 }
-async function controlSender(start: boolean) {
-  if (busy.value) return;
-  busy.value = true;
-  error.value = "";
-  try { sender.value = await (start ? props.api.startDisplaySender() : props.api.stopDisplaySender()); }
-  catch (failure) { error.value = String(failure); }
-  finally { busy.value = false; }
-}
-onMounted(() => {
-  void refresh();
-  window.addEventListener("capyio-native-state", refresh);
-  refreshTimer = setInterval(() => {
-    if (sender.value && ["starting", "running", "stopping"].includes(sender.value.state)) void refresh();
-  }, 1000);
-});
-onUnmounted(() => {
-  clearInterval(refreshTimer);
-  window.removeEventListener("capyio-native-state", refresh);
-});
+onMounted(poll);
+onUnmounted(()=>{alive=false;clearTimeout(timer);});
 </script>
-
 <template>
-  <section class="info-panel display-receiver" aria-labelledby="display-receiver-heading">
-    <h2 id="display-receiver-heading">显示共享</h2>
-    <DisplayUsePanel :api="api" />
-    <details>
-    <summary>旧版显示连接与诊断（不用于节点一键共享）</summary>
-    <template v-if="sender">
-      <h3>共享到远端屏幕</h3>
-      <p>Windows 后台服务负责显示运行，关闭本界面不会停止共享。此控制仅影响显示，不影响音频。</p>
-      <p role="status">{{ senderLabels[sender.state] }}</p>
-      <p v-if="!sender.available">显示服务尚未配置、未运行，或当前 Windows 用户没有访问权限。需要配置新版服务的显示连接和允许控制的用户；刷新不会自动安装或提权。</p>
-      <p v-else>当前显示的是后台运行状态。请在接收设备确认画面；连接认证、画面计数与实际出画验证仍需分别检查。</p>
-      <div class="display-actions">
-        <button type="button" :disabled="busy || !displaySenderCanStart(sender)" @click="controlSender(true)">启动显示共享</button>
-        <button type="button" :disabled="busy || !displaySenderCanStop(sender)" @click="controlSender(false)">停止显示共享</button>
-      </div>
-      <p v-if="sender.problemCode" role="alert">{{ displayProblemHint(sender.problemCode) }}<br>{{ sender.problemCode }}</p>
+  <section class="info-panel" aria-label="显示共享">
+    <template v-if="compact">
+      <label>模式 <select v-model="mirrorMode" :disabled="busy || !!active.length"><option :value="false">扩展</option><option :value="true">镜像</option></select></label>
+      <small v-if="displayMode">{{active[0]?.mode ? "当前" : "支持"}} {{displayMode.width}} × {{displayMode.height}} @ {{displayMode.refreshMillihertz/1000}}Hz</small>
+      <button v-if="active.length" type="button" class="primary-button" :disabled="busy" @click="action(() => api.stopDisplayUse(active[0].id))">停止扩展</button>
+      <button v-else type="button" class="primary-button" :disabled="busy || !peer || !online" @click="start(mirrorMode)">{{mirrorMode?'开启镜像':'开启扩展屏幕'}}</button>
+      <small>已配对的平板会自动打开接收画面。</small>
+      <p v-for="r in state?.routes?.filter(r=>r.peer===peerId && r.state.toLowerCase()==='failed')" :key="r.id" role="alert">{{r.diagnostics.join(' · ') || '显示路由启动失败'}}</p>
     </template>
-    <template v-if="state">
-      <h3>在本机接收画面</h3>
-      <p>使用本机屏幕接收远端画面。接收页面属于同一个 CapyIO 应用，不需要再启动独立 APK。</p>
-      <dl>
-        <dt>传输配置</dt><dd>{{ state.transport === "unconfigured" ? "尚未配置" : state.transport }}</dd>
-        <dt>连接文件</dt><dd>{{ state.configurationPresent ? "已存在（连接时仍需验证）" : "缺少有效的应用私有连接文件" }}</dd>
-        <dt>原生接收组件</dt><dd>{{ state.nativeClientAvailable ? "已加载" : "尚未打包或 ABI 不兼容" }}</dd>
-      </dl>
-      <p v-if="!state.canOpen">请先完成显示连接配置，并确保所选传输的组件已就绪。本状态仅检查启动前提，不代表已经连接或成功呈现画面。</p>
-      <fieldset :disabled="busy">
-        <legend>本机观看设置（下次打开生效）</legend>
-        <label><input v-model="viewing.fullscreen" type="checkbox"> 全屏显示，滑动屏幕边缘可唤出系统导航</label>
-        <label><input v-model="viewing.keepAwake" type="checkbox"> 接收画面时保持屏幕亮起</label>
-        <label><input v-model="viewing.showStatistics" type="checkbox"> 显示分辨率、呈现帧率及累计帧数</label>
-      </fieldset>
-      <p>画面保持原始比例。以上为本机观看选项，不改变远端分辨率、帧率或码率。退出接收页不会停止 Windows 扩展屏，请在发送端停止共享以恢复桌面。</p>
-      <div class="display-actions">
-        <button type="button" :disabled="busy" @click="importProvisioning">导入显示连接包</button>
-        <button type="button" :disabled="busy || !state.canOpen" @click="open">打开显示画面</button>
-      </div>
-      <p class="gamepad-lab__note">连接包由可信 Windows 节点生成，通过系统文件选择器导入；证书和私钥不会进入网页表单。</p>
-      <p v-if="state.problemCode" class="gamepad-lab__note">{{ displayProblemHint(state.problemCode) }}<br>{{ state.problemCode }}</p>
+    <template v-else>
+    <h3>显示共享</h3>
+    <button v-if="api.openOfficeDisplay" type="button" @click="action(() => api.openOfficeDisplay!())">全屏接收</button>
+    <template v-else>
+      <label v-if="outputs && !peerId">本机接收方式
+        <select :value="outputs.selected ?? ''" :disabled="busy" @change="action(() => api.setDisplayOutput!(($event.target as HTMLSelectElement).value || null))">
+          <option value="">主屏无边框预览</option>
+          <option v-for="name in outputs.secondary" :key="name" :value="name">副屏全屏 · {{ name }}</option>
+        </select>
+      </label>
+      <label v-if="!peerId">接收屏
+        <select v-model="target" :disabled="busy"><option v-for="p in peers" :key="p.nodeId" :value="p.nodeId">{{ p.displayName }}</option></select>
+      </label>
+      <label v-if="peer">分辨率和刷新率
+        <select v-model.number="modeIndex" :disabled="busy">
+          <option :value="-1">自动匹配原生模式</option>
+          <option v-for="(m, index) in modes" :key="index" :value="index">{{ m.width }} × {{ m.height }} · {{ m.refreshMillihertz / 1000 }} Hz · {{ m.scalePercent }}%</option>
+        </select>
+      </label>
+      <button v-if="peer" type="button" :disabled="busy" @click="start()">扩展／接管此屏幕</button>
+      <button v-if="peer" type="button" :disabled="busy" @click="start(true)">选择窗口或桌面镜像</button>
+      <button type="button" :disabled="busy" @click="action(async () => {})">刷新接收屏</button>
+      <p v-if="!peer">等待已配对设备发布接收屏。Android 设备可在设备中心打开全屏接收。</p>
+      <button v-for="r in active" :key="r.id" type="button" :disabled="busy" @click="action(() => api.stopDisplayUse(r.id))">停止 {{ peers.find(p => p.nodeId === r.peer)?.displayName ?? r.peer }}</button>
     </template>
-    <p v-else-if="!sender && !busy && !error">此后端未提供真实显示控制；模拟界面不会启动硬件共享。</p>
-    <button type="button" class="ghost-button" :disabled="busy" @click="refresh">刷新显示状态</button>
+    </template>
     <p v-if="error" role="alert">{{ error }}</p>
-    </details>
   </section>
 </template>
-
-<style scoped>
-.display-receiver { display: grid; gap: 0.6rem; }
-dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.4rem 1rem; }
-dd { margin: 0; overflow-wrap: anywhere; }
-button { justify-self: start; }
-.display-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
-fieldset { display: grid; gap: 0.75rem; min-width: 0; }
-label { display: flex; align-items: start; gap: 0.5rem; }
-</style>

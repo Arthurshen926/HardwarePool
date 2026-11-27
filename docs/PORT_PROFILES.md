@@ -1,8 +1,35 @@
 # CapyIO Port Profiles
 
-> Status: initial registry; IMU v1 has deterministic fixture/replay semantics
-> and an authorized SensorServer physical-lab path. Production transport remains
-> unimplemented.
+## AudioMixerSink
+
+An AudioMixerSink is an owner-provided mixing implementation of a Sink Port on `capyio.audio.frames/1`. It accepts up to eight compatible Route inputs. A successful start binds each input to its own Session, Route, epoch, selected format, grant and finite lease. Windows and Android speaker workers mix decoded PCM at 48 kHz. In Auto, healthy direct LAN through 40 ms RTT uses 48 kHz stereo PCM at 1,536 kbps. Tailscale, packet pressure or higher RTT selects negotiated single-datagram Opus. Hi-Fi uses 256 kbps stereo or 128 kbps mono with bounded FEC. Direct LAN returns to PCM after 30 healthy seconds. The Windows speaker Route exposes a live Auto, Opus or PCM override. [ADR 1612](adr/1612-microphone-modes-audio-anti-jitter-and-ergonomic-hub.md)
+
+
+## Personal keyboard, pointer and clipboard
+
+`edge-key-v1` selects `capyio.input.key-events/1`. `edge-pointer-v1` selects `capyio.input.pointer-events/1`. `clipboard-v1` selects `capyio.data.bytes/1` with UTF-8 plain text, UTF-8 HTML and PNG representations. Each published direction has a logical Port, finite grant, epoch and ordered encrypted binding. [ADR 1606](adr/1606-edge-kvm-clipboard-and-android-native-input.md)
+
+> M0 retains the typed IMU profile and deterministic fixture/replay coverage.
+> Android publishes the Office display Sink and actual mode inventory while MainActivity can present it.
+> A trusted, authorized incoming Route opens the foreground presentation. Closing it stops the Route while the foreground catalog remains available.
+> Windows publishes a Sink when the selected output and hardware decoder support a mode.
+> A retained codec or a reserved wire field does not advertise a capability.
+
+## Office display format
+
+An office display Source or Sink uses `capyio.display.frames/1`. Receiver mode
+selection includes physical pixels, oriented width and height, native refresh
+in millihertz, recommended scale (100–300 percent), codec and chroma support.
+The selected decoded descriptor retains its exact mode parameters. Each
+extended target maps to a separate Source and Route. Local cursor presentation
+grants no keyboard, pointer or touch control. Publication requires an available
+capture or presentation worker. [ADR 1605](adr/1605-office-virtual-display-zero-idle-and-hardware-cursor.md)
+
+The AdapterManaged office contract uses the format ID `office-display-v1`.
+Its six parameters are `width`, `height`, `refresh_millihz`, `scale_percent`,
+`codec` (`hevc` or `avc`) and `chroma` (`444` or `420`). Integers are canonical
+decimal strings. A picker-scoped Mirror source has a separate adapter identity.
+The StandardPort packed display contract remains defined in DISPLAY_PROFILE.md.
 
 ## Identity and versioning
 
@@ -119,7 +146,7 @@ semantics or StandardPort interoperability.
 - acceleration in metres per second squared;
 - angular velocity in radians per second;
 - optional magnetic field in microtesla;
-- Android device coordinates (X right, Y up, Z out of the screen);
+- Android screen-aligned device coordinates (`+X` right, `+Y` up toward the top of the current display orientation, `+Z` out of the screen, transformed via `Display.getRotation()` from hardware sensor axes with bounded stationary gyro zero-bias compensation on Android; [ADR 1614](adr/1614-camera-multiclient-ptp-125hz-imu-orientation-and-multimonitor-kvm.md));
 - explicit accuracy and calibration state;
 - bounded sensor name/vendor/version/type metadata.
 
@@ -146,3 +173,9 @@ does not imply synchronized sampling.
 Unknown optional metadata may be preserved as opaque data. Unknown direction,
 required Profile major, enum or required format semantics cause explicit
 rejection.
+
+## M4 camera and controller Ports
+
+The Android camera publishes a video Source and a sibling `capyio.control.commands/1` Control Port. Live commands target the authorized Source Route. Control Ports accept commands and do not become media Route endpoints.
+
+Android publishes `capyio.input.gamepad-state/1` and `capyio.motion.imu-samples/1` Sources. Windows publishes projection Sinks and the `capyio.haptics.feedback/1` Source for games that produce motor feedback. Android publishes the corresponding haptics Sink. Each profile has its own grant and lease. See [ADR 1608](adr/1608-camera-1080p60-remote-control-fanout-and-rust-gamepad.md).

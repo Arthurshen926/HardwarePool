@@ -1,162 +1,101 @@
 package dev.capyio.android;
 
-/** Owns one native non-blocking control listener and its bounded accept worker. */
-final class AndroidNativeControlListener implements AutoCloseable {
-    static {
-        System.loadLibrary("capyio_android_jni");
-    }
+import java.nio.charset.StandardCharsets;
+import org.json.JSONObject;
 
-    private final AndroidNativeCatalogRuntime runtime;
-    private final int boundPort;
+/** A service-owned accept/discovery pump. Rust runs TLS and each committed peer on separate workers. */
+final class AndroidNativeControlListener implements AutoCloseable {
+    private final long handle;
+    private final int port;
     private final Thread worker;
     private volatile boolean closing;
-    private final AndroidControlConnectionCycle cycle;
-    private volatile boolean discoveryAnnouncing;
     private volatile String failure;
-    private volatile long handle;
-    private DialRequest pendingDial;
-
-    private static final class DialRequest {
-        final String host;
-        final int port;
-        final byte[] directory;
-        final byte[] credential;
-
-        DialRequest(String host, int port, byte[] directory, byte[] credential) {
-            this.host = host;
-            this.port = port;
-            this.directory = directory.clone();
-            this.credential = credential.clone();
-        }
-    }
-
-    AndroidNativeControlListener(
-            AndroidNativeCatalogRuntime runtime,
-            String localNodeId,
-            byte[] pairedDirectoryJson,
-            byte[] encodedCredential) {
-        this.runtime = runtime;
-        handle = nativeCreate(localNodeId, pairedDirectoryJson, encodedCredential);
-        if (handle == 0) {
-            throw new IllegalStateException("native control listener returned an invalid handle");
-        }
-        // The listening socket stays bound for this owner's entire lifetime.
-        // Cache before starting the worker: UI status must not acquire its
-        // native Listener mutex while it waits for a peer's TLS/control I/O.
-        boundPort = nativePort(handle);
-        cycle = new AndroidControlConnectionCycle(new AndroidControlConnectionCycle.Connection() {
-            public boolean accept() {
-                DialRequest request = takePendingDial();
-                if (request == null) return nativeTryAccept(handle, runtime.nativeHandle());
-                try {
-                    return nativeDial(handle, runtime.nativeHandle(), request.host,
-                            request.port, request.directory, request.credential);
-                } finally {
-                    java.util.Arrays.fill(request.credential, (byte) 0);
-                }
-            }
-            public boolean service() { return nativeServiceConnection(handle, runtime.nativeHandle()); }
-            public void reset() { nativeDisconnect(handle, runtime.nativeHandle()); }
-        });
-        worker = new Thread(this::acceptLoop, "capyio-control-accept");
-        worker.setDaemon(true);
+    AndroidNativeControlListener(AndroidNativeCatalogRuntime runtime, String local, String root,
+            AndroidCredentialStore.Identity signer, boolean auto) {
+        handle = runtime.nativeHandle();
+        port = nativeCreate(handle, local, root, signer, auto);
+        worker = new Thread(this::poll, "capyio-mesh-discovery");
         worker.start();
     }
-
-    int port() {
-        long current = handle;
-        if (current == 0 || closing || !worker.isAlive()) {
-            throw new IllegalStateException("control listener worker is unavailable");
-        }
-        return boundPort;
-    }
-
-    boolean connected() {
-        return worker.isAlive() && !closing && cycle.connected();
-    }
-
-    String failure() {
-        return failure != null ? failure : cycle.failure();
-    }
-
-    boolean discoveryAnnouncing() {
-        return worker.isAlive() && !closing && discoveryAnnouncing;
-    }
-
-    synchronized boolean requestDial(
-            String host, int port, byte[] directory, byte[] credential) {
-        if (closing || !worker.isAlive() || cycle.connected() || pendingDial != null
-                || host == null || host.isEmpty() || host.length() > 45
-                || port < 1 || port > 65535 || directory == null || credential == null) {
-            return false;
-        }
-        pendingDial = new DialRequest(host, port, directory, credential);
-        failure = null;
-        cycle.clearFailure();
-        return true;
-    }
-
-    private synchronized DialRequest takePendingDial() {
-        DialRequest request = pendingDial;
-        pendingDial = null;
-        return request;
-    }
-
-    private void acceptLoop() {
+    static String interfaces() {
+        org.json.JSONArray addresses = new org.json.JSONArray();
         try {
-            long nextAnnouncementAt = 0;
-            String lastFailure = null;
-            while (!closing) {
-                long now = android.os.SystemClock.elapsedRealtime();
-                if (now >= nextAnnouncementAt) {
-                    discoveryAnnouncing = nativeAnnounce(handle);
-                    nextAnnouncementAt = now + 5_000;
+            java.util.Enumeration<java.net.NetworkInterface> interfaces = java.net.NetworkInterface.getNetworkInterfaces();
+            while (interfaces != null && interfaces.hasMoreElements() && addresses.length() < 32) {
+                java.net.NetworkInterface item = interfaces.nextElement();
+                if (!item.isUp()) continue;
+                java.util.Enumeration<java.net.InetAddress> values = item.getInetAddresses();
+                while (values.hasMoreElements() && addresses.length() < 32) {
+                    java.net.InetAddress address = values.nextElement();
+                    if (address instanceof java.net.Inet4Address && !address.isLoopbackAddress()) addresses.put(address.getHostAddress());
                 }
-                cycle.step();
-                String currentFailure = cycle.failure();
-                if (currentFailure != null && !currentFailure.equals(lastFailure)) {
-                    android.util.Log.w("CapyIOControl", currentFailure);
-                }
-                lastFailure = currentFailure;
-                Thread.sleep(250);
             }
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-        } catch (RuntimeException rejected) {
-            failure = rejected.getMessage();
-        }
+        } catch (java.net.SocketException unavailable) { }
+        return addresses.toString();
     }
-
-    @Override
-    public void close() {
-        long current;
-        synchronized (this) {
-            if (handle == 0) return;
-            closing = true;
-            worker.interrupt();
-            if (pendingDial != null) {
-                java.util.Arrays.fill(pendingDial.credential, (byte) 0);
-                pendingDial = null;
-            }
-            current = handle;
-            handle = 0;
+    static boolean tailnetInterface(String name, java.util.List<java.net.InetAddress> addresses) {
+        if (name.startsWith("tailscale")) return true;
+        if (!name.startsWith("tun")) return false;
+        for (var address : addresses) {
+            byte[] ip = address.getAddress();
+            if (ip.length == 16 && ip[0] == (byte) 0xfd && ip[1] == 0x7a && ip[2] == 0x11
+                    && ip[3] == 0x5c && ip[4] == (byte) 0xa1 && ip[5] == (byte) 0xe0) return true;
         }
+        return false;
+    }
+    private static String mediaInterfaces() {
+        org.json.JSONArray out = new org.json.JSONArray();
         try {
-            worker.join(6_000);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-        }
-        nativeClose(current, runtime.nativeHandle());
+            var adapters = java.net.NetworkInterface.getNetworkInterfaces();
+            while (adapters != null && adapters.hasMoreElements() && out.length() < 32) {
+                var nic = adapters.nextElement();
+                if (!nic.isUp() || nic.isLoopback()) continue;
+                String name = nic.getName();
+                boolean tailnet = tailnetInterface(name, java.util.Collections.list(nic.getInetAddresses()));
+                for (var address : nic.getInterfaceAddresses()) {
+                    if (!(address.getAddress() instanceof java.net.Inet4Address ip)) continue;
+                    byte[] raw = ip.getAddress();
+                    int bearer;
+                    if (tailnet && raw[0] == 100 && (raw[1] & 255) >= 64 && (raw[1] & 255) < 128) bearer = 4;
+                    else if (name.startsWith("rndis") || name.startsWith("usb")) bearer = 2;
+                    else if (name.startsWith("wlan") || name.startsWith("eth")) bearer = 3;
+                    else continue;
+                    out.put(new org.json.JSONArray().put(ip.getHostAddress()).put((int) address.getNetworkPrefixLength()).put(nic.getIndex()).put(bearer));
+                }
+            }
+        } catch (java.net.SocketException unavailable) { }
+        return out.toString();
     }
-
-    private static native long nativeCreate(
-            String localNodeId, byte[] pairedDirectoryJson, byte[] encodedCredential);
-    private static native int nativePort(long handle);
-    private static native boolean nativeAnnounce(long handle);
-    private static native boolean nativeTryAccept(long listenerHandle, long runtimeHandle);
-    private static native boolean nativeDial(long listenerHandle, long runtimeHandle,
-            String host, int port, byte[] pairedDirectoryJson, byte[] encodedCredential);
-    private static native boolean nativeServiceConnection(long listenerHandle, long runtimeHandle);
-    private static native void nativeDisconnect(long listenerHandle, long runtimeHandle);
-    private static native void nativeClose(long listenerHandle, long runtimeHandle);
+    private void poll() {
+        long next = 0;
+        while (!closing) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            try {
+                nativePoll(handle, now >= next ? interfaces() : null, now >= next ? mediaInterfaces() : null);
+                if (now >= next) next = now + 2000;
+                failure = null;
+            } catch (RuntimeException e) { failure = e.getMessage(); }
+            try { Thread.sleep(50); } catch (InterruptedException e) { return; }
+        }
+    }
+    int port() { return port; }
+    String failure() { return failure; }
+    JSONObject command(JSONObject request) throws org.json.JSONException {
+        return new JSONObject(new String(nativeCommand(handle, request.toString()), StandardCharsets.UTF_8));
+    }
+    @Override public void close() {
+        closing = true;
+        worker.interrupt();
+        nativeClose(handle);
+        boolean interrupted = false;
+        while (worker.isAlive()) {
+            try { worker.join(); }
+            catch (InterruptedException e) { interrupted = true; }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
+    private static native int nativeCreate(long handle, String local, String root, AndroidCredentialStore.Identity signer, boolean auto);
+    private static native void nativePoll(long handle, String interfaces, String mediaInterfaces);
+    private static native byte[] nativeCommand(long handle, String request);
+    private static native void nativeClose(long handle);
 }

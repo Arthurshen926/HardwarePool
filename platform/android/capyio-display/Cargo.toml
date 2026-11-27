@@ -9,4 +9,5 @@ license.workspace = true
 [dependencies]
 capyio-core = { path = "../../../crates/capyio-core" }
 capyio-display-transport = { path = "../../../crates/capyio-display-transport" }
+capyio-transport = { path = "../../../crates/capyio-transport" }
 thiserror.workspace = true

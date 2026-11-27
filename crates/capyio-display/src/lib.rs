@@ -8,12 +8,14 @@
 mod error;
 mod fixture;
 mod frame;
+mod motion;
 mod slot;
 mod spec;
 
 pub use error::DisplayContractError;
 pub use fixture::DeterministicDisplayFixture;
 pub use frame::{DisplayFrameDescriptor, DisplayFrameFlags, OwnedDisplayFrame};
+pub use motion::{DesktopMotion, PictureRequest};
 pub use slot::{DisplaySequenceGap, LatestDisplayFrameSlot, LatestFramePushOutcome};
 pub use spec::{
     DisplayCursorMode, DisplaySinkCapabilities, DisplaySourceCapabilities,

@@ -13,6 +13,9 @@ use crate::{
     PortLeaseRegistry, RuntimeError, RuntimeEvent, RuntimeEventKind, RuntimeSnapshot,
 };
 
+mod preemption;
+pub use preemption::{PersonalPolicy, PreemptOutcome, PreemptResult, PreemptRoute};
+
 const MAX_RETAINED_EVENTS: usize = 256;
 const MAX_RETAINED_PROBLEMS: usize = 128;
 
@@ -22,7 +25,20 @@ pub struct NodeRuntime {
     peers: BTreeMap<NodeId, NodeDescriptor>,
     sessions: BTreeMap<SessionId, Session>,
     routes: BTreeMap<RouteId, Route>,
+    route_creation_order: Vec<RouteId>,
     port_leases: PortLeaseRegistry,
+    fences: BTreeMap<PortRef, u64>,
+    personal: BTreeMap<
+        RouteId,
+        (
+            SessionId,
+            PortRef,
+            u64,
+            capyio_core::workstation::IntentTrigger,
+        ),
+    >,
+    transfers: BTreeMap<PortRef, preemption::Transfer>,
+    replay: VecDeque<(SessionId, PreemptRoute, PreemptResult)>,
     operations: OperationRegistry,
     problems: VecDeque<Problem>,
     events: VecDeque<RuntimeEvent>,
@@ -39,7 +55,12 @@ impl NodeRuntime {
             peers: BTreeMap::new(),
             sessions: BTreeMap::new(),
             routes: BTreeMap::new(),
+            route_creation_order: Vec::new(),
             port_leases: PortLeaseRegistry::new(local_node_id),
+            fences: Default::default(),
+            personal: Default::default(),
+            transfers: Default::default(),
+            replay: Default::default(),
             operations: OperationRegistry::default(),
             problems: VecDeque::new(),
             events: VecDeque::new(),
@@ -223,6 +244,7 @@ impl NodeRuntime {
             backend,
         )?;
         self.routes.insert(route_id, route);
+        self.route_creation_order.push(route_id);
         self.emit(RuntimeEventKind::RouteChanged {
             route_id,
             state: RouteState::Draft,
@@ -330,8 +352,16 @@ impl NodeRuntime {
 
     /// Local consent owner renews an ongoing finite authorization. This does
     /// not renew a port lease or authorize another Route, and keeps the epoch.
-    pub fn renew_route_authorization(&mut self, route_id: RouteId, expires_at_ms: u64, now_ms: u64) -> Result<(), RuntimeError> {
-        let route = self.routes.get_mut(&route_id).ok_or(RuntimeError::UnknownRoute(route_id))?;
+    pub fn renew_route_authorization(
+        &mut self,
+        route_id: RouteId,
+        expires_at_ms: u64,
+        now_ms: u64,
+    ) -> Result<(), RuntimeError> {
+        let route = self
+            .routes
+            .get_mut(&route_id)
+            .ok_or(RuntimeError::UnknownRoute(route_id))?;
         route.renew_authorization(expires_at_ms, now_ms)?;
         let state = route.state;
         self.emit(RuntimeEventKind::RouteChanged { route_id, state });
@@ -409,6 +439,20 @@ impl NodeRuntime {
             } => {}
             _ => return Err(RuntimeError::LeaseAuthorizationRequired(route_id)),
         }
+        if self.transfers.contains_key(&port) {
+            return Err(RuntimeError::OwnerFenceChanged);
+        }
+        let new_owner = self.port_leases.policy(port) == Some(PortLeasePolicy::Exclusive)
+            && !self.port_leases.has_current_claim(port, route_id, now_ms);
+        let next_fence = if new_owner {
+            Some(
+                self.owner_fence(port)
+                    .checked_add(1)
+                    .ok_or(RuntimeError::OwnerFenceChanged)?,
+            )
+        } else {
+            None
+        };
         let outcome = self.port_leases.claim(
             PortLeaseClaim {
                 port,
@@ -418,6 +462,14 @@ impl NodeRuntime {
             },
             now_ms,
         )?;
+        if let Some(owner_fence) = next_fence {
+            self.fences.insert(port, owner_fence);
+            self.emit(RuntimeEventKind::OwnerFenceChanged {
+                port,
+                owner_fence,
+                displaced: None,
+            });
+        }
         self.emit(RuntimeEventKind::PortLeaseChanged {
             port,
             route_id,
@@ -821,7 +873,11 @@ impl NodeRuntime {
             local_node: self.local_node.clone(),
             peers: self.peers.values().cloned().collect(),
             sessions: self.sessions.values().cloned().collect(),
-            routes: self.routes.values().cloned().collect(),
+            routes: self
+                .route_creation_order
+                .iter()
+                .map(|id| self.routes[id].clone())
+                .collect(),
             port_leases: self.port_leases.claims().copied().collect(),
             operations: self.operations.records().cloned().collect(),
             problems: self.problems.iter().cloned().collect(),
@@ -1003,6 +1059,7 @@ impl NodeRuntime {
             state: SessionState::Closed,
         });
 
+        self.abandon_personal_session(session_id);
         let peer_has_live_session = self.sessions.values().any(|session| {
             session.id != session_id
                 && session.remote_node_id == peer_id
@@ -1143,6 +1200,7 @@ impl NodeRuntime {
             .filter(|claim| claim.route_id == route_id)
             .copied()
             .collect::<Vec<_>>();
+        self.personal.remove(&route_id);
         self.port_leases.release_route(route_id);
         for claim in released {
             self.emit(RuntimeEventKind::PortLeaseChanged {

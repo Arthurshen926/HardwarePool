@@ -66,12 +66,35 @@ message RouteStatus {
   optional NativeAudioDataOffer native_audio_data = 3;
   optional HapticsDataOffer haptics_data = 4;
   optional CameraDataOffer camera_data = 5;
+  optional AudioLevel audio_level = 6;
+  optional AudioFailure audio_failure = 7;
+  optional AudioCheck audio_check = 8;
+  // Retained RouteStatus on a v2 authenticated link, emitted by a current local Use action.
+  bool manual_user_intent = 9;
+}
+
+// Bounded self-check; never carries PCM. Actions: 1 start, 2 cancel,
+// 3 running, 4 completed, 5 failed, 6 cancelled.
+message AudioCheck {
+  string request_id = 1;
+  uint32 action = 2;
+  bool capture_seen = 3;
+  bool windows_received = 4;
+  bool consumer_received = 5;
+  bool signal_detected = 6;
+  string detail = 7;
+}
+
+message AudioFailure {
+  string code = 1;
+  string message = 2;
 }
 
 // Explicit controlled-lab CAVC receiver; Route carries epoch and finite grant.
 message CameraDataOffer {
   uint32 port = 1;
   string stream_id = 2;
+  bool hevc = 3;
 }
 
 // Display negotiation contract (ADR 1505). No video payload.
@@ -140,6 +163,8 @@ message NativeAudioDataOffer {
   NativeAudioEndpoint endpoint = 3;
   NativeAudioPreset preset = 4;
   NativeAudioTransport transport = 5;
+  bool adaptive_opus = 6;
+  bool hifi_opus = 7;
 }
 
 enum NativeAudioEndpoint {
@@ -216,11 +241,13 @@ message ControllerSettingsRequest {
   uint64 expected_revision = 2;
   bool motion_enabled = 3;
   uint32 haptics_strength = 4;
+  optional uint32 touchpad_options = 5;
 }
 message ControllerSettingsState {
   uint64 revision = 1;
   bool motion_enabled = 2;
   uint32 haptics_strength = 3;
+  optional uint32 touchpad_options = 6;
   uint64 request_id = 4;
   string error = 5;
 }
@@ -262,4 +289,10 @@ message Envelope {
   reserved 11, 14 to 19;
   reserved 21 to 40;
   reserved 48 to 60;
+}
+
+// Low-rate source-capture summary; never PCM or proof of sink consumption.
+message AudioLevel {
+  uint32 peak_permille = 1;
+  uint64 sequence = 2;
 }

@@ -7,7 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+cdp = ["dep:capyio-control-link","dep:capyio-transport"]
+
 [dependencies]
+capyio-control-link = { path = "../../crates/capyio-control-link", optional = true }
+capyio-transport = { path = "../../crates/capyio-transport", optional = true }
 capyio-audio = { path = "../../crates/capyio-audio" }
 capyio-core = { path = "../../crates/capyio-core" }
 thiserror.workspace = true

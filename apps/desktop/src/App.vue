@@ -1,51 +1,54 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { routeHasCapability } from "./lib/route-capability";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { listen } from "@tauri-apps/api/event";
 
-import RouteCard from "./components/RouteCard.vue";
+import AndroidCameraSurface from './components/AndroidCameraSurface.vue';
+import AndroidMeshHub from './components/AndroidMeshHub.vue';
+import DesktopMeshWorkspace from './components/DesktopMeshWorkspace.vue';
+import LoginAutostartSettings from './components/LoginAutostartSettings.vue';
+import ResourceIcon from "./components/ResourceIcon.vue";
 import AndroidAudioConnection from "./components/AndroidAudioConnection.vue";
 import AudioUsePanel from './components/AudioUsePanel.vue';
+import FrequentDevices from './components/FrequentDevices.vue';
+import DeviceReadiness from './components/DeviceReadiness.vue';
+import { androidResourceEntry, controllerResourceMode } from './lib/android-resource-entry';
 import CameraUsePanel from './components/CameraUsePanel.vue';
 import DisplayReceiverPanel from "./components/DisplayReceiverPanel.vue";
 import CapabilityCatalog from "./components/CapabilityCatalog.vue";
 import PairedPeerDiagnostics from "./components/PairedPeerDiagnostics.vue";
+import PeerEnrollmentPanel from "./components/PeerEnrollmentPanel.vue";
 import GamepadSurface from "./components/GamepadSurface.vue";
 import GamepadTelemetry from "./components/GamepadTelemetry.vue";
 import ControllerSettingsPanel from './components/ControllerSettingsPanel.vue';
+import GamepadPreferences from './components/GamepadPreferences.vue';
 import ControllerUsePanel from './components/ControllerUsePanel.vue';
 import QuickActionCard from "./components/QuickActionCard.vue";
 import StatusPill from "./components/StatusPill.vue";
+import TouchpadPreferences from "./components/TouchpadPreferences.vue";
 import TouchpadSurface from "./components/TouchpadSurface.vue";
 import { enqueueTouchpadUpdate } from "./lib/touchpadQueue";
 import { createCapyIOApi } from "./lib/api";
-import { ownedGamepadFeedback } from './lib/gamepad-feedback';
-import { selectAutomaticPairedCandidate } from "./lib/discovery-candidates";
-import { selectDiscoveryInterface } from "./lib/discovery-interfaces";
 import { encodeTrustedEndpointHints, parseTrustedEndpointHints, rememberAuthenticatedEndpoint,
-  retainActivelyPairedEndpoints, selectAutomaticTrustedEndpoint, type TrustedEndpointHint } from "./lib/trusted-endpoints";
-import { controlConnectionError } from "./lib/peer-connection";
+  retainActivelyPairedEndpoints, type TrustedEndpointHint } from "./lib/trusted-endpoints";
+import { controlConnectionError, requiresConnectionAttention } from "./lib/peer-connection";
 import { automaticConnectionStatus } from "./lib/automatic-connection-status";
 import { hasIntegratedRemoteDataBinding, knownRouteUsage } from "./lib/remote-resource-support";
 import { clearConnectionProfile, readConnectionProfile, saveConnectionProfile } from "./lib/connection-profile";
 import { actionPresentation, backResourceNavigation, createResourceNavigation, initialResourceView, isHomeView, localResourceBindings, moveResourceNavigation, peerResourceGroups, primaryHardwareResources, resourceActions, type ResourceView } from "./lib/resource-navigation";
-import type { DsuProjectionMode, GamepadControlUpdate, QuickActionOperation, TouchpadControlUpdate, UiAndroidAudioCapability, UiAndroidAudioState, UiAndroidCameraSettings, UiAudioEndpointCatalog, UiCapability, UiGamepadState, UiLiveImu, UiQuickAction, UiRoute, UiSnapshot, UiTouchpadState, WindowsControllerKind } from "./lib/types";
+import type { ControllerUseMode, GamepadControlUpdate, QuickActionOperation, TouchpadControlUpdate, UiAndroidAudioCapability, UiAndroidAudioState, UiAndroidCameraSettings, UiCapability, UiGamepadState, UiQuickAction, UiSnapshot, UiTouchpadState } from "./lib/types";
+import { meshDevices, workspaceMode } from './lib/spatial-desk';
+import type { MeshDevice } from './lib/spatial-desk';
+import { surfaceTitle } from './lib/android-desk-surface';
+import type { AndroidDeskSurface } from './lib/android-desk-surface';
 
 const api = createCapyIOApi();
 let initialPreferredPeerHost = "";
 let initialConnectionProfileMessage = "";
 try { initialPreferredPeerHost = readConnectionProfile(window.localStorage)?.preferredPeerIpv4 ?? ""; }
 catch { initialConnectionProfileMessage = "已保存的首选对端地址无效，请重新填写。"; }
-const AUTO_CONNECT_STORAGE_KEY = "capyio.auto-connect-paired.v1";
-const DISCOVERY_INTERFACE_STORAGE_KEY = "capyio.discovery-interface.v1";
 const TRUSTED_ENDPOINT_STORAGE_KEY = "capyio.authenticated-endpoints.v1";
-let initialAutoConnectPaired = true;
-let initialDiscoveryInterfaceIpv4 = "";
 let initialTrustedEndpointHints: TrustedEndpointHint[] = [];
-try { initialAutoConnectPaired = window.localStorage.getItem(AUTO_CONNECT_STORAGE_KEY) !== "false"; }
-catch { /* Automatic trusted-peer connection remains enabled for this session. */ }
-try {
-  const storedInterface = window.localStorage.getItem(DISCOVERY_INTERFACE_STORAGE_KEY) ?? "";
-  if (/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(storedInterface)) initialDiscoveryInterfaceIpv4 = storedInterface;
-} catch { /* Native inventory validation remains authoritative. */ }
 try { initialTrustedEndpointHints = parseTrustedEndpointHints(window.localStorage.getItem(TRUSTED_ENDPOINT_STORAGE_KEY)); }
 catch { /* Corrupt routing hints are ignored; native pairing remains authoritative. */ }
 const diagnostics = ref<import("./lib/types").UiDiagnostics | null>(null);
@@ -56,14 +59,14 @@ async function refreshDiagnostics() {
   catch (error) { diagnosticsError.value = String(error); }
 }
 const snapshot = ref<UiSnapshot | null>(null);
-const busyRouteId = ref<string | null>(null);
 const loading = ref(true);
 const errorMessage = ref("");
+const initializationProblems = ref<{ label: string; detail: string }[]>([]);
 type PrimaryView = ResourceView;
 const requestedView = new URLSearchParams(window.location.search).get("view");
 let savedView: string | null = null;
 try { savedView = window.localStorage.getItem("capyio.home-view"); } catch { /* Some native hosts disable web storage. */ }
-const initialView = initialResourceView(requestedView, savedView);
+const initialView = initialResourceView(window.CapyIOAndroid && requestedView === 'quick' ? 'remote' : requestedView, savedView);
 const navigation = ref(createResourceNavigation(initialView));
 const view = computed(() => navigation.value.current.view);
 const parentView = computed(() => navigation.value.home);
@@ -74,7 +77,7 @@ const backLabel = computed(() => {
     const action = quickActions.value.find(item => item.id === previous.actionId);
     return action ? actionPresentation(action).title : "资源详情";
   }
-  return { local: "本机共享", remote: "远程资源", settings: "设置", controller: "手柄与体感", touchpad: "触控板", display: "显示共享", imu: "兼容 IMU 接入", workspace: "开发诊断", quick: "资源详情", capability: "资源详情", "audio-settings": "音频连接设置" }[previous?.view ?? parentView.value];
+  return { local: "本机共享", remote: "远程资源", settings: "设置", readiness: "设备就绪", controller: "手柄与体感", touchpad: "触控板", display: "显示共享", imu: "兼容 IMU 接入", workspace: "开发诊断", quick: "资源详情", capability: "资源详情", "audio-settings": "音频连接设置" }[previous?.view ?? parentView.value];
 });
 const pageHeading = ref<HTMLElement | null>(null);
 const selectedAction = computed(() => quickActions.value.find((action) => action.id === selectedActionId.value));
@@ -84,22 +87,20 @@ const selectedLocalAudioDirection = computed(() => {
   if (selectedActionId.value === 'capyio.quick-action.android-microphone') return 'microphone';
   return undefined;
 });
-const selectedCatalogCapability = computed(() => (snapshot.value?.capabilities ?? []).find(capability => capability.id === selectedActionId.value && !capability.simulated));
+function capabilityKey(c: UiCapability) { return c.nodeId + "/" + c.id; }
+const selectedCatalogCapability = computed(() => (snapshot.value?.capabilities ?? []).find(capability => capabilityKey(capability) === selectedActionId.value && !capability.simulated));
 const selectedCatalogNode = computed(() => (snapshot.value?.nodes ?? []).find(node => node.id === selectedCatalogCapability.value?.nodeId));
-const selectedCatalogRoutes = computed(() => (snapshot.value?.routes ?? []).filter(route => route.sourceCapabilityId === selectedCatalogCapability.value?.id || route.sinkCapabilityId === selectedCatalogCapability.value?.id));
+const selectedCatalogRoutes = computed(() => (snapshot.value?.routes ?? []).filter(route => selectedCatalogCapability.value && routeHasCapability(route,selectedCatalogCapability.value)));
 const selectedRemoteCapabilityInUse = computed(() => !selectedCatalogCapability.value?.local && selectedCatalogRoutes.value.some(route => ['prepared', 'starting', 'active', 'stopping'].includes(route.state)));
 const selectedRemoteCapabilityPending = computed(() => !selectedCatalogCapability.value?.local && selectedCatalogRoutes.value.some(route => route.state === "draft" && route.authorization === "pending"));
-// Navigation only: this does not bind the selected peer or authorize a Route.
-const selectedCompatibilityAction = computed(() => {
-  const capability = selectedCatalogCapability.value;
-  if (!capability || capability.local || selectedCatalogNode.value?.platform !== "android") return undefined;
-  const actionId = ({ camera: "capyio.quick-action.android-system-camera", speaker: "capyio.quick-action.remote-speaker", microphone: "capyio.quick-action.remote-microphone" } as Record<string, string>)[capability.capabilityClass];
-  return quickActions.value.find(action => !action.simulated && action.id === actionId);
-});
-const selectedCatalogLeases = computed(() => (snapshot.value?.portLeases ?? []).filter(lease => lease.capabilityId === selectedCatalogCapability.value?.id));
-const pageTitle = computed(() => ({ local: "本机共享", remote: "远程资源", settings: "设置", quick: selectedAction.value ? actionPresentation(selectedAction.value).title : "资源操作", capability: selectedCatalogCapability.value?.displayName ?? "资源详情", workspace: "开发诊断", controller: "手柄与体感", touchpad: "触控板", display: "显示共享", imu: "兼容 IMU 接入", "audio-settings": "音频连接设置" })[view.value]);
+const selectedCatalogLeases = computed(() => (snapshot.value?.portLeases ?? []).filter(lease => lease.nodeId === selectedCatalogCapability.value?.nodeId && lease.capabilityId === selectedCatalogCapability.value?.id));
+const pageTitle = computed(() => ({ local: "本机共享", remote: androidNode.value ? '设备中枢' : '空间桌面', settings: "设置", readiness: '设备就绪', quick: selectedAction.value ? actionPresentation(selectedAction.value).title : "资源操作", capability: selectedCatalogCapability.value?.displayName ?? "资源详情", workspace: "开发诊断", controller: "手柄与体感", touchpad: "触控板", display: "显示共享", imu: "兼容 IMU 接入", "audio-settings": "音频连接设置" })[view.value]);
 const isPrimaryView = computed(() => isHomeView(view.value));
-async function navigate(next: PrimaryView, actionId: string | null = selectedActionId.value): Promise<void> {
+const workflowPeer = ref<string>();
+const workflowControllerMode = ref<import('./lib/types').ControllerUseMode>();
+async function navigate(next: PrimaryView, actionId: string | null = selectedActionId.value, peer?: string): Promise<void> {
+  workflowControllerMode.value = next === 'controller' && peer ? controllerResourceMode(selectedCatalogCapability.value ?? null) : undefined;
+  workflowPeer.value = peer;
   navigation.value = moveResourceNavigation(navigation.value, next, actionId);
   if (isHomeView(next)) {
     try { window.localStorage.setItem("capyio.home-view", next); } catch { /* Navigation remains available without storage. */ }
@@ -122,12 +123,8 @@ function openAction(action: UiQuickAction): void {
   void navigate(controllerAction ? 'controller' : 'quick', action.id);
 }
 function inspectCapability(capability: UiCapability): void {
-  void navigate("capability", capability.id);
+  void navigate("capability", capabilityKey(capability));
 }
-const liveImu = ref<UiLiveImu | null>(null);
-const liveImuIp = ref("");
-const liveImuPort = ref(8080);
-const liveImuBusy = ref(false);
 const gamepad = ref<UiGamepadState | null>(null);
 const controllerUse = ref<import('./lib/types').UiControllerUse | null>(null);
 const controllerUseBusy = ref(false);
@@ -142,13 +139,22 @@ const controllerUseNodes = computed(() => {
 });
 let controllerUseReading = false;
 let controllerFullscreenPending = false;
+let controllerRevision = 0;
+const gamepadPeer = ref('');
+const surfaceChanging = ref(false);
+const suspendSurfaceInput = ref(false);
+const surfaceController = computed(() => controllerUse.value?.peerNodeId === gamepadPeer.value ? controllerUse.value : null);
 async function refreshControllerUse(): Promise<void> {
   if (controllerUseReading) return;
   controllerUseReading = true;
+  const revision = controllerRevision;
   try {
     if (androidNode.value) controllerPeers.value = await api.getControllerPeers();
     const previous = controllerUse.value;
-    controllerUse.value = await api.getControllerUse();
+    const observed = await api.getControllerUse();
+    if (revision !== controllerRevision || surfaceChanging.value) return;
+    controllerUse.value = observed;
+    if (hubSurface.value === 'gamepad') { controllerFullscreenPending = false; return; }
     if (androidNode.value && controllerUse.value?.status === 'active' && controllerUse.value.mode !== 'dsu'
       && (previous?.status !== 'active' || previous.peerNodeId !== controllerUse.value.peerNodeId)) controllerFullscreenPending = true;
     if (controllerUse.value?.status !== 'active') controllerFullscreenPending = false;
@@ -198,46 +204,9 @@ async function applyAndroidControllerMode(stop = false): Promise<void> {
 }
 const hapticsSettings = ref<Awaited<ReturnType<typeof api.getHapticsSettings>>>(null);
 const hapticsBusy = ref(false);
-const gamepadFeedbackEnabled = ref(true);
-const gamepadFeedbackTarget = ref('');
-const gamepadFeedbackMessage = ref('');
-const gamepadFeedbackBusy = ref(false);
-const gamepadFeedbackSinks = computed(() => (snapshot.value?.capabilities ?? []).filter(c => !c.local && !c.simulated
-  && c.capabilityClass === 'haptics' && c.ports.some(p => p.direction === 'sink' && p.profile === 'capyio.haptics.feedback/1')));
 const controllerSettingsNodes = computed(() => (snapshot.value?.nodes ?? []).filter(node => !node.local && node.online
   && snapshot.value?.capabilities.some(capability => !capability.simulated && capability.nodeId === node.id
     && ['gamepad', 'imu', 'haptics'].includes(capability.capabilityClass))));
-const selectedGamepadFeedback = computed(() => {
-  if (gamepadFeedbackTarget.value) return gamepadFeedbackSinks.value.find(c => c.id === gamepadFeedbackTarget.value);
-  const activeSinks = new Set(ownedGamepadFeedback(snapshot.value?.routes ?? []).map(route => route.sinkCapabilityId));
-  if (activeSinks.size === 1) return gamepadFeedbackSinks.value.find(c => activeSinks.has(c.id));
-  return gamepadFeedbackSinks.value.length === 1 ? gamepadFeedbackSinks.value[0] : undefined;
-});
-function feedbackRoutes(capabilityId: string) {
-  return (snapshot.value?.routes ?? []).filter(r => r.sinkCapabilityId === capabilityId
-    && r.profile === 'capyio.haptics.feedback/1' && (['starting', 'active'].includes(r.state) || (r.state === 'draft' && r.authorization === 'pending')));
-}
-const gamepadFeedbackRoutes = computed(() => selectedGamepadFeedback.value ? feedbackRoutes(selectedGamepadFeedback.value.id) : []);
-async function setGamepadFeedback(active: boolean): Promise<void> {
-  const capability = selectedGamepadFeedback.value;
-  if (!capability || gamepadFeedbackBusy.value) {
-    gamepadFeedbackMessage.value = '请选择本次手柄对应设备的振动器；没有资源时请先连接设备。';
-    return;
-  }
-  gamepadFeedbackBusy.value = true;
-  try {
-    snapshot.value = await api.setRemoteCapabilityUse(capability.id, active);
-    gamepadFeedbackMessage.value = active ? '已提交振动请求；首次需在设备上允许，状态以下方实际 Route 为准。' : '振动已停止或申请已取消；按键输入不受影响。';
-  } catch (error) { gamepadFeedbackMessage.value = `振动未完成：${normalizeError(error)}。手柄输入可继续使用。`; }
-  finally { gamepadFeedbackBusy.value = false; }
-}
-async function stopBundledFeedback(): Promise<void> {
-  snapshot.value = await api.getSnapshot();
-  const capabilities = new Set(ownedGamepadFeedback(snapshot.value.routes).map(route => route.sinkCapabilityId));
-  for (const capability of capabilities) {
-    if (capability) snapshot.value = await api.setRemoteCapabilityUse(capability, false);
-  }
-}
 async function changeHapticsStrength(event: Event): Promise<void> {
   hapticsBusy.value = true;
   try {
@@ -248,6 +217,20 @@ async function changeHapticsStrength(event: Event): Promise<void> {
     (event.target as HTMLInputElement).value = String(hapticsSettings.value?.strength ?? 70);
     hapticsBusy.value = false;
   }
+}
+async function changeTuning(event: Event, key: 'deadzone' | 'gyroPercent') {
+  if (!gamepadMotion.value) return;
+  const settings = { ...gamepadMotion.value, [key]: Number((event.target as HTMLInputElement).value) };
+  try {
+    await api.setGamepadTuning(settings.deadzone, settings.gyroPercent);
+    gamepadMotion.value = await api.getGamepadMotionSettings();
+  } catch (error) { errorMessage.value = normalizeError(error); }
+}
+async function toggleRumble(event: Event) {
+  try {
+    await api.setHapticsStrength((event.target as HTMLInputElement).checked ? 70 : 0);
+    hapticsSettings.value = await api.getHapticsSettings();
+  } catch (error) { errorMessage.value = normalizeError(error); }
 }
 async function changeGamepadMotion(event: Event): Promise<void> {
   gamepadMotionBusy.value = true;
@@ -260,16 +243,48 @@ async function changeGamepadMotion(event: Event): Promise<void> {
     gamepadMotionBusy.value = false;
   }
 }
+const controllerOrientationLock = ref<import('./lib/types').ScreenOrientationLock>('auto');
+const controllerGyroMessage = ref('');
+async function loadControllerOrientationLock(): Promise<void> {
+  if (!androidNode.value || !api.getScreenOrientationLock) return;
+  try { controllerOrientationLock.value = await api.getScreenOrientationLock(); }
+  catch { /* Keep default auto orientation if bridge read fails. */ }
+}
+async function changeControllerOrientationLock(event: Event): Promise<void> {
+  const select = event.target as HTMLSelectElement;
+  const next = select.value as import('./lib/types').ScreenOrientationLock;
+  const previous = controllerOrientationLock.value;
+  controllerGyroMessage.value = '';
+  try {
+    await api.setScreenOrientationLock?.(next);
+    controllerOrientationLock.value = next;
+  } catch (error) {
+    select.value = previous;
+    controllerGyroMessage.value = normalizeError(error);
+  }
+}
+async function calibrateControllerGyro(): Promise<void> {
+  if (!api.calibrateGamepadGyro) return;
+  controllerGyroMessage.value = '';
+  try {
+    await api.calibrateGamepadGyro();
+    controllerGyroMessage.value = '已重置陀螺仪零偏。';
+  } catch (error) {
+    controllerGyroMessage.value = normalizeError(error);
+  }
+}
 const gamepadFullscreenRequested = ref(false);
 async function enterGamepadFullscreen(): Promise<boolean> {
   try {
     quickActions.value = await api.getQuickActions();
     gamepad.value = await api.getGamepadState();
+    if (hubSurface.value === 'gamepad') return true;
     if (!androidTouchControllerActive.value || gamepad.value?.androidInput.status !== 'connected') {
       androidControllerModeMessage.value = '请先启动触控手柄并连接 Windows 接收器；仅体感模式不需要触控界面。';
       await navigate('controller');
       return false;
     }
+    gamepadPeer.value = controllerUse.value?.peerNodeId ?? workflowPeer.value ?? '';
     gamepadFullscreenRequested.value = true;
     await navigate('controller');
     return true;
@@ -293,35 +308,23 @@ function saveTouchpadHapticStrength(): void {
   touchpadHapticMessage.value = strength === 0 ? "触控板震动已关闭。" : "触控板震动强度已保存。";
 }
 watch(() => touchpad.value?.status, (status, previous) => {
-  if (androidNode.value && status === "active" && previous !== "active") void navigate("touchpad");
+  if (androidNode.value && status === "active" && previous !== "active" && !hubSurface.value) void navigate("touchpad");
 });
 const androidAudio = ref<UiAndroidAudioState | null>(null);
 const androidCamera = ref<UiAndroidCameraSettings | null>(null);
 const cameraSettingsBusy = ref(false);
-const gamepadDsuPort = ref(26760);
-const gamepadDsuMode = ref<DsuProjectionMode>("motion_only");
-const gamepadDsuBusy = ref(false);
-const gamepadAndroidPort = ref(31580);
 const preferredPeerHost = ref(initialPreferredPeerHost);
 const lastSavedPreferredPeerHost = ref(initialPreferredPeerHost);
 const connectionProfileMessage = ref(initialConnectionProfileMessage);
-const discoveryInterfaceIpv4 = ref(initialDiscoveryInterfaceIpv4);
-const discoveryInterfaces = ref<import("./lib/types").UiDiscoveryInterface[]>([]);
-const interfaceBusy = ref(false);
-const interfaceMessage = ref("");
-const discoveryBusy = ref(false);
-const discoveryMessage = ref("");
 const discoveryCandidates = ref<import("./lib/types").UiDiscoveryCandidate[]>([]);
 const discoveryCandidatesError = ref("");
 const peerConnectionBusy = ref<string | null>(null);
-const autoConnectPaired = ref(initialAutoConnectPaired);
+const autoConnectPaired = ref(true);
 const autoConnectionMessage = ref("");
-const pairingTargetNodeId = ref("");
-const pairingTargetName = ref("");
-const pairingBusy = ref(false);
+const connectionAttention = ref(new Map<string, string>());
+const connectionFailures = ref(new Map<string, string>());
+const previouslyConnectedPeers = reactive(new Set<string>());
 const pairingMessage = ref("");
-const renewExistingPair = ref(false);
-const renewPairAcknowledged = ref(false);
 const backgroundWaitingEnabled = ref(false);
 const backgroundWaitingBusy = ref(false);
 const backgroundWaitingMessage = ref("");
@@ -330,13 +333,10 @@ const manualControlHost = ref(initialPreferredPeerHost);
 const manualControlPort = ref(0);
 const manualControlBusy = ref(false);
 const manualControlMessage = ref("");
-const pairedListenerHost = ref(initialDiscoveryInterfaceIpv4);
-const pairedListenerPort = ref(43193);
-const pairedListenerBusy = ref(false);
 const pairedListenerActive = ref(false);
-const pairedListenerNodeId = ref("");
 const pairedListenerMessage = ref("");
-const androidDialPending = ref(false);
+const pendingAndroidDials = reactive(new Map<string, TrustedEndpointHint>());
+const androidDialPending = computed(() => pendingAndroidDials.has(manualControlNodeId.value));
 const pairedPeers = ref<import("./lib/types").UiPairedPeer[]>([]);
 const pairedPeersError = ref("");
 const credentialCheckBusy = ref(false);
@@ -349,17 +349,16 @@ const automaticConnectionSummary = computed(() => automaticConnectionStatus({
   connected: (snapshot.value?.controlPlane?.authenticatedConnectionCount ?? 0) > 0,
   paired: activePairedPeers.value.length > 0,
   hasEndpoint: trustedEndpointHints.value.some(hint => activePairedPeers.value.some(peer => peer.nodeId === hint.nodeId)),
-  hasInterface: Boolean(discoveryInterfaceIpv4.value),
+  hasInterface: controlPlane.value?.discoveryState === "listening",
 }));
-const manuallyDisconnectedPeerIds = new Set<string>();
-const automaticAttemptAt = new Map<string, number>();
-const gamepadAndroidHost = ref(initialPreferredPeerHost);
-const gamepadAndroidToken = ref("");
-const gamepadAndroidBusy = ref(false);
-const gamepadWindowsBusy = ref(false);
-const gamepadWindowsKind = ref<WindowsControllerKind>("dualshock4");
+const manuallyDisconnectedPeerIds = reactive(new Set<string>());
+const frequentDeviceEndpoints = computed(() => new Set(activePairedPeers.value.filter(peer =>
+  trustedEndpointHints.value.some(hint => hint.nodeId === peer.nodeId)
+  || discoveryCandidates.value.some(candidate => candidate.nodeId === peer.nodeId && candidate.pairingState === 'paired'),
+).map(peer => peer.nodeId)));
+const frequentDeviceBusyPeer = computed(() => peerConnectionBusy.value);
+const frequentDeviceBusy = computed(() => Boolean(frequentDeviceBusyPeer.value || manualControlBusy.value));
 const quickActions = ref<UiQuickAction[]>([]);
-const audioEndpoints = ref<UiAudioEndpointCatalog | null>(null);
 const busyActionId = ref<string | null>(null);
 const busyCapabilityId = ref<string | null>(null);
 const remoteUseBusy = ref(false);
@@ -406,7 +405,6 @@ const catalogRefreshing = ref(false);
 const catalogUpdatedAt = ref<Date | null>(null);
 let livePoll: ReturnType<typeof setInterval> | null = null;
 let catalogPoll: ReturnType<typeof setInterval> | null = null;
-let autoReconnectPoll: ReturnType<typeof setInterval> | null = null;
 let controllerPoll: ReturnType<typeof setInterval> | null = null;
 let lastControllerRefresh = 0;
 function refreshControllerLifecycle(force = false): void {
@@ -426,42 +424,136 @@ function controllerWindowResumed(event: Event): void {
 
 const localNode = computed(() => snapshot.value?.nodes.find((node) => node.local));
 const recentEvents = computed(() => [...(snapshot.value?.events ?? [])].reverse());
-const liveImuRunning = computed(() => liveImu.value?.status === "connecting" || liveImu.value?.status === "active");
-const liveImuTone = computed(() => liveImu.value?.status === "active" ? "success" : ["failed", "offline"].includes(liveImu.value?.status ?? "") ? "danger" : "warning");
-const quickActionRouteIds = computed(() => new Set(quickActions.value.flatMap((action) => action.routeId ? [action.routeId] : [])));
-const ordinaryQuickRoutes = computed(() => (snapshot.value?.routes ?? []).filter((route) => !quickActionRouteIds.value.has(route.id)));
 const localCapabilities = computed(() => (snapshot.value?.capabilities ?? []).filter((capability) => capability.local));
 const peerCapabilities = computed(() => (snapshot.value?.capabilities ?? []).filter((capability) => !capability.local));
 const androidNode = computed(() => snapshot.value?.backendMode === "android_node");
+const mode = computed(() => snapshot.value ? workspaceMode(snapshot.value.backendMode) : undefined);
+const hubSurface = ref<AndroidDeskSurface>();
+const cameraPeer = ref<MeshDevice>();
+const hubSurfaceHeading = ref<HTMLElement>();
+const deskPeers = computed(() => snapshot.value ? meshDevices(snapshot.value, activePairedPeers.value, meshStatus.value) : []);
+const meshOperationBusy = ref(false);
+const meshMessage = ref('');
+async function launchSurface(surface: AndroidDeskSurface, peer?: MeshDevice) {
+  errorMessage.value = '';
+  if (!peer) return;
+  if (surface === 'display') return; // Native OfficeDisplaySession owns its dialog.
+  cameraPeer.value = peer;
+  hubSurface.value = surface;
+  if (surface === 'gamepad') {
+    gamepadPeer.value = peer.id;
+    controllerUseError.value = '';
+    await Promise.all([refreshGamepad(), refreshControllerUse()]);
+  }
+  await nextTick();
+  hubSurfaceHeading.value?.focus();
+}
+async function closeSurface() {
+  const surface = hubSurface.value;
+  hubSurface.value = undefined;
+  try {
+    if (surface === 'touchpad') await api.stopTouchpadUse?.();
+  } catch (error) { meshMessage.value = normalizeError(error); }
+  cameraPeer.value = undefined;
+  await focusPage();
+}
+async function changeSurfaceRoute(nextMode?: ControllerUseMode) {
+  if (surfaceChanging.value || controllerUseBusy.value) return;
+  const observed = surfaceController.value;
+  if (nextMode && observed?.mode === nextMode && !['idle','failed'].includes(observed.status)) return;
+  const peer = gamepadPeer.value;
+  surfaceChanging.value = true;
+  controllerRevision++;
+  controllerFullscreenPending = false;
+  controllerUseError.value = '';
+  try {
+    const current = await api.getControllerUse();
+    const running = current && !['idle', 'failed'].includes(current.status);
+    if (running && current.peerNodeId === peer && nextMode === current.mode) return;
+    if (nextMode && running && current.peerNodeId !== peer) throw Error('手柄正在另一台设备上使用');
+    suspendSurfaceInput.value = true;
+    if (running && current.peerNodeId === peer) {
+      if (gamepad.value?.androidInput.status === 'connected') updateGamepad({kind: 'reset'});
+      await gamepadUpdates;
+      await api.stopControllerUse();
+      controllerUse.value = null;
+    }
+    if (nextMode) {
+      if (!peer) throw Error('请先在设备中枢选择电脑');
+      await api.startControllerUse(peer, nextMode);
+    } else {
+      gamepadFullscreenRequested.value = false;
+      hubSurface.value = undefined;
+      cameraPeer.value = undefined;
+      gamepadPeer.value = '';
+      await navigate('remote');
+    }
+  } catch (error) {
+    controllerUseError.value = normalizeError(error);
+  } finally {
+    try { controllerUse.value = await api.getControllerUse(); }
+    catch (error) { controllerUseError.value ||= normalizeError(error); }
+    controllerRevision++;
+    suspendSurfaceInput.value = false;
+    surfaceChanging.value = false;
+  }
+}
+async function meshConnection(nodeId: string, online: boolean) {
+  if (meshOperationBusy.value) return;
+  meshOperationBusy.value = true;
+  meshMessage.value = '';
+  try {
+    if (online) await api.disconnectPeer(nodeId);
+    else await api.connectPeerNow?.(nodeId);
+    await refreshCatalog();
+  } catch (error) { meshMessage.value = normalizeError(error); }
+  finally { meshOperationBusy.value = false; }
+}
+async function meshTrust(nodeId: string, trusted: boolean) {
+  if (!meshStatus.value || meshOperationBusy.value) return;
+  meshOperationBusy.value = true;
+  meshMessage.value = '';
+  try { await api.setPeerTrustedPersonal?.(nodeId, meshStatus.value.revision, trusted); }
+  catch (error) { meshMessage.value = normalizeError(error); }
+  finally {
+    await refreshPairedPeers();
+    meshOperationBusy.value = false;
+  }
+}
 const gamepadImmersive = computed(() => androidNode.value && view.value === 'controller'
   && gamepadFullscreenRequested.value && gamepad.value !== null);
-watch(gamepadImmersive, active => { void api.setGamepadImmersive(active); });
 const touchpadImmersive = computed(() => androidNode.value
-  && view.value === "touchpad"
+  && (view.value === "touchpad" || hubSurface.value === 'touchpad')
   && touchpad.value?.status === "active");
-watch(touchpadImmersive, (active) => {
-  window.CapyIOAndroid?.setTouchpadImmersive?.(active);
-}, { immediate: true });
+const immersiveSurfaceActive = computed(() => touchpadImmersive.value
+  || gamepadImmersive.value
+  || hubSurface.value === 'touchpad'
+  || hubSurface.value === 'gamepad');
+watch(touchpadImmersive, active => api.setTouchpadSurfaceVisible?.(active));
+watch(() => gamepadImmersive.value || touchpadImmersive.value || !!hubSurface.value, active => {
+  if (androidNode.value) void api.setGamepadImmersive(active);
+});
 const realLocalCapabilities = computed(() => localCapabilities.value.filter((capability) => !capability.simulated));
 const primaryLocalCapabilities = computed(() => primaryHardwareResources(realLocalCapabilities.value));
 const controllerLocalOptions = computed(() => realLocalCapabilities.value.filter(c =>
   ['imu', 'haptics'].includes(c.capabilityClass) && c.selectableForSharing));
 const realPeerGroups = computed(() => peerResourceGroups(snapshot.value?.nodes ?? [], snapshot.value?.capabilities ?? []));
+const selectedWindowsAudioDirection = computed(() => !androidNode.value && !selectedCatalogCapability.value?.local && ['microphone','speaker'].includes(selectedCatalogCapability.value?.capabilityClass ?? '') ? selectedCatalogCapability.value!.capabilityClass as 'microphone' | 'speaker' : null);
+const selectedAndroidEntry = computed(() => androidNode.value ? androidResourceEntry(selectedCatalogCapability.value ?? null) : null);
 const controlPlane = computed(() => snapshot.value?.controlPlane ?? null);
 const discoveryStatus = computed(() => controlPlane.value?.discoveryState === "listening" && androidNode.value
   ? "正在广播本机节点"
   : ({ not_started: "未启动监听", listening: "正在监听", simulated: "模拟" })[controlPlane.value?.discoveryState ?? "not_started"]);
-const pairingStatus = computed(() => ({ not_configured: "未配置凭据存储", ready: "已就绪", failed: "存储不可用", simulated: "模拟" })[controlPlane.value?.pairingState ?? "not_configured"]);
+const pairingStatus = computed(() => ({ IdentityUnavailable: "本机硬件密钥不可用", RePairRequired: "旧版配对需要重新确认", not_configured: "未配置凭据存储", ready: "已就绪", failed: "存储不可用", simulated: "模拟" })[controlPlane.value?.pairingState ?? "not_configured"]);
 const transportStatus = computed(() => ({ not_connected: "没有认证连接", connected: "已有认证连接", simulated: "模拟" })[controlPlane.value?.transportState ?? "not_connected"]);
 const catalogExchangeStatus = computed(() => ({ not_connected: "未交换目录", active: "正在交换目录", simulated: "模拟" })[controlPlane.value?.catalogExchangeState ?? "not_connected"]);
 const connectedPeerIds = computed(() => new Set((snapshot.value?.nodes ?? []).filter(node => !node.local && node.online).map(node => node.id)));
+const synchronizedPairedPeerIds = computed(() => controlPlane.value?.simulated === false
+  && controlPlane.value.authenticatedConnectionCount > 0 && controlPlane.value.catalogExchangeState === 'active'
+  ? new Set(activePairedPeers.value.filter(peer => connectedPeerIds.value.has(peer.nodeId)).map(peer => peer.nodeId))
+  : new Set<string>());
 const activeRemoteCapabilities = computed(() => {
-  const activeIds = new Set<string>();
-  for (const route of snapshot.value?.routes ?? []) {
-    if (route.active && route.sourceCapabilityId) activeIds.add(route.sourceCapabilityId);
-    if (route.active && route.sinkCapabilityId) activeIds.add(route.sinkCapabilityId);
-  }
-  return (snapshot.value?.capabilities ?? []).filter(capability => !capability.local && activeIds.has(capability.id));
+  return (snapshot.value?.capabilities ?? []).filter(cap => !cap.local && snapshot.value?.routes.some(route => route.active && routeHasCapability(route, cap)));
 });
 const localBindings = computed(() => localResourceBindings(localNode.value?.id ?? null, realLocalCapabilities.value, quickActions.value));
 const visibleActions = computed(() => {
@@ -479,93 +571,93 @@ function openAndroidNativeDiagnostics(): void {
   }
 }
 
-async function createPairingInvitation(): Promise<void> {
-  if (pairingBusy.value) return;
-  if (renewExistingPair.value && !renewPairAcknowledged.value) {
-    pairingMessage.value = "更新现有配对前，请先确认中断说明。";
-    return;
-  }
-  pairingBusy.value = true;
-  pairingMessage.value = "";
-  try {
-    const path = await api.createPairingInvitation(pairingTargetNodeId.value.trim(), pairingTargetName.value.trim(), renewExistingPair.value);
-    pairingMessage.value = `${renewExistingPair.value ? '旧配对已更新；两端控制连接会暂时中断。' : ''}邀请已保存到 ${path}。把该文件发送到目标 Android 设备并在 CapyIO 设置中导入；导入后删除文件。`;
-    await refreshPairedPeers();
-    await refreshSnapshot();
-  } catch (error) { pairingMessage.value = normalizeError(error); }
-  finally { pairingBusy.value = false; }
+function recordConnectionFailure(nodeId: string, error: unknown): string {
+  const reason = controlConnectionError(error);
+  connectionFailures.value.set(nodeId, reason);
+  if (requiresConnectionAttention(error)) connectionAttention.value.set(nodeId, reason);
+  return reason;
 }
 
-async function importPairingInvitation(): Promise<void> {
-  pairingMessage.value = "";
-  try {
-    await api.importPairingInvitation();
-    pairingMessage.value = "请选择 Windows 生成的 .cpi 邀请文件。";
-  } catch (error) { pairingMessage.value = normalizeError(error); }
+function recordConnectedEndpoint(endpoint: TrustedEndpointHint): void {
+  saveAuthenticatedEndpointHint(endpoint);
+  manuallyDisconnectedPeerIds.delete(endpoint.nodeId);
+  connectionAttention.value.delete(endpoint.nodeId);
+  connectionFailures.value.delete(endpoint.nodeId);
 }
 
 async function connectManualControlEndpoint(): Promise<void> {
-  if (manualControlBusy.value || peerConnectionBusy.value) return;
+  const endpoint = {
+    nodeId: manualControlNodeId.value.trim(),
+    host: manualControlHost.value.trim(),
+    port: manualControlPort.value,
+  };
+  await dialManualEndpoint(endpoint);
+}
+
+async function dialManualEndpoint(endpoint: TrustedEndpointHint): Promise<void> {
+  if (frequentDeviceBusy.value || pendingAndroidDials.has(endpoint.nodeId) || !activePairedPeers.value.some(peer => peer.nodeId === endpoint.nodeId)) return;
   manualControlBusy.value = true;
+  peerConnectionBusy.value = endpoint.nodeId;
   manualControlMessage.value = "正在验证设备身份并交换资源目录…";
   try {
-    await api.connectPairedPeerAt(
-      manualControlNodeId.value.trim(),
-      manualControlHost.value.trim(),
-      manualControlPort.value,
-    );
+    await api.connectPairedPeerAt(endpoint.nodeId, endpoint.host, endpoint.port);
     if (androidNode.value) {
-      androidDialPending.value = true;
-      manualControlMessage.value = "已提交连接请求，正在后台校验配对证书并同步资源；请等待连接状态更新。";
+      pendingAndroidDials.set(endpoint.nodeId, endpoint);
+      manualControlMessage.value = "已提交连接请求，正在后台校验配对证书并同步资源。";
       return;
     }
-    saveAuthenticatedEndpointHint({ nodeId: manualControlNodeId.value.trim(), host: manualControlHost.value.trim(), port: manualControlPort.value });
-    manuallyDisconnectedPeerIds.delete(manualControlNodeId.value.trim());
+    recordConnectedEndpoint(endpoint);
     snapshot.value = await api.getSnapshot();
-    manualControlMessage.value = "已认证连接并同步资源目录。可打开远程资源查看；这不代表触控板数据通道已启动。";
-  } catch (error) { manualControlMessage.value = controlConnectionError(error); }
-  finally { manualControlBusy.value = false; }
-}
-
-async function startPairedListener(): Promise<void> {
-  if (pairedListenerBusy.value || manualControlBusy.value || peerConnectionBusy.value || !manualControlNodeId.value) return;
-  if (connectedPeerIds.value.has(manualControlNodeId.value)) {
-    pairedListenerMessage.value = "该设备已有认证连接。请先断开现有连接，再让它从平板端主动连接。";
-    return;
+    manualControlMessage.value = "已认证连接并同步资源目录。";
+  } catch (error) { manualControlMessage.value = recordConnectionFailure(endpoint.nodeId, error); }
+  finally {
+    manualControlBusy.value = false;
+    peerConnectionBusy.value = null;
   }
-  pairedListenerBusy.value = true;
-  pairedListenerMessage.value = "正在为指定已配对设备开启认证监听…";
-  try {
-    const port = await api.startPairedListener(manualControlNodeId.value, pairedListenerHost.value.trim(), pairedListenerPort.value);
-    pairedListenerActive.value = true;
-    pairedListenerNodeId.value = manualControlNodeId.value;
-    pairedListenerMessage.value = `正在 ${pairedListenerHost.value}:${port} 等待 ${manualControlNodeId.value}；平板可用此地址主动连接。证书与节点身份仍会校验。`;
-  } catch (error) { pairedListenerMessage.value = normalizeError(error); }
-  finally { pairedListenerBusy.value = false; }
 }
 
-async function stopPairedListener(): Promise<void> {
-  if (pairedListenerBusy.value) return;
-  pairedListenerBusy.value = true;
+let enrollmentNeedsHandoff = true;
+let enrollmentHandoffBusy = false;
+const handledEnrollments = new Set<string>();
+function enrollmentProgress(status: import("./lib/types").UiEnrollmentStatus): void {
+  enrollmentNeedsHandoff = !['idle', 'failed', 'cancelled', 'unavailable', 'recovery_pending'].includes(status.phase);
+}
+async function refreshEnrollmentHandoff(): Promise<void> {
+  if (!enrollmentNeedsHandoff || enrollmentHandoffBusy || document.hidden
+    || touchpadImmersive.value || gamepadImmersive.value) return;
   try {
-    await api.stopPairedListener();
-    pairedListenerActive.value = false;
-    pairedListenerNodeId.value = "";
-    pairedListenerMessage.value = "已停止入站认证监听；现有连接不会被强制断开。";
-  } catch (error) { pairedListenerMessage.value = normalizeError(error); }
-  finally { pairedListenerBusy.value = false; }
+    const status = await api.getEnrollmentStatus();
+    enrollmentProgress(status);
+    if (status.phase === 'complete' || status.phase === 'recovered') await completeFilelessPairing(status);
+  } catch { /* Pairing errors remain visible in the settings panel. */ }
+}
+async function completeFilelessPairing(status: import("./lib/types").UiEnrollmentStatus): Promise<void> {
+  if (!['complete', 'recovered'].includes(status.phase)) return;
+  const key = `${status.phase}:${status.peerNodeId}:${status.peerControlHost}:${status.peerControlPort}`;
+  if (handledEnrollments.has(key)) { enrollmentNeedsHandoff = false; return; }
+  // Keep the completion pending while another connection action owns the form.
+  if (enrollmentHandoffBusy || manualControlBusy.value || peerConnectionBusy.value) return;
+  enrollmentHandoffBusy = true;
+  try {
+  await refreshPairedPeers();
+  handledEnrollments.add(key);
+  enrollmentNeedsHandoff = false;
+  if (status.phase !== "complete" || !status.peerNodeId || !status.peerControlHost || !status.peerControlPort) return;
+  if (connectedPeerIds.value.has(status.peerNodeId)) return;
+  manualControlNodeId.value = status.peerNodeId;
+  manualControlHost.value = status.peerControlHost;
+  manualControlPort.value = status.peerControlPort;
+  manualControlMessage.value = "配对已完成，已填入对方实际控制地址。";
+  } finally { enrollmentHandoffBusy = false; }
 }
 
 async function refreshPairedListenerStatus(): Promise<void> {
-  if (snapshot.value?.backendMode !== "tauri_demo") return;
+  if (snapshot.value?.backendMode !== "node_runtime") return;
   try {
     const status = await api.getPairedListenerStatus();
     pairedListenerActive.value = status !== null;
-    pairedListenerNodeId.value = status?.nodeId ?? "";
     if (status) {
-      pairedListenerHost.value = status.bindHost;
-      pairedListenerPort.value = status.port;
-      if (!pairedListenerMessage.value) pairedListenerMessage.value = `正在 ${status.bindHost}:${status.port} 等待已配对设备 ${status.nodeId}。`;
+      pairedListenerMessage.value = `后台节点正在端口 ${status.port} 接受已配对设备连接。`;
     }
   } catch (error) { pairedListenerMessage.value = normalizeError(error); }
 }
@@ -585,7 +677,15 @@ function saveAuthenticatedEndpointHint(endpoint: TrustedEndpointHint): void {
 async function refreshPairedPeers(): Promise<void> {
   try {
     pairedPeers.value = await api.getPairedPeers();
+    if (api.getMeshStatus) meshStatus.value = await api.getMeshStatus();
     pairedPeersError.value = "";
+    const validIds = new Set(activePairedPeers.value.map(peer => peer.nodeId));
+    for (const nodeId of pendingAndroidDials.keys()) if (!validIds.has(nodeId)) pendingAndroidDials.delete(nodeId);
+    for (const records of [connectionFailures.value, connectionAttention.value]) {
+      for (const nodeId of records.keys()) if (!validIds.has(nodeId)) records.delete(nodeId);
+    }
+    for (const nodeId of manuallyDisconnectedPeerIds) if (!validIds.has(nodeId)) manuallyDisconnectedPeerIds.delete(nodeId);
+    for (const nodeId of previouslyConnectedPeers) if (!validIds.has(nodeId)) previouslyConnectedPeers.delete(nodeId);
     const retained = retainActivelyPairedEndpoints(trustedEndpointHints.value, pairedPeers.value);
     if (retained.length !== trustedEndpointHints.value.length) {
       trustedEndpointHints.value = retained;
@@ -596,6 +696,7 @@ async function refreshPairedPeers(): Promise<void> {
       useDiscoveredEndpoint();
     }
   } catch (error) {
+    meshStatus.value = undefined;
     pairedPeers.value = [];
     manualControlNodeId.value = "";
     pairedPeersError.value = normalizeError(error);
@@ -604,24 +705,16 @@ async function refreshPairedPeers(): Promise<void> {
 
 async function checkCurrentPairedCredential(): Promise<void> {
   if (!manualControlNodeId.value || credentialCheckBusy.value) return;
+  const checkedNodeId = manualControlNodeId.value;
   credentialCheckBusy.value = true;
   credentialCheckMessage.value = "正在检查当前 Windows 账号是否能读取该配对凭据…";
   try {
-    await api.checkPairedCredential(manualControlNodeId.value);
-    credentialCheckMessage.value = "当前进程可以读取该设备的配对凭据；连接仍需对端证书匹配。";
-  } catch (error) { credentialCheckMessage.value = normalizeError(error); }
+    await api.checkPairedCredential(checkedNodeId);
+    if (manualControlNodeId.value === checkedNodeId) credentialCheckMessage.value = "当前进程可以读取该设备的配对凭据；连接仍需对端证书匹配。";
+  } catch (error) {
+    if (manualControlNodeId.value === checkedNodeId) credentialCheckMessage.value = normalizeError(error);
+  }
   finally { credentialCheckBusy.value = false; }
-}
-
-function preparePairRenewal(): void {
-  const peer = activePairedPeers.value.find(item => item.nodeId === manualControlNodeId.value);
-  if (!peer) return;
-  pairingTargetNodeId.value = peer.nodeId;
-  pairingTargetName.value = peer.displayName;
-  renewExistingPair.value = true;
-  renewPairAcknowledged.value = false;
-  pairingMessage.value = "已填入所选设备；确认中断说明后才能生成更新邀请。";
-  document.getElementById("pairing-title")?.scrollIntoView({ behavior: "smooth" });
 }
 
 async function refreshBackgroundWaiting(): Promise<void> {
@@ -650,6 +743,8 @@ async function toggleBackgroundWaiting(): Promise<void> {
 }
 
 function useDiscoveredEndpoint(): void {
+  credentialCheckMessage.value = "";
+  manualControlMessage.value = "";
   const candidate = discoveryCandidates.value.find(item => item.nodeId === manualControlNodeId.value && item.pairingState === "paired");
   const cached = trustedEndpointHints.value.find(item => item.nodeId === manualControlNodeId.value);
   if (candidate || cached) {
@@ -661,81 +756,49 @@ function useDiscoveredEndpoint(): void {
   }
 }
 
-async function startDiscoveryListener(): Promise<void> {
-  if (discoveryBusy.value || interfaceBusy.value) return;
-  discoveryBusy.value = true;
-  discoveryMessage.value = "";
-  try {
-    snapshot.value = await api.startDiscovery(discoveryInterfaceIpv4.value.trim());
-    discoveryMessage.value = "发现监听已启动；候选节点仍需完成配对和认证。";
-  } catch (error) { discoveryMessage.value = normalizeError(error); }
-  finally { discoveryBusy.value = false; }
-}
-
-async function stopDiscoveryListener(): Promise<void> {
-  discoveryBusy.value = true;
-  discoveryMessage.value = "";
-  try {
-    snapshot.value = await api.stopDiscovery();
-    discoveryMessage.value = "发现监听已停止。";
-  } catch (error) { discoveryMessage.value = normalizeError(error); }
-  finally { discoveryBusy.value = false; }
-}
-
-async function refreshDiscoveryInterfaces(): Promise<void> {
-  if (interfaceBusy.value || discoveryBusy.value || controlPlane.value?.discoveryState === "listening") return;
-  interfaceBusy.value = true;
-  interfaceMessage.value = "正在读取本机网卡…";
-  try {
-    discoveryInterfaces.value = await api.getDiscoveryInterfaces();
-    discoveryInterfaceIpv4.value = selectDiscoveryInterface(discoveryInterfaces.value, discoveryInterfaceIpv4.value);
-    if (!pairedListenerHost.value && discoveryInterfaceIpv4.value) pairedListenerHost.value = discoveryInterfaceIpv4.value;
-    saveDiscoveryInterfacePreference();
-    interfaceMessage.value = discoveryInterfaces.value.length === 0 ? "未找到可用 IPv4 网卡，请连接网络后刷新。"
-      : discoveryInterfaceIpv4.value ? "已选本机地址；启动发现不会自动配对或开启硬件。"
-        : "检测到多个本机地址，请选择与另一台设备相通的网络。";
-  } catch (error) {
-    discoveryInterfaces.value = [];
-    discoveryInterfaceIpv4.value = "";
-    interfaceMessage.value = normalizeError(error);
-  } finally { interfaceBusy.value = false; }
-}
-
-function saveDiscoveryInterfacePreference(): void {
-  try {
-    if (discoveryInterfaceIpv4.value) window.localStorage.setItem(DISCOVERY_INTERFACE_STORAGE_KEY, discoveryInterfaceIpv4.value);
-    else window.localStorage.removeItem(DISCOVERY_INTERFACE_STORAGE_KEY);
-  } catch { /* The selected native inventory item still applies for this session. */ }
-}
-
-function chooseDiscoveryInterface(): void {
-  saveDiscoveryInterfacePreference();
-  if (autoConnectPaired.value && discoveryInterfaceIpv4.value && controlPlane.value?.discoveryState !== "listening") {
-    void startDiscoveryListener();
+async function inspectAttentionPeer(nodeId: string): Promise<void> {
+  if (!activePairedPeers.value.some(peer => peer.nodeId === nodeId)) {
+    autoConnectionMessage.value = "该设备已不在有效配对列表中，请先刷新已配对设备。";
+    return;
   }
+  manualControlNodeId.value = nodeId;
+  useDiscoveredEndpoint();
+  await navigate("settings");
+  const addressField = document.getElementById(androidNode.value ? "android-control-host" : "paired-control-host");
+  const panel = addressField?.closest("details");
+  if (panel) panel.open = true;
+  addressField?.focus();
 }
 
 watch([view, () => snapshot.value?.backendMode], () => {
-  if (view.value === "settings" && snapshot.value?.backendMode === "tauri_demo") {
-    void refreshDiscoveryInterfaces();
+  if (view.value === "settings" && snapshot.value?.backendMode === "node_runtime") {
     void refreshPairedPeers();
+  }
+  if (view.value === "controller" && androidNode.value) {
+    void loadControllerOrientationLock();
   }
 });
 
 async function load(): Promise<void> {
+  if (loading.value && snapshot.value) return;
   loading.value = true;
   errorMessage.value = "";
+  initializationProblems.value = [];
   try {
-    const [nextSnapshot, nextLiveImu, nextGamepad, nextTouchpad, nextAndroidAudio, nextAndroidCamera, nextQuickActions, nextAudioEndpoints] = await Promise.all([api.getSnapshot(), api.getLiveImu(), api.getGamepadState(), api.getTouchpadState(), api.getAndroidAudioState(), api.getAndroidCameraSettings(), api.getQuickActions(), api.getAudioEndpoints()]);
-    snapshot.value = nextSnapshot;
+    snapshot.value = await api.getSnapshot();
     catalogUpdatedAt.value = new Date();
-    liveImu.value = nextLiveImu;
-    gamepad.value = nextGamepad;
-    touchpad.value = nextTouchpad;
-    androidAudio.value = nextAndroidAudio;
-    androidCamera.value = nextAndroidCamera;
-    quickActions.value = nextQuickActions;
-    audioEndpoints.value = nextAudioEndpoints;
+    void loadControllerOrientationLock();
+    // Optional capability queries must not prevent the device catalog from opening.
+    const requests = [
+      { label: '手柄状态', read: async () => { gamepad.value = await api.getGamepadState(); } },
+      { label: '触控板状态', read: async () => { touchpad.value = await api.getTouchpadState(); } },
+      { label: '本机音频状态', read: async () => { androidAudio.value = await api.getAndroidAudioState(); } },
+      { label: '本机相机设置', read: async () => { androidCamera.value = await api.getAndroidCameraSettings(); } },
+      { label: '资源操作入口', read: async () => { quickActions.value = await api.getQuickActions(); } },
+    ];
+    const results = await Promise.allSettled(requests.map(request => request.read()));
+    initializationProblems.value = results.flatMap((result, index) => result.status === 'rejected'
+      ? [{ label: requests[index].label, detail: normalizeError(result.reason) }] : []);
   }
   catch (error) { errorMessage.value = normalizeError(error); }
   finally { loading.value = false; }
@@ -750,80 +813,81 @@ async function refreshCatalog(): Promise<void> {
     await refreshDiscoveryCandidates();
     snapshot.value = await api.getSnapshot();
     await refreshPairedListenerStatus();
-    if (androidNode.value && androidDialPending.value) {
-      if ((snapshot.value.controlPlane?.authenticatedConnectionCount ?? 0) > 0) {
-        androidDialPending.value = false;
-        manualControlMessage.value = "已认证连接并同步资源目录。";
+    for (const [nodeId, endpoint] of pendingAndroidDials) {
+      if (synchronizedPairedPeerIds.value.has(nodeId)) {
+        recordConnectedEndpoint(endpoint);
+        pendingAndroidDials.delete(nodeId);
+        if (manualControlNodeId.value === nodeId) manualControlMessage.value = "已认证连接并同步资源目录。";
       } else {
-        const failure = await api.getControlConnectionFailure();
+        const failure = meshStatus.value?.peers.find(peer => peer.nodeId === nodeId)?.error;
         if (failure) {
-          androidDialPending.value = false;
-          manualControlMessage.value = `连接失败：${failure}`;
+          pendingAndroidDials.delete(nodeId);
+          const reason = recordConnectionFailure(nodeId, failure);
+          if (manualControlNodeId.value === nodeId) manualControlMessage.value = reason;
         }
       }
     }
+    for (const nodeId of synchronizedPairedPeerIds.value) {
+      previouslyConnectedPeers.add(nodeId);
+      connectionFailures.value.delete(nodeId);
+      connectionAttention.value.delete(nodeId);
+    }
     catalogUpdatedAt.value = new Date();
     await refreshBackgroundWaiting();
-    await maybeAutoConnectPairedCandidate();
   } catch (error) { errorMessage.value = normalizeError(error); }
   finally { catalogRefreshing.value = false; }
 }
 
-async function maybeAutoConnectPairedCandidate(): Promise<void> {
-  if (!autoConnectPaired.value || pairedListenerActive.value || snapshot.value?.backendMode !== "tauri_demo" || peerConnectionBusy.value || manualControlBusy.value) return;
-  const now = Date.now();
-  const candidate = selectAutomaticPairedCandidate(
-    discoveryCandidates.value,
-    connectedPeerIds.value,
-    manuallyDisconnectedPeerIds,
-    automaticAttemptAt,
-    now,
-  );
-  const cached = selectAutomaticTrustedEndpoint(trustedEndpointHints.value, activePairedPeers.value,
-    connectedPeerIds.value, manuallyDisconnectedPeerIds, automaticAttemptAt, now);
-  const targetNodeId = candidate?.nodeId ?? cached?.nodeId;
-  if (!targetNodeId) return;
-  automaticAttemptAt.set(targetNodeId, now);
-  peerConnectionBusy.value = targetNodeId;
-  autoConnectionMessage.value = "正在认证已配对设备并同步资源目录…";
+async function retryPairedPeer(nodeId: string): Promise<void> {
+  if (frequentDeviceBusy.value) return;
+  if (api.connectPeerNow) {
+    peerConnectionBusy.value = nodeId;
+    try { await api.connectPeerNow(nodeId); await refreshCatalog(); }
+    catch (error) { manualControlMessage.value = recordConnectionFailure(nodeId, error); }
+    finally { peerConnectionBusy.value = null; }
+    return;
+  }
+  const target = trustedEndpointHints.value.find(hint => hint.nodeId === nodeId);
+  if (!target) {
+    if (!synchronizedPairedPeerIds.value.has(nodeId)) await inspectAttentionPeer(nodeId);
+    return;
+  }
+  if (androidNode.value) {
+    await dialManualEndpoint(target);
+    return;
+  }
+
+}
+
+async function openPairedResources(nodeId: string): Promise<void> {
+  await navigate("remote");
+  const group = document.getElementById(`peer-${nodeId}-title`);
+  if (!group) return;
+  group.setAttribute("tabindex", "-1");
+  group.focus();
+}
+
+const meshStatus = ref<Awaited<ReturnType<NonNullable<typeof api.getMeshStatus>>>>();
+async function refreshNativeAutoConnect() {
+  if (!api.getAutoConnect) return;
   try {
-    if (candidate) {
-      try {
-        await api.connectDiscoveredPeer(candidate.nodeId);
-        saveAuthenticatedEndpointHint({ nodeId: candidate.nodeId, host: candidate.host, port: candidate.controlPort });
-      } catch (discoveryError) {
-        if (!cached || cached.nodeId !== candidate.nodeId || (cached.host === candidate.host && cached.port === candidate.controlPort)) throw discoveryError;
-        await api.connectPairedPeerAt(cached.nodeId, cached.host, cached.port);
-      }
-    } else if (cached) {
-      await api.connectPairedPeerAt(cached.nodeId, cached.host, cached.port);
-    }
-    snapshot.value = await api.getSnapshot();
-    catalogUpdatedAt.value = new Date();
-    autoConnectionMessage.value = "已自动连接已配对设备并同步资源目录。";
-  } catch (error) {
-    autoConnectionMessage.value = `自动连接暂未成功：${normalizeError(error)}；将在稍后重试。`;
-  } finally {
-    peerConnectionBusy.value = null;
-  }
+    autoConnectPaired.value = await api.getAutoConnect();
+    meshStatus.value = await api.getMeshStatus?.();
+  } catch (error) { autoConnectionMessage.value = normalizeError(error); }
 }
-
-async function initializeAutomaticControlConnection(): Promise<void> {
-  if (!autoConnectPaired.value || snapshot.value?.backendMode !== "tauri_demo") return;
-  await refreshDiscoveryInterfaces();
-  if (discoveryInterfaceIpv4.value && controlPlane.value?.discoveryState !== "listening") {
-    await startDiscoveryListener();
-  }
-  await refreshCatalog();
+async function updateAutoConnectPreference() {
+  try { await api.setAutoConnect?.(autoConnectPaired.value); }
+  catch (error) { autoConnectPaired.value = !autoConnectPaired.value; autoConnectionMessage.value = normalizeError(error); }
 }
-
-function updateAutoConnectPreference(): void {
-  try { window.localStorage.setItem(AUTO_CONNECT_STORAGE_KEY, String(autoConnectPaired.value)); }
-  catch { /* The in-memory preference still applies. */ }
-  autoConnectionMessage.value = autoConnectPaired.value
-    ? "已启用：应用会在可用网络上发现并连接已配对设备。"
-    : "已停用自动连接；发现监听可继续手动使用。";
-  if (autoConnectPaired.value) void initializeAutomaticControlConnection();
+async function resetPairing() {
+  try { await api.resetV2Pairing?.(); await refreshPairedPeers(); await refreshNativeAutoConnect(); }
+  catch (error) { pairingMessage.value = normalizeError(error); }
+}
+async function changePersonal(nodeId: string, event: Event) {
+  if (!meshStatus.value) return;
+  try { await api.setPeerTrustedPersonal?.(nodeId, meshStatus.value.revision, (event.target as HTMLInputElement).checked); }
+  catch (error) { pairingMessage.value = normalizeError(error); }
+  await refreshNativeAutoConnect();
 }
 
 async function refreshDiscoveryCandidates(): Promise<void> {
@@ -840,21 +904,23 @@ async function connectCandidate(nodeId: string): Promise<void> {
   if (peerConnectionBusy.value || manualControlBusy.value) return;
   peerConnectionBusy.value = nodeId;
   errorMessage.value = "";
-  manuallyDisconnectedPeerIds.delete(nodeId);
+  const candidate = discoveryCandidates.value.find(item => item.nodeId === nodeId && item.pairingState === "paired");
   try {
     await api.connectDiscoveredPeer(nodeId);
+    if (candidate) recordConnectedEndpoint({ nodeId, host: candidate.host, port: candidate.controlPort });
     await refreshCatalog();
-  } catch (error) { errorMessage.value = controlConnectionError(error); }
+  } catch (error) { errorMessage.value = recordConnectionFailure(nodeId, error); }
   finally { peerConnectionBusy.value = null; }
 }
 
 async function disconnectCandidate(nodeId: string): Promise<void> {
   if (peerConnectionBusy.value) return;
   peerConnectionBusy.value = nodeId;
-  manuallyDisconnectedPeerIds.add(nodeId);
   errorMessage.value = "";
   try {
     await api.disconnectPeer(nodeId);
+    manuallyDisconnectedPeerIds.add(nodeId);
+    connectionFailures.value.delete(nodeId);
     await refreshCatalog();
   } catch (error) { errorMessage.value = normalizeError(error); }
   finally { peerConnectionBusy.value = null; }
@@ -864,9 +930,10 @@ async function disconnectSelectedPairedPeer(): Promise<void> {
   const nodeId = manualControlNodeId.value;
   if (!nodeId || manualControlBusy.value || peerConnectionBusy.value || !connectedPeerIds.value.has(nodeId)) return;
   manualControlBusy.value = true;
-  manuallyDisconnectedPeerIds.add(nodeId);
   try {
     await api.disconnectPeer(nodeId);
+    manuallyDisconnectedPeerIds.add(nodeId);
+    connectionFailures.value.delete(nodeId);
     await refreshCatalog();
     manualControlMessage.value = "已断开认证连接。现在可以启动入站监听，让该设备主动连接本机。";
   } catch (error) {
@@ -874,24 +941,6 @@ async function disconnectSelectedPairedPeer(): Promise<void> {
   } finally {
     manualControlBusy.value = false;
   }
-}
-
-async function refreshAudioEndpoints(): Promise<void> {
-  errorMessage.value = "";
-  try { audioEndpoints.value = await api.getAudioEndpoints(); }
-  catch (error) { errorMessage.value = normalizeError(error); }
-}
-
-async function selectAudioEndpoint(action: UiQuickAction, selectionToken: string): Promise<void> {
-  busyActionId.value = action.id;
-  errorMessage.value = "";
-  try {
-    const updated = await api.selectAudioEndpoint(action.id, selectionToken);
-    quickActions.value = quickActions.value.map((item) => item.id === updated.id ? updated : item);
-    await refreshAudioEndpoints();
-  }
-  catch (error) { errorMessage.value = normalizeError(error); }
-  finally { busyActionId.value = null; }
 }
 
 async function refreshQuickActions(): Promise<void> {
@@ -911,17 +960,12 @@ async function invokeQuickAction(action: UiQuickAction, operation: QuickActionOp
   finally { busyActionId.value = null; }
 }
 
-async function refreshLiveImu(): Promise<void> {
-  try { liveImu.value = await api.getLiveImu(); }
-  catch (error) { errorMessage.value = normalizeError(error); }
-}
-
 let gamepadReading = false;
 async function refreshGamepad(): Promise<void> {
   if (gamepadReading) return;
   gamepadReading = true;
   try {
-    if (androidNode.value) gamepadMotion.value = await api.getGamepadMotionSettings();
+    if (androidNode.value && !gamepadMotionBusy.value) gamepadMotion.value = await api.getGamepadMotionSettings();
     if (androidNode.value && !hapticsBusy.value) hapticsSettings.value = await api.getHapticsSettings();
     gamepad.value = await api.getGamepadState();
   }
@@ -930,7 +974,16 @@ async function refreshGamepad(): Promise<void> {
 }
 
 async function refreshTouchpad(): Promise<void> {
-  try { touchpad.value = await api.getTouchpadState(); }
+  try {
+    const busySending = touchpadBusy.value || touchpadUpdateInFlight || pendingTouchpadUpdates.length > 0;
+    if (!touchpadImmersive.value || !busySending) {
+      touchpad.value = await api.getTouchpadState();
+    }
+    if (hubSurface.value === 'touchpad') {
+      const detail = await api.touchpadUseStatus?.() || (touchpad.value?.status === 'failed' ? 'Android 触控板输入启动失败' : '');
+      if (detail) { await closeSurface(); meshMessage.value = detail; }
+    }
+  }
   catch (error) { errorMessage.value = normalizeError(error); }
 }
 
@@ -979,30 +1032,6 @@ function describeAudio(capability: UiAndroidAudioCapability): string {
   return `${format.sampleRateHz} Hz · ${format.channelCount} ch · ${format.encoding} · ${format.framesPerBuffer} frames/buffer`;
 }
 
-async function startLiveImu(): Promise<void> {
-  liveImuBusy.value = true;
-  errorMessage.value = "";
-  try { liveImu.value = await api.startLiveImu(liveImuIp.value.trim(), liveImuPort.value); }
-  catch (error) { errorMessage.value = normalizeError(error); }
-  finally { liveImuBusy.value = false; }
-}
-
-async function stopLiveImu(): Promise<void> {
-  liveImuBusy.value = true;
-  errorMessage.value = "";
-  try { liveImu.value = await api.stopLiveImu(); }
-  catch (error) { errorMessage.value = normalizeError(error); }
-  finally { liveImuBusy.value = false; }
-}
-
-async function toggleRoute(route: UiRoute): Promise<void> {
-  busyRouteId.value = route.id;
-  errorMessage.value = "";
-  try { snapshot.value = await api.setRoute(route.id, !route.active); }
-  catch (error) { errorMessage.value = normalizeError(error); }
-  finally { busyRouteId.value = null; }
-}
-
 async function toggleCapability(capability: UiCapability, selected: boolean): Promise<void> {
   busyCapabilityId.value = capability.id;
   errorMessage.value = "";
@@ -1017,33 +1046,23 @@ async function toggleRemoteCapabilityUse(): Promise<void> {
   remoteUseBusy.value = true;
   errorMessage.value = "";
   try {
-    snapshot.value = await api.setRemoteCapabilityUse(capability.id, !selectedRemoteCapabilityInUse.value && !selectedRemoteCapabilityPending.value);
+    snapshot.value = await api.setRemoteCapabilityUse(capability.nodeId, capability.id, !selectedRemoteCapabilityInUse.value && !selectedRemoteCapabilityPending.value);
   } catch (error) { errorMessage.value = normalizeError(error); }
   finally { remoteUseBusy.value = false; }
 }
 
-async function stopRemoteCapabilityUse(capabilityId: string): Promise<void> {
+async function stopRemoteCapabilityUse(capability: UiCapability): Promise<void> {
   if (remoteUseBusy.value) return;
   remoteUseBusy.value = true;
   errorMessage.value = "";
-  try { snapshot.value = await api.setRemoteCapabilityUse(capabilityId, false); }
+  try { snapshot.value = await api.setRemoteCapabilityUse(capability.nodeId, capability.id, false); }
   catch (error) { errorMessage.value = normalizeError(error); }
   finally { remoteUseBusy.value = false; }
 }
 
-async function resetDemo(): Promise<void> {
-  loading.value = true;
-  errorMessage.value = "";
-  try {
-    snapshot.value = await api.resetDemo();
-    gamepad.value = await api.getGamepadState();
-  }
-  catch (error) { errorMessage.value = normalizeError(error); }
-  finally { loading.value = false; }
-}
-
 let gamepadUpdates = Promise.resolve();
 function updateGamepad(update: GamepadControlUpdate): void {
+  if (suspendSurfaceInput.value && update.kind !== 'reset') return;
   gamepadBusy.value = true;
   gamepadUpdates = gamepadUpdates
     .then(async () => { gamepad.value = await api.updateGamepadState(update); })
@@ -1091,67 +1110,19 @@ async function drainTouchpadUpdates(): Promise<void> {
 }
 
 async function exitImmersiveTouchpad(): Promise<void> {
-  if (!touchpadImmersive.value) return;
   updateTouchpad({ contacts: [] });
+  if (hubSurface.value === 'touchpad') { await closeSurface(); return; }
   try {
-    const updated = await api.invokeQuickAction("capyio.quick-action.android-touchpad", "stop");
-    quickActions.value = quickActions.value.map(action => action.id === updated.id ? updated : action);
+    if (api.stopTouchpadUse) await api.stopTouchpadUse();
+    else {
+      const updated = await api.invokeQuickAction("capyio.quick-action.android-touchpad", "stop");
+      quickActions.value = quickActions.value.map(action => action.id === updated.id ? updated : action);
+    }
     touchpad.value = await api.getTouchpadState();
   } catch (error) {
     errorMessage.value = normalizeError(error);
   }
-  await navigate("local");
-}
-
-async function startGamepadDsu(): Promise<void> {
-  if (gamepadDsuBusy.value || gamepadWindowsBusy.value) return;
-  gamepadDsuBusy.value = true;
-  errorMessage.value = "";
-  try {
-    await stopBundledFeedback();
-    if (gamepad.value?.windowsProjection.status === 'active') gamepad.value = await api.stopWindowsGamepadProjection();
-    gamepad.value = await api.startGamepadDsu(gamepadDsuPort.value, gamepadDsuMode.value);
-  }
-  catch (error) { errorMessage.value = normalizeError(error); }
-  finally { gamepadDsuBusy.value = false; }
-}
-
-async function stopGamepadDsu(): Promise<void> {
-  gamepadDsuBusy.value = true;
-  errorMessage.value = "";
-  try { gamepad.value = await api.stopGamepadDsu(); }
-  catch (error) { errorMessage.value = normalizeError(error); }
-  finally { gamepadDsuBusy.value = false; }
-}
-
-async function startAndroidGamepad(): Promise<void> {
-  gamepadAndroidBusy.value = true;
-  errorMessage.value = "";
-  try { gamepad.value = await api.startAndroidGamepad(gamepadAndroidPort.value); }
-  catch (error) { errorMessage.value = normalizeError(error); }
-  finally { gamepadAndroidBusy.value = false; }
-}
-
-async function stopAndroidGamepad(): Promise<void> {
-  gamepadAndroidBusy.value = true;
-  errorMessage.value = "";
-  try { gamepad.value = await api.stopAndroidGamepad(); }
-  catch (error) { errorMessage.value = normalizeError(error); }
-  finally { gamepadAndroidBusy.value = false; }
-}
-
-async function configureAndroidController(): Promise<void> {
-  gamepadAndroidBusy.value = true;
-  errorMessage.value = "";
-  try {
-    gamepad.value = await api.configureAndroidController(
-      gamepadAndroidHost.value.trim(),
-      gamepadAndroidPort.value,
-      gamepadAndroidToken.value.trim(),
-    );
-  }
-  catch (error) { errorMessage.value = normalizeError(error); }
-  finally { gamepadAndroidBusy.value = false; }
+  await navigate("remote");
 }
 
 function savePreferredPeer(): void {
@@ -1160,7 +1131,6 @@ function savePreferredPeer(): void {
     const previous = lastSavedPreferredPeerHost.value;
     const profile = saveConnectionProfile(window.localStorage, preferredPeerHost.value);
     preferredPeerHost.value = profile.preferredPeerIpv4;
-    if (!gamepadAndroidHost.value || gamepadAndroidHost.value === previous) gamepadAndroidHost.value = profile.preferredPeerIpv4;
     lastSavedPreferredPeerHost.value = profile.preferredPeerIpv4;
     connectionProfileMessage.value = "首选地址已保存在本机，并用于尚未单独保存地址的功能表单。";
   } catch (error) { connectionProfileMessage.value = normalizeError(error); }
@@ -1176,69 +1146,60 @@ function clearPreferredPeer(): void {
   } catch (error) { connectionProfileMessage.value = normalizeError(error); }
 }
 
-async function refreshWindowsGamepadPreflight(): Promise<void> {
-  gamepadWindowsBusy.value = true;
-  errorMessage.value = "";
-  try { gamepad.value = await api.refreshWindowsGamepadPreflight(gamepadWindowsKind.value); }
-  catch (error) { errorMessage.value = normalizeError(error); }
-  finally { gamepadWindowsBusy.value = false; }
-}
-
-async function startWindowsGamepadProjection(): Promise<void> {
-  if (gamepadDsuBusy.value || gamepadWindowsBusy.value) return;
-  gamepadWindowsBusy.value = true;
-  errorMessage.value = "";
-  try {
-    await stopBundledFeedback();
-    if (gamepad.value?.dsuProjection.status === 'active') gamepad.value = await api.stopGamepadDsu();
-    gamepad.value = await api.startControllerHost(gamepadWindowsKind.value, gamepadAndroidPort.value);
-    if (gamepad.value.windowsProjection.status === 'active' && gamepad.value.androidInput.status === 'connected' && gamepadFeedbackEnabled.value && !gamepadFeedbackRoutes.value.length) {
-      await setGamepadFeedback(true);
-    }
-  }
-  catch (error) { errorMessage.value = normalizeError(error); }
-  finally { gamepadWindowsBusy.value = false; }
-}
-
-async function stopWindowsGamepadProjection(): Promise<void> {
-  gamepadWindowsBusy.value = true;
-  errorMessage.value = "";
-  try {
-    try { await stopBundledFeedback(); }
-    finally { gamepad.value = await api.stopControllerHost(); }
-  }
-  catch (error) { errorMessage.value = normalizeError(error); }
-  finally { gamepadWindowsBusy.value = false; }
-}
-
 function normalizeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+let stopDeskWake: (() => void) | undefined;
+let appMounted = false;
 onMounted(() => {
+  appMounted = true;
+  if (api.workstation) void listen('open-spatial-desk', () => { void navigate('remote'); }).then(unlisten => {
+    if (appMounted) stopDeskWake = unlisten;
+    else unlisten();
+  }).catch(error => { errorMessage.value = normalizeError(error); });
   const savedHapticStrength = window.CapyIOAndroid?.getTouchpadHapticStrength?.();
   if (typeof savedHapticStrength === "number" && Number.isInteger(savedHapticStrength)
     && savedHapticStrength >= 0 && savedHapticStrength <= 100) {
     touchpadHapticStrength.value = savedHapticStrength;
   }
-  void load().then(refreshPairedPeers).then(refreshPairedListenerStatus).then(refreshBackgroundWaiting).then(initializeAutomaticControlConnection);
+  void load().then(refreshPairedPeers).then(refreshPairedListenerStatus).then(refreshBackgroundWaiting).then(refreshNativeAutoConnect);
   catalogPoll = setInterval(() => {
+    if (immersiveSurfaceActive.value) return;
+    void refreshEnrollmentHandoff();
     void refreshResourceRequests();
-    if (!loading.value && !discoveryBusy.value && (view.value === 'settings' || view.value === 'remote' || view.value === 'capability')) void refreshCatalog();
+    if (!loading.value && (view.value === 'settings' || view.value === 'remote' || view.value === 'capability')) void refreshCatalog();
   }, 2000);
-  autoReconnectPoll = setInterval(() => {
-    if (!loading.value && autoConnectPaired.value && snapshot.value?.backendMode === 'tauri_demo'
-      && view.value !== 'settings' && view.value !== 'remote') void refreshCatalog();
-  }, 10_000);
-  controllerPoll = setInterval(() => refreshControllerLifecycle(), 1000);
+  controllerPoll = setInterval(() => {
+    if (touchpadImmersive.value || hubSurface.value === 'touchpad') return;
+    refreshControllerLifecycle();
+  }, 1000);
   window.addEventListener('focus', controllerWindowResumed);
   document.addEventListener('visibilitychange', controllerWindowResumed);
+  let lastActiveTouchpadPollAt = 0;
   livePoll = setInterval(() => {
     if (document.hidden || liveRefreshRunning) return;
+    if (hubSurface.value) {
+      const surface = hubSurface.value;
+      if (surface === 'touchpad') {
+        const now = Date.now();
+        if (touchpadImmersive.value && now - lastActiveTouchpadPollAt < 2000) return;
+        lastActiveTouchpadPollAt = now;
+        liveRefreshRunning = true;
+        void refreshTouchpad().finally(() => { liveRefreshRunning = false; });
+      } else if (surface === 'gamepad') {
+        liveRefreshRunning = true;
+        void refreshGamepad().finally(() => { liveRefreshRunning = false; });
+      }
+      return;
+    }
     // The full-screen input surface needs only its own lifecycle poll. Reading
     // unrelated hardware state every 500 ms competes with the WebView input
     // thread on Android; resume ordinary panel refresh as soon as it exits.
     if (touchpadImmersive.value) {
+      const now = Date.now();
+      if (now - lastActiveTouchpadPollAt < 2000) return;
+      lastActiveTouchpadPollAt = now;
       liveRefreshRunning = true;
       void refreshTouchpad().finally(() => { liveRefreshRunning = false; });
       return;
@@ -1253,10 +1214,22 @@ onMounted(() => {
   }, 500);
   window.addEventListener("capyio-native-state", refreshSnapshot);
 });
+function nativeTouchpadExit() {
+  if (hubSurface.value === 'touchpad') {
+    hubSurface.value = undefined;
+    cameraPeer.value = undefined;
+    void focusPage();
+  } else if (view.value === 'touchpad') void navigate('remote');
+}
+onMounted(() => window.addEventListener('capyio-touchpad-exit', nativeTouchpadExit));
 onUnmounted(() => {
+  window.removeEventListener('capyio-touchpad-exit', nativeTouchpadExit);
+  api.setTouchpadSurfaceVisible?.(false);
+  if (hubSurface.value === 'touchpad' || touchpadImmersive.value) void api.stopTouchpadUse?.().catch(e => { errorMessage.value = normalizeError(e); });
+  appMounted = false;
+  stopDeskWake?.();
   if (livePoll) clearInterval(livePoll);
   if (catalogPoll) clearInterval(catalogPoll);
-  if (autoReconnectPoll) clearInterval(autoReconnectPoll);
   if (controllerPoll) clearInterval(controllerPoll);
   window.removeEventListener('focus', controllerWindowResumed);
   document.removeEventListener('visibilitychange', controllerWindowResumed);
@@ -1279,7 +1252,6 @@ async function refreshVisibleState(): Promise<void> {
     }
   }
   if (view.value === "controller") jobs.push(refreshGamepad());
-  if (view.value === "imu" || view.value === "controller") jobs.push(refreshLiveImu());
   if (view.value === "touchpad") jobs.push(refreshTouchpad());
   if (view.value === "quick") {
     if (selectedActionId.value?.includes("camera")) jobs.push(refreshAndroidCamera());
@@ -1290,32 +1262,63 @@ async function refreshVisibleState(): Promise<void> {
 </script>
 
 <template>
-  <main class="app-shell" :class="{ 'app-shell--touchpad': touchpadImmersive }">
-    <TouchpadSurface
-      v-if="touchpadImmersive && touchpad"
+  <main class="app-shell" :class="{ 'app-shell--touchpad': touchpadImmersive, 'app-shell--workspace': view === 'remote' && mode === 'desktop' }">
+    <template v-if="touchpadImmersive && touchpad">
+      <TouchpadPreferences class="immersive-pad-settings" :api="api" />
+      <TouchpadSurface
       :state="touchpad"
       :disabled="false"
       immersive
       @update="updateTouchpad"
       @exit="exitImmersiveTouchpad"
-    />
-    <section v-else-if="gamepadImmersive && gamepad" class="gamepad-fullscreen" aria-label="全屏手柄">
-      <header class="gamepad-fullscreen__bar">
-        <span>{{ gamepad.androidInput.status === 'connected' ? '触控手柄' : '手柄未连接 · 返回设置检查连接' }}</span>
-        <span v-if="gamepadMotion">体感：{{ !gamepadMotion.enabled ? '关闭' : gamepadMotion.available ? '实时采集中' : '等待有效采样' }}</span>
-        <button class="ghost-button" type="button" @click="exitGamepadFullscreen">返回设置</button>
+      />
+    </template>
+    <AndroidCameraSurface v-else-if="hubSurface === 'camera' && cameraPeer"
+      :api="api" :peer="cameraPeer.id" :name="cameraPeer.name" @exit="closeSurface" />
+    <section v-else-if="hubSurface === 'gamepad' || gamepadImmersive" class="gamepad-fullscreen" aria-label="全屏手柄">
+      <GamepadSurface v-if="gamepad" :state="gamepad" fullscreen
+        :controller="surfaceController" :motion="gamepadMotion" :haptics="hapticsSettings"
+        :busy="surfaceChanging || controllerUseBusy || gamepadMotionBusy"
+        :disabled="suspendSurfaceInput || (!!gamepadPeer && surfaceController?.status !== 'active') || gamepad.androidInput.status !== 'connected'"
+        :error="controllerUseError || errorMessage" @switch-mode="changeSurfaceRoute" @motion-change="changeGamepadMotion"
+        @exit="changeSurfaceRoute()" @update="updateGamepad">
+        <template #preferences>
+          <GamepadPreferences :motion="gamepadMotion" :haptics="hapticsSettings"
+            @tuning="changeTuning" @rumble="toggleRumble"/>
+        </template>
+      </GamepadSurface>
+      <template v-else>
+        <p role="status">等待读取手柄状态…</p>
+        <p v-if="controllerUseError || errorMessage" role="alert">{{ controllerUseError || errorMessage }}</p>
+        <button type="button" :disabled="surfaceChanging" @click="changeSurfaceRoute()">退出手柄</button>
+      </template>
+    </section>
+    <section v-else-if="hubSurface" class="hub-fullscreen" :aria-label="surfaceTitle[hubSurface]">
+      <header>
+        <h1 ref="hubSurfaceHeading" tabindex="-1">{{ surfaceTitle[hubSurface] }}</h1>
+        <button class="ghost-button" type="button" @click="closeSurface">返回设备中枢</button>
       </header>
-      <p v-if="errorMessage" role="alert">{{ errorMessage }}</p>
-      <GamepadSurface :state="gamepad" :disabled="gamepad.androidInput.status !== 'connected'" fullscreen @update="updateGamepad" />
+      <template v-if="hubSurface === 'touchpad'">
+        <TouchpadPreferences :api="api" />
+        <p>正在连接 {{ cameraPeer?.name }} 的触控板接收器…</p>
+        <article v-for="request in resourceRequests.filter(item => item.resourceKind === 'touchpad')" :key="request.routeId" class="info-panel">
+          <h2>{{ request.peerName }} 请求触控板</h2>
+          <button class="primary-button" type="button" :disabled="resourceRequestBusy" @click="rememberResourcePermission = false; resolveResourceRequest(request.routeId, true)">允许本次</button>
+          <button class="ghost-button" type="button" :disabled="resourceRequestBusy" @click="resolveResourceRequest(request.routeId, false)">拒绝</button>
+        </article>
+        <p v-if="resourceRequestError" role="alert">{{ resourceRequestError }}</p>
+      </template>
+      <DisplayReceiverPanel :api="api" v-else-if="hubSurface === 'display'" />
     </section>
     <template v-else>
     <header class="topbar">
-      <a class="brand" href="#overview" aria-label="CapyIO 远程资源" @click.prevent="navigate('remote')">
+      <a class="brand" href="#overview" aria-label="CapyIO 主页" @click.prevent="navigate('remote')">
         <span class="brand__mark" aria-hidden="true">IO</span>
         <span><strong>CapyIO</strong><small>跨设备硬件共享</small></span>
       </a>
       <nav class="view-switch" aria-label="主导航">
-        <button v-for="item in ([['local', '本机共享'], ['remote', '远程资源'], ['settings', '设置']] as const)" :key="item[0]" type="button" :class="{ active: (isPrimaryView ? view : parentView) === item[0] }" :aria-current="(isPrimaryView ? view : parentView) === item[0] ? 'page' : undefined" @click="navigate(item[0])">{{ item[1] }}</button>
+        <button v-for="item in ([['remote', androidNode ? '设备中枢' : '空间桌面'], ['local', '本机共享'], ['settings', '设置']] as const)" :key="item[0]" type="button" :class="{ active: view !== 'readiness' && (isPrimaryView ? view : parentView) === item[0] }" :aria-current="view !== 'readiness' && (isPrimaryView ? view : parentView) === item[0] ? 'page' : undefined" @click="navigate(item[0])">{{ item[1] }}</button>
+        <button type="button" :class="{active: view === 'readiness'}" :aria-current="view === 'readiness' ? 'page' : undefined" @click="navigate('readiness')">设备就绪</button>
       </nav>
       <div class="topbar__actions">
         <StatusPill v-if="snapshot" :tone="snapshot.backendMode === 'browser_mock' ? 'warning' : 'neutral'" :label="androidNode ? 'Android' : snapshot.backendMode === 'browser_mock' ? '浏览器演示' : 'Windows 测试版'" />
@@ -1326,7 +1329,6 @@ async function refreshVisibleState(): Promise<void> {
       <button v-if="!isPrimaryView" type="button" class="ghost-button" @click="goBack">← 返回{{ backLabel }}</button>
       <h1 ref="pageHeading" tabindex="-1">{{ pageTitle }}</h1>
       <p v-if="view === 'local'">选择本机要共享的硬件，并独立管理各项功能。</p>
-      <p v-else-if="view === 'remote'">查看其他设备的共享资源，选择要在本机使用的功能。</p>
       <p v-else-if="view === 'settings'">连接配置、应用信息与运行诊断。</p>
     </section>
 
@@ -1337,6 +1339,7 @@ async function refreshVisibleState(): Promise<void> {
         <h3>{{ request.peerName }} → {{ request.capabilityName }}</h3>
         <p>已认证节点：<code>{{ request.peerNodeId }}</code></p>
         <p v-if="request.resourceKind === 'haptics'">此请求仅授权对端向本机振动器发送游戏反馈，不授权其他硬件。授权不代表振动数据通道已启动；本机强度设置仍然有效。</p>
+        <p v-else-if="request.resourceKind === 'imu'">允许将加速度和角速度发送至此手柄接收端。</p>
         <p v-else-if="request.resourceKind === 'gamepad'">{{ androidNode ? '此请求允许向该设备发送触控手柄输入及已开启的体感。' : '此请求允许对方在本机启动所选手柄输出并发送输入。' }}不包含振动器授权。允许请求不代表数据通道已经就绪；启动结果会单独显示。</p>
         <p v-else-if="request.resourceKind === 'microphone'">允许此麦克风音频连接。录音仍需要 Android 系统麦克风权限；此许可不开放扬声器、摄像头或其他硬件。</p>
         <p v-else-if="request.resourceKind === 'speaker'">允许此扬声器音频连接。仅开放本项播放资源，不同时授权麦克风采集或其他硬件。</p>
@@ -1350,37 +1353,61 @@ async function refreshVisibleState(): Promise<void> {
       <p v-if="resourceRequestError" role="alert">{{ resourceRequestError }}</p>
     </section>
     <template v-if="view === 'local'">
-      <CapabilityCatalog catalog-id="local-resources" eyebrow="本机硬件" title="硬件资源" description="选择要共享的资源，打开详情配置和使用。连接已认证设备后，勾选变化会自动同步资源目录，但不会自动启动采集或授权使用。" :capabilities="primaryLocalCapabilities" :busy-id="busyCapabilityId" :action-bindings="localBindings" @toggle="toggleCapability" @open="openAction" @inspect="inspectCapability" />
+      <CapabilityCatalog catalog-id="local-resources" eyebrow="本机硬件" title="硬件资源" description="打开共享开关，让已连接设备看到这项资源。共享不会自动开始录音或采集，首次使用仍需你允许。" :capabilities="primaryLocalCapabilities" :busy-id="busyCapabilityId" :action-bindings="localBindings" @toggle="toggleCapability" @open="openAction" @inspect="inspectCapability" />
       <p v-if="!androidNode && !realLocalCapabilities.length" class="info-panel">当前未探测到可发布的 Windows 宿主适配器资源。兼容 fixture 位于设置中的开发诊断，不会作为真实硬件显示。</p>
     </template>
     <template v-if="view === 'remote'">
-      <section v-if="activeRemoteCapabilities.length" class="info-panel" aria-labelledby="active-remote-use-title">
+      <AndroidMeshHub :api="api" v-if="mode === 'android'" :peers="deskPeers" :busy="meshOperationBusy" :error="pairedPeersError"
+        @pair="navigate('settings')" @trust="meshTrust" @connection="meshConnection" @launch="launchSurface" />
+      <DesktopMeshWorkspace v-else-if="mode === 'desktop' && api.workstation && localNode && snapshot"
+        :api="api.workstation" :display-api="api" :local="localNode" :peers="deskPeers" :snapshot="snapshot" :mesh-busy="meshOperationBusy"
+        @pair="navigate('settings')" @trust="meshTrust" @connection="meshConnection" @refresh="refreshCatalog"
+        @inspect="inspectCapability" @display="navigate('display')" />
+      <p v-if="meshMessage" role="alert">{{ meshMessage }}</p>
+      <details v-if="mode !== 'android' && mode !== 'browser'" class="info-panel">
+      <summary>连接管理</summary>
+      <FrequentDevices v-if="snapshot && snapshot.backendMode !== 'browser_mock'"
+        :mesh-peers="meshStatus?.peers" :peers="activePairedPeers" :connected="synchronizedPairedPeerIds" :endpoints="frequentDeviceEndpoints"
+        :disconnected="manuallyDisconnectedPeerIds" :previously-connected="previouslyConnectedPeers"
+        :failures="connectionFailures" :attention="connectionAttention"
+        :busy-peer="frequentDeviceBusyPeer" :busy="frequentDeviceBusy" waiting-peer=""
+        :error="pairedPeersError" @retry="retryPairedPeer" @address="inspectAttentionPeer"
+        @resources="openPairedResources" @pair="navigate('settings')" @refresh="refreshPairedPeers" />
+      </details>
+      <section v-if="mode === 'browser' && !activePairedPeers.length" class="start-guide" :class="{ 'start-guide--connected': realPeerGroups.length }" aria-labelledby="start-guide-title">
+        <div class="start-guide__copy">
+          <p class="eyebrow">YOUR DEVICES. WORKING TOGETHER.</p>
+          <h2 id="start-guide-title">{{ realPeerGroups.length ? '设备已就位，选一个开始。' : '让身边的设备，\n成为你的新搭档。' }}</h2>
+          <p>{{ realPeerGroups.length ? '选择下方资源申请使用。每项共享独立控制，用完随时停止。' : '把平板变成麦克风、摄像头或触控板。连接一次，让设备之间的协作更简单。' }}</p>
+          <button class="primary-button" type="button" @click="navigate('settings')">{{ activePairedPeers.length ? '管理设备连接' : '连接我的设备' }} <span aria-hidden="true">↗</span></button>
+          <span class="start-guide__privacy">首次使用由你确认 · 随时停止共享</span>
+        </div>
+        <div v-if="!realPeerGroups.length" class="device-scene" aria-hidden="true">
+          <div class="device-scene__orbit"></div>
+          <div class="device-scene__desktop"><div class="device-scene__screen"><span class="device-scene__logo">IO</span><span>CapyIO</span><i></i></div><div class="device-scene__stand"></div></div>
+          <div class="device-scene__tablet"><span class="device-scene__camera"></span><ResourceIcon kind="microphone" /><span>一起，做更多</span><div class="device-scene__wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+          <span class="device-scene__chip device-scene__chip--camera"><ResourceIcon kind="camera" /></span>
+          <span class="device-scene__chip device-scene__chip--touch"><ResourceIcon kind="touchpad" /></span>
+        </div>
+      </section>
+      <ol v-if="mode === 'browser' && !realPeerGroups.length && !activePairedPeers.length" class="onboarding-steps" aria-label="使用步骤">
+        <li><span>01</span><div><strong>连接设备</strong><small>两端打开 CapyIO，用 PIN 配对</small></div></li>
+        <li><span>02</span><div><strong>选择资源</strong><small>在对方设备开启你需要的共享</small></div></li>
+        <li><span>03</span><div><strong>开始协作</strong><small>申请使用，对方确认后开始</small></div></li>
+      </ol>
+      <section v-if="mode !== 'desktop' && activeRemoteCapabilities.length" class="info-panel" aria-labelledby="active-remote-use-title">
         <h2 id="active-remote-use-title">正在使用的远程资源</h2>
-        <p>结束使用会通知对端停止数据通道并释放输入触点；无需返回资源详情页。触控板本次授权最长 8 小时，连接期间自动续租，停止或断线立即清理。</p>
+        <p>用完后直接停止，不影响其他正在使用的资源。</p>
         <ul class="discovery-candidate-list">
-          <li v-for="capability in activeRemoteCapabilities" :key="capability.id">
+          <li v-for="capability in activeRemoteCapabilities" :key="capabilityKey(capability)">
             <strong>{{ capability.displayName }}</strong>
             <small>{{ capability.nodeName }}</small>
-            <button class="ghost-button" type="button" :disabled="remoteUseBusy" @click="stopRemoteCapabilityUse(capability.id)">{{ remoteUseBusy ? '正在停止…' : '停止使用' }}</button>
+            <button class="ghost-button" type="button" :disabled="remoteUseBusy" @click="stopRemoteCapabilityUse(capability)">{{ remoteUseBusy ? '正在停止…' : '停止使用' }}</button>
           </li>
         </ul>
       </section>
-      <section v-if="androidNode" class="info-panel" aria-labelledby="paired-android-peers-title">
-        <h2 id="paired-android-peers-title">已配对节点</h2>
-        <p>配对记录不是在线状态。当前控制连接：{{ transportStatus }}；从 Android 主动连接 Windows 请到设置页的已配对节点连接入口。</p>
-        <p v-if="pairedPeersError" role="alert">{{ pairedPeersError }}</p>
-        <p v-else-if="!activePairedPeers.length">尚无已配对节点。请到设置导入配对邀请。</p>
-        <ul v-else class="discovery-candidate-list">
-          <li v-for="peer in activePairedPeers" :key="peer.nodeId">
-            <strong>{{ peer.displayName }}</strong>
-            <small>节点 {{ peer.nodeId }}</small>
-            <small>{{ activePairedPeers.length === 1 && controlPlane?.transportState === 'connected' ? '当前控制连接已认证；不代表硬件 Route 已启动' : '已配对，当前未确认连接' }}</small>
-          </li>
-        </ul>
-        <button class="ghost-button" type="button" @click="refreshPairedPeers">刷新节点</button>
-      </section>
-      <section v-if="snapshot?.backendMode === 'tauri_demo'" class="info-panel" aria-labelledby="discovered-devices-title">
-        <h2 id="discovered-devices-title">发现的设备</h2>
+      <details v-if="snapshot?.backendMode === 'node_runtime'" class="info-panel" aria-labelledby="discovered-devices-title">
+        <summary id="discovered-devices-title">查找设备与连接诊断</summary>
         <p>以下是网络广播中的候选，不是已连接节点。配对状态来自本机目录；即使显示已配对，也必须完成认证连接后才能使用硬件。首次配对可在设置中生成并导入邀请。</p>
         <p v-if="discoveryCandidatesError" role="alert">{{ discoveryCandidatesError }}</p>
         <p v-else-if="!discoveryCandidates.length">{{ controlPlane?.discoveryState === 'listening' ? '暂未发现设备。请确认对端已完成配对、正在发布发现广播，且当前网络允许局域网组播。' : '发现监听未运行或候选已过期。请先到设置选择本机网络并启动发现。' }}</p>
@@ -1390,27 +1417,27 @@ async function refreshVisibleState(): Promise<void> {
             <span>{{ candidate.host }} · 控制端口 {{ candidate.controlPort }}</span>
             <small>节点 {{ candidate.nodeId }}</small>
             <small>最近 {{ Math.floor(candidate.lastSeenAgeMs / 1000) }} 秒内收到广播 · 不代表已认证或可用</small>
+            <button v-if="candidate.pairingState === 'unpaired'" class="ghost-button" type="button" @click="navigate('settings')">使用 PIN 配对</button>
             <button v-if="candidate.pairingState === 'paired' && !connectedPeerIds.has(candidate.nodeId)" class="primary-button" type="button" :disabled="peerConnectionBusy !== null" @click="connectCandidate(candidate.nodeId)">{{ peerConnectionBusy === candidate.nodeId ? '认证并交换目录中…' : '认证连接' }}</button>
             <button v-else-if="connectedPeerIds.has(candidate.nodeId)" class="ghost-button" type="button" :disabled="peerConnectionBusy !== null" @click="disconnectCandidate(candidate.nodeId)">{{ peerConnectionBusy === candidate.nodeId ? '断开中…' : '断开连接' }}</button>
           </li>
         </ul>
         <button type="button" class="ghost-button" @click="navigate('settings')">发现与连接设置</button>
-      </section>
+      </details>
+      <details v-if="realPeerGroups.length" class="info-panel">
+      <summary>远程资源</summary>
       <section class="catalog-toolbar" aria-label="远程资源目录状态">
         <div>
-          <strong>{{ realPeerGroups.length }} 个含资源的远程节点</strong>
-          <span>{{ (snapshot?.nodes ?? []).filter(node => !node.local && node.online).length }} 个在线 · {{ (snapshot?.nodes ?? []).filter(node => !node.local && !node.online).length }} 个离线</span>
-          <small>发现：{{ discoveryStatus }} · 配对：{{ pairingStatus }} · {{ transportStatus }}</small>
+          <strong v-if="androidNode">{{ controlPlane?.authenticatedConnectionCount ?? 0 }} 条已认证设备连接</strong>
+          <strong v-else>{{ realPeerGroups.length }} 个含资源的远程节点</strong>
+          <span v-if="!androidNode">{{ (snapshot?.nodes ?? []).filter(node => !node.local && node.online).length }} 个在线 · {{ (snapshot?.nodes ?? []).filter(node => !node.local && !node.online).length }} 个离线</span>
+          <details><summary>连接详情</summary><small>发现：{{ discoveryStatus }} · 配对：{{ pairingStatus }} · {{ transportStatus }}</small></details>
           <small>{{ catalogUpdatedAt ? `目录刷新于 ${catalogUpdatedAt.toLocaleTimeString()}` : '目录尚未刷新' }}</small>
         </div>
-        <button class="ghost-button" type="button" :disabled="catalogRefreshing" @click="refreshCatalog">{{ catalogRefreshing ? '刷新中…' : '刷新已接纳目录' }}</button>
+        <button class="ghost-button" type="button" :disabled="catalogRefreshing" @click="refreshCatalog">{{ catalogRefreshing ? '刷新中…' : '刷新资源' }}</button>
       </section>
-      <section v-if="!realPeerGroups.length" class="info-panel empty-state">
-        <h2>尚无真实远程资源目录</h2>
-        <p>{{ androidNode ? '尚未获得远程资源目录。可在设置中从平板连接已配对 Windows 节点，也可等待对端认证连接；连接后仍需对端选择共享资源。' : controlPlane?.discoveryState === 'listening' ? '局域网发现正在运行。发现候选不代表已认证；配对记录、证书校验和目录交换全部成功后才会显示连接。' : '尚未建立统一设备连接。可在设置中查看发现状态，或使用下方已有功能连接入口。' }}</p>
-        <button class="ghost-button" type="button" @click="navigate('settings')">查看连接设置</button>
-      </section>
-      <CapabilityCatalog v-for="group in realPeerGroups" :key="group.node.id" :catalog-id="`peer-${group.node.id}`" :eyebrow="group.node.online ? '远程设备 · 在线' : '远程设备 · 离线目录'" :title="group.node.displayName" :description="group.node.online ? '资源状态来自已接纳目录；打开资源可申请 Route 与宿主端独占租约。' : '保留最后接纳的目录用于诊断；节点离线时不可发起新使用。'" :capabilities="primaryHardwareResources(group.capabilities)" :busy-id="busyCapabilityId" @toggle="toggleCapability" @inspect="inspectCapability" />
+      <CapabilityCatalog v-for="group in realPeerGroups" :key="group.node.id" :catalog-id="`peer-${group.node.id}`" :eyebrow="group.node.online ? '远程设备 · 在线' : '远程设备 · 离线目录'" :title="group.node.displayName" :description="group.node.online ? '选择要使用的资源，首次使用需对方允许。' : '设备已离线。重新连接后可继续使用。'" :capabilities="primaryHardwareResources(group.capabilities)" :busy-id="busyCapabilityId" @toggle="toggleCapability" @inspect="inspectCapability" />
+      </details>
     </template>
     <section v-if="view === 'capability' && selectedCatalogCapability" class="info-panel resource-detail" aria-labelledby="capability-detail-title">
       <div class="resource-detail__heading">
@@ -1425,7 +1452,7 @@ async function refreshVisibleState(): Promise<void> {
         <div><dt>节点状态</dt><dd>{{ selectedCatalogNode?.online ? '在线' : '离线或未确认' }}</dd></div>
         <div><dt>使用状态</dt><dd>{{ selectedCatalogCapability.availability === 'busy' ? '宿主报告忙碌' : selectedCatalogCapability.availability === 'available' ? '目录报告可用' : '当前不可直接使用' }}</dd></div>
         <div><dt>本节点已知使用状态</dt><dd>{{ knownRouteUsage(selectedCatalogRoutes, selectedCatalogLeases.length) }}</dd></div>
-        <div><dt>远程授权</dt><dd>{{ selectedCatalogCapability.local ? '由本机启动流程确认' : selectedRemoteCapabilityPending ? '等待对端确认，允许后自动继续' : selectedCatalogRoutes.some(route => route.authorization === 'authorized') ? '已有已授权 Route；准备和媒体状态见下方' : selectedCatalogCapability.capabilityClass === 'gamepad' ? '在手柄与体感中选择节点并申请' : hasIntegratedRemoteDataBinding(selectedCatalogCapability) ? '可通过下方按钮申请' : '兼容入口独立启动；尚未接入统一 Route 授权' }}</dd></div>
+        <div><dt>远程授权</dt><dd>{{ selectedCatalogCapability.local ? '由本机启动流程确认' : selectedAndroidEntry ? '通过下方功能面板申请；授权与运行状态见面板' : selectedRemoteCapabilityPending ? '等待对端确认，允许后自动继续' : selectedCatalogRoutes.some(route => route.authorization === 'authorized') ? '已有已授权 Route；准备和媒体状态见下方' : selectedCatalogCapability.capabilityClass === 'gamepad' ? '在手柄与体感中选择节点并申请' : hasIntegratedRemoteDataBinding(selectedCatalogCapability) ? '可通过下方按钮申请' : '兼容入口独立启动；尚未接入统一 Route 授权' }}</dd></div>
       </dl>
       <template v-if="selectedCatalogRoutes.length">
         <h3>本节点已知 Route</h3>
@@ -1446,85 +1473,91 @@ async function refreshVisibleState(): Promise<void> {
           <div><strong>{{ port.displayName }}</strong><small>{{ port.profile }} · {{ port.formats.join(', ') || '格式由适配器协商' }}</small></div>
         </li>
       </ul>
-      <div v-if="!selectedCatalogCapability.local" class="resource-detail-links" aria-label="远程资源控制">
-        <button v-if="selectedCatalogCapability.capabilityClass === 'gamepad'" class="primary-button" type="button" @click="navigate('controller')">打开手柄与体感 · 选择节点并使用</button>
-        <button v-else-if="selectedCatalogCapability.capabilityClass === 'display'" class="primary-button" type="button" @click="navigate('display')">打开显示共享 · 选择节点与画质</button>
-        <button v-else-if="selectedCompatibilityAction && !hasIntegratedRemoteDataBinding(selectedCatalogCapability)" class="primary-button" type="button" @click="openAction(selectedCompatibilityAction)">打开{{ selectedCompatibilityAction.title }} · 配置与启停</button>
-        <button v-else-if="!selectedCompatibilityAction || hasIntegratedRemoteDataBinding(selectedCatalogCapability)" class="primary-button" type="button" :disabled="remoteUseBusy || (!selectedRemoteCapabilityInUse && !selectedRemoteCapabilityPending && (!hasIntegratedRemoteDataBinding(selectedCatalogCapability) || !selectedCatalogNode?.online || selectedCatalogCapability.availability === 'offline'))" @click="toggleRemoteCapabilityUse">{{ remoteUseBusy ? '正在协商…' : selectedRemoteCapabilityInUse ? '停止使用' : selectedRemoteCapabilityPending ? '取消申请' : hasIntegratedRemoteDataBinding(selectedCatalogCapability) ? '申请并使用' : '尚未接入自动使用' }}</button>
+      <AudioUsePanel v-if="selectedWindowsAudioDirection" :key="selectedCatalogCapability.nodeId + selectedWindowsAudioDirection" :api="api" :windows="true" :direction="selectedWindowsAudioDirection" :preferred-peer="selectedCatalogCapability.nodeId" />
+      <AudioUsePanel v-if="selectedAndroidEntry === 'microphone' || selectedAndroidEntry === 'speaker'" :key="selectedCatalogCapability.nodeId + selectedAndroidEntry" :api="api" :direction="selectedAndroidEntry" :preferred-peer="selectedCatalogCapability.nodeId" />
+      <CameraUsePanel v-else-if="selectedAndroidEntry === 'camera'" :key="selectedCatalogCapability.nodeId" :api="api" :preferred-peer="selectedCatalogCapability.nodeId" />
+      <div v-else-if="!selectedCatalogCapability.local" class="resource-detail-links" aria-label="远程资源控制">
+        <button v-if="selectedCatalogCapability.capabilityClass === 'gamepad'" class="primary-button" type="button" @click="navigate('controller', null, selectedCatalogCapability.nodeId)">打开手柄与体感 · 使用此节点</button>
+        <button v-else-if="selectedCatalogCapability.capabilityClass === 'display'" class="primary-button" type="button" @click="navigate('display', null, selectedCatalogCapability.nodeId)">打开显示共享 · 使用此节点</button>
+        <button v-else-if="!selectedWindowsAudioDirection" class="primary-button" type="button" :disabled="remoteUseBusy || (!selectedRemoteCapabilityInUse && !selectedRemoteCapabilityPending && (!hasIntegratedRemoteDataBinding(selectedCatalogCapability) || !selectedCatalogNode?.online || selectedCatalogCapability.availability === 'offline'))" @click="toggleRemoteCapabilityUse">{{ remoteUseBusy ? '正在协商…' : selectedRemoteCapabilityInUse ? '停止使用' : selectedRemoteCapabilityPending ? '取消申请' : hasIntegratedRemoteDataBinding(selectedCatalogCapability) ? '申请并使用' : '尚未接入自动使用' }}</button>
       </div>
       <button v-if="selectedCatalogCapability.local && selectedCatalogCapability.capabilityClass === 'display'" class="primary-button" type="button" @click="navigate('display')">打开显示共享</button>
-      <details v-if="selectedCompatibilityAction && hasIntegratedRemoteDataBinding(selectedCatalogCapability)"><summary>高级：兼容诊断入口</summary><button class="ghost-button" @click="openAction(selectedCompatibilityAction)">打开独立兼容连接设置</button><p>与上方自动连接分开使用；不需要同时启动。</p></details>
-      <p v-if="selectedCompatibilityAction && !hasIntegratedRemoteDataBinding(selectedCatalogCapability)" class="resource-detail__notice">此入口打开本机兼容接收/投影配置，不会自动选择或启动当前节点。请核对入口内的目标地址；宿主忙碌不代表本机已收到数据。相机需两端分别启动。</p>
       <p v-if="!selectedCatalogCapability.local && ['microphone', 'speaker'].includes(selectedCatalogCapability.capabilityClass)" class="resource-detail__notice">一次申请自动准备两端，停止使用会清理对应方向；麦克风和扬声器可分别控制。当前音频数据沿既有可信局域网／Tailscale UDP 通道传输，并非应用层加密音频。Starting 表示正在准备，不能当作已收到声音；请同时检查实际录音或播放。</p>
       <p v-else-if="!selectedCatalogCapability.local && selectedCatalogCapability.capabilityClass === 'camera'" class="resource-detail__notice">一次申请自动准备相机发送和系统接收；在 Windows 应用中选择 CapyIO 虚拟相机检查实际画面，不需要再分别启动。停止或断线清理对应连接；相机许可不包含录音。当前使用既有可信局域网／Tailscale 视频通道。</p>
       <p v-else-if="!selectedCatalogCapability.local" class="resource-detail__notice">资源授权与配对独立；停止或断线会清理当前使用。触控板使用加密数据通道；其他未接入自动连接的资源保留独立兼容入口。</p>
+      <p v-if="!selectedCatalogCapability.local && selectedCatalogCapability.capabilityClass === 'microphone' && selectedCatalogRoutes.some(route => route.state === 'starting')" role="status">正在准备或等待录音应用读取音频。请在 Windows 录音应用中选择 CapyIO 虚拟麦克风；确认收到新的音频帧后才显示使用中。可随时停止当前申请。</p>
+      <p v-if="!selectedCatalogCapability.local && selectedCatalogCapability.capabilityClass === 'speaker' && selectedCatalogRoutes.some(route => route.state === 'starting')" role="status">正在准备或等待电脑播放音频。请将应用输出设为 CapyIO Speaker 并开始播放；对端确认收到声音数据后才显示使用中。可随时停止当前申请。</p>
     </section>
     <section v-else-if="view === 'capability'" class="info-panel empty-state">
       <h2>资源已不可用</h2>
       <p>目录刷新后找不到该资源。返回资源列表查看节点当前公开的项目。</p>
     </section>
-    <template v-if="view === 'local' || view === 'remote'">
-      <AudioUsePanel v-if="androidNode" :api="api" />
+    <template v-if="view === 'local'">
+      <AudioUsePanel v-if="androidNode" :api="api" :windows="!androidNode" />
       <CameraUsePanel v-if="androidNode" :api="api" />
-      <section class="section-heading"><div><h2>{{ view === 'local' ? '其他功能' : '现有连接入口' }}</h2></div><p>打开详情后配置、启动或停止。进入页面不会启动硬件。</p></section>
+      <section class="section-heading"><div><h2>更多玩法</h2></div><p>选择一种方式，拓展设备的用途。</p></section>
       <section class="resource-grid">
         <button v-for="action in visibleActions" :key="action.id" type="button" class="resource-entry" @click="openAction(action)"><strong>{{ actionPresentation(action).title }}</strong><StatusPill :tone="action.status === 'active' ? 'success' : ['failed', 'blocked', 'offline'].includes(action.status) ? 'warning' : 'neutral'" :label="action.status" /><span>{{ actionPresentation(action).summary }}</span><small>配置与使用 →</small></button>
-        <button v-if="gamepad && !androidNode && view === 'remote'" type="button" class="resource-entry" @click="navigate('controller')"><strong>手柄与体感</strong><span>连接配置、操作面板与实时反馈</span><small>{{ gamepad.simulated ? '含明确标注的模拟输入' : '打开操作面板 →' }}</small></button>
-        <button v-if="androidNode ? view === 'local' : view === 'remote'" type="button" class="resource-entry" @click="navigate('display')"><strong>显示共享</strong><span>{{ androidNode ? '使用本机屏幕接收电脑画面' : '配置并启动显示共享' }}</span><small>打开详情 →</small></button>
+        <button v-if="androidNode" type="button" class="resource-entry" @click="navigate('display')"><span class="resource-entry__icon"><ResourceIcon kind="display" /></span><strong>显示共享</strong><span>{{ androidNode ? '使用本机屏幕接收电脑画面' : '多一块屏幕，多一点工作空间。' }}</span><small>实验功能 · 需要额外显示组件 →</small></button>
       </section>
     </template>
+    <LoginAutostartSettings v-if="view === 'settings' && api.getLoginAutostart" :api="api" />
+    <DeviceReadiness v-if="view === 'readiness'" :api="api" @connection="navigate('settings')" @resource="cap => cap ? inspectCapability(cap) : navigate('remote')" @snapshot="snapshot = $event" />
     <section v-if="view === 'settings'" class="info-panel">
-      <h2>网络与连接</h2>
-      <div v-if="snapshot?.backendMode === 'tauri_demo'">
+      <h2>设备连接</h2>
+      <p><button type="button" class="ghost-button" @click="navigate('readiness')">设备就绪：检查版本、权限、组件和连接</button></p>
+        <PeerEnrollmentPanel v-if="!pairedPeersError.includes('RePairRequired')" :api="api" @progress="enrollmentProgress" @paired="completeFilelessPairing" />
+
+      <div v-if="api.setAutoConnect">
         <label class="checkbox-row"><input v-model="autoConnectPaired" type="checkbox" @change="updateAutoConnectPreference"> 自动连接已配对设备（包括重启后）</label>
         <p role="status" aria-live="polite">{{ automaticConnectionSummary }}</p>
         <p v-if="autoConnectionMessage" role="status" aria-live="polite">{{ autoConnectionMessage }}</p>
+        <article v-for="[nodeId, reason] in connectionAttention" :key="nodeId" class="pairing-panel">
+          <h3>{{ activePairedPeers.find(peer => peer.nodeId === nodeId)?.displayName ?? nodeId }}：自动重试已暂停</h3>
+          <p>修正地址或配对后可重新尝试。暂停仅限当前窗口，不会断开其他设备或删除配对。</p>
+          <details><summary>原因与处理建议</summary><p style="white-space: pre-line">{{ reason }}</p></details>
+          <button class="ghost-button" type="button" :disabled="peerConnectionBusy !== null || manualControlBusy" @click="inspectAttentionPeer(nodeId)">检查此设备的地址与配对</button>
+          <button class="ghost-button" type="button" :disabled="peerConnectionBusy !== null || manualControlBusy" @click="retryPairedPeer(nodeId)">问题已处理，重新尝试</button>
+        </article>
       </div>
-      <section v-if="snapshot?.backendMode === 'tauri_demo'" class="pairing-panel" aria-labelledby="connect-peer-title">
-        <h3 id="connect-peer-title">连接已配对设备</h3>
+      <details v-if="snapshot?.backendMode === 'node_runtime'" class="pairing-panel" aria-labelledby="connect-peer-title" :open="!!manualControlMessage || !!credentialCheckMessage || connectionAttention.size > 0">
+        <summary id="connect-peer-title">手动连接与配对检查</summary>
         <p>优先自动发现；若网络不支持发现，会重试上次成功认证的地址。首次连接或端口变化时才需要填写对方 CapyIO 的地址和“本机控制端口”，不是 Android 无线调试端口。</p>
         <p v-if="pairedPeersError" role="alert">{{ pairedPeersError }}</p>
         <button class="ghost-button" type="button" @click="refreshPairedPeers">刷新已配对设备</button>
         <button class="ghost-button" type="button" :disabled="!manualControlNodeId || credentialCheckBusy" @click="checkCurrentPairedCredential">检查当前账号配对凭据</button>
-        <button class="ghost-button" type="button" :disabled="!manualControlNodeId || manualControlBusy" @click="preparePairRenewal">为所选设备更新配对</button>
         <p role="status" aria-live="polite">{{ credentialCheckMessage }}</p>
-        <p v-if="!activePairedPeers.length">尚无可连接的配对设备。请先在下方生成邀请，并在 Android 中导入；保存地址不能代替配对。</p>
+        <p v-if="!activePairedPeers.length">尚无可连接的配对设备。请使用「连接一台新设备」：任一端显示 PIN，另一端输入，双方确认后保存信任。</p>
         <form v-else class="connection-profile-form" @submit.prevent="connectManualControlEndpoint">
           <label>要连接的已配对设备<select v-model="manualControlNodeId" required :disabled="manualControlBusy" @change="useDiscoveredEndpoint"><option disabled value="">请选择设备</option><option v-for="peer in activePairedPeers" :key="peer.nodeId" :value="peer.nodeId">{{ peer.displayName }} · {{ peer.nodeId }}</option></select></label>
           <PairedPeerDiagnostics :peer="activePairedPeers.find(peer => peer.nodeId === manualControlNodeId)" />
-          <label>设备 IP 地址<input v-model="manualControlHost" required maxlength="45" autocomplete="off" :disabled="manualControlBusy" placeholder="例如 192.168.1.20"></label>
+          <label>设备 IP 地址<input id="paired-control-host" v-model="manualControlHost" required maxlength="45" autocomplete="off" :disabled="manualControlBusy" placeholder="例如 192.168.1.20"></label>
           <label>CapyIO 本机控制端口<input v-model.number="manualControlPort" required type="number" min="1" max="65535" :disabled="manualControlBusy" aria-describedby="control-port-help"></label>
           <p id="control-port-help">到平板 CapyIO → 设置 → 设备连接状态查看。应用重启后端口可能变化。</p>
           <div><button class="primary-button" type="submit" :disabled="manualControlBusy || peerConnectionBusy !== null || !manualControlNodeId || connectedPeerIds.has(manualControlNodeId)">{{ connectedPeerIds.has(manualControlNodeId) ? '设备已连接' : manualControlBusy ? '认证并同步中…' : '连接设备' }}</button><button v-if="connectedPeerIds.has(manualControlNodeId)" class="ghost-button" type="button" :disabled="manualControlBusy || peerConnectionBusy !== null" @click="disconnectSelectedPairedPeer">断开当前连接</button><button class="ghost-button" type="button" :disabled="manualControlBusy" @click="useDiscoveredEndpoint">使用发现的地址</button><button class="ghost-button" type="button" @click="navigate('remote')">查看远程资源</button></div>
         </form>
         <p role="status" aria-live="polite" style="white-space: pre-line">{{ manualControlMessage }}</p>
         <p>连接仍校验配对证书和设备身份；不会因填写 IP 自动授权控制 Windows。</p>
-      </section>
-      <section v-if="snapshot?.backendMode === 'tauri_demo'" class="pairing-panel" aria-labelledby="paired-listener-title">
-        <h3 id="paired-listener-title">允许已配对设备主动连接</h3>
-        <p>选择本机网段地址和已配对设备后启动监听。平板填写此地址与端口即可发起连接；首次配对仍需导入邀请，旧版单向证书需重新配对。</p>
-        <form class="connection-profile-form" @submit.prevent="startPairedListener">
-          <label>本机监听 IP 地址<select v-if="discoveryInterfaces.length" v-model="pairedListenerHost" required :disabled="pairedListenerBusy || pairedListenerActive"><option disabled value="">请选择网段</option><option v-for="item in discoveryInterfaces" :key="`listen:${item.interfaceIndex}:${item.ipv4}`" :value="item.ipv4">{{ item.ipv4 }} · 网卡 {{ item.interfaceIndex }}</option></select><input v-else v-model="pairedListenerHost" required maxlength="45" autocomplete="off" :disabled="pairedListenerBusy || pairedListenerActive" placeholder="本机局域网 IP"></label>
-          <label>本机控制端口<input v-model.number="pairedListenerPort" required type="number" min="1" max="65535" :disabled="pairedListenerBusy || pairedListenerActive"></label>
-          <p>目标已配对节点：{{ activePairedPeers.find(peer => peer.nodeId === (pairedListenerActive ? pairedListenerNodeId : manualControlNodeId))?.displayName ?? '请在上方选择设备' }}</p>
-          <div><button class="primary-button" type="submit" :disabled="pairedListenerBusy || pairedListenerActive || manualControlBusy || peerConnectionBusy !== null || !manualControlNodeId || connectedPeerIds.has(manualControlNodeId)">{{ pairedListenerActive ? '正在监听' : '启动入站监听' }}</button><button class="ghost-button" type="button" :disabled="pairedListenerBusy || !pairedListenerActive" @click="stopPairedListener">停止监听</button></div>
-        </form>
+      </details>
+      <details v-if="snapshot?.backendMode === 'node_runtime'" class="pairing-panel" aria-labelledby="paired-listener-title" :open="pairedListenerActive || !!pairedListenerMessage">
+        <summary id="paired-listener-title">后台控制监听</summary>
+
         <p role="status" aria-live="polite">{{ pairedListenerMessage }}</p>
-      </section>
-      <section v-if="androidNode" class="pairing-panel" aria-labelledby="android-connect-peer-title">
-        <h3 id="android-connect-peer-title">从本机连接已配对节点</h3>
-        <p>初版手动入口：目标 Windows 节点须已启动 CapyIO 控制监听，且使用支持双向认证的新配对邀请。这里只填写对端 CapyIO 控制端口，不是 ADB 端口。连接请求不会跳过证书校验。</p>
+      </details>
+      <details v-if="androidNode" class="pairing-panel" aria-labelledby="android-connect-peer-title" :open="!!manualControlMessage || androidDialPending">
+        <summary id="android-connect-peer-title">自动连接失败？手动填写地址</summary>
+        <p>填写对端设备的局域网地址和 CapyIO 后台控制监听端口。</p>
         <p v-if="pairedPeersError" role="alert">{{ pairedPeersError }}</p>
-        <p v-if="activePairedPeers.length !== 1">当前需恰好一个有效配对节点。请先导入新的配对邀请。</p>
-        <form v-else class="connection-profile-form" @submit.prevent="connectManualControlEndpoint">
-          <p>目标：{{ activePairedPeers[0]?.displayName }} · {{ activePairedPeers[0]?.nodeId }}</p>
-          <PairedPeerDiagnostics :peer="activePairedPeers[0]" />
-          <label>Windows IP 地址<input v-model="manualControlHost" required maxlength="45" autocomplete="off" :disabled="manualControlBusy || androidDialPending" placeholder="例如 192.168.1.20"></label>
-          <label>Windows CapyIO 控制端口<input v-model.number="manualControlPort" required type="number" min="1" max="65535" :disabled="manualControlBusy || androidDialPending"></label>
-          <div><button class="primary-button" type="submit" :disabled="manualControlBusy || androidDialPending || (controlPlane?.authenticatedConnectionCount ?? 0) > 0">{{ androidDialPending ? '正在认证…' : (controlPlane?.authenticatedConnectionCount ?? 0) > 0 ? '已连接' : '连接设备' }}</button></div>
+        <form v-if="activePairedPeers.length" class="connection-profile-form" @submit.prevent="connectManualControlEndpoint">
+          <label>目标设备<select v-model="manualControlNodeId" required @change="useDiscoveredEndpoint"><option disabled value="">请选择设备</option><option v-for="peer in activePairedPeers" :key="peer.nodeId" :value="peer.nodeId">{{ peer.displayName }} · {{ peer.nodeId }}</option></select></label>
+          <PairedPeerDiagnostics :peer="activePairedPeers.find(p => p.nodeId === manualControlNodeId)" />
+          <label>对端 IP 地址<input id="android-control-host" v-model="manualControlHost" required maxlength="45" autocomplete="off" :disabled="manualControlBusy || androidDialPending" placeholder="例如 192.168.1.20"></label>
+          <label>对端 CapyIO 控制端口<input v-model.number="manualControlPort" required type="number" min="1" max="65535" :disabled="manualControlBusy || androidDialPending"></label>
+          <div><button class="primary-button" type="submit" :disabled="!manualControlNodeId || manualControlBusy || androidDialPending || connectedPeerIds.has(manualControlNodeId)">连接设备</button>
+          <button v-if="connectedPeerIds.has(manualControlNodeId)" class="ghost-button" type="button" @click="disconnectSelectedPairedPeer">断开当前连接</button></div>
         </form>
         <p role="status" aria-live="polite">{{ manualControlMessage }}</p>
-      </section>
+      </details>
       <details>
       <summary>旧功能兼容地址（不是设备连接）</summary>
       <p>首选对端地址可复用于尚未单独保存地址的功能。端口、token 和显示凭据仍按功能隔离；保存地址不建立连接、配对或授权。</p>
@@ -1540,7 +1573,7 @@ async function refreshVisibleState(): Promise<void> {
       <section v-if="androidNode" class="pairing-panel" aria-labelledby="background-waiting-title">
         <h3 id="background-waiting-title">后台节点连接</h3>
         <label class="checkbox-row"><input v-model="backgroundWaitingEnabled" type="checkbox" :disabled="backgroundWaitingBusy" @change="toggleBackgroundWaiting"> 后台保持节点在线</label>
-        <p>开启后，即使未选择共享硬件，平板也会显示运行通知并等待已配对设备连接。关闭仅撤销后台等待，不会自动启动或停止任何硬件。首次配对仍需导入邀请。</p>
+        <p>开启后，即使未选择共享硬件，平板也会显示运行通知并等待已配对设备连接。关闭仅撤销后台等待，不会自动启动或停止任何硬件。首次配对请使用上方 PIN 入口。</p>
         <p role="status" aria-live="polite">{{ backgroundWaitingMessage }}</p>
         <h3>已记住的资源权限</h3>
         <p>“允许并记住”按设备和具体资源保存。重新配对后需要重新允许；触控板许可不会自动开放振动器、麦克风或摄像头。</p>
@@ -1555,50 +1588,26 @@ async function refreshVisibleState(): Promise<void> {
         <div><dt>本机控制端口</dt><dd>{{ controlPlane?.listenPort ?? (androidNode ? '尚未监听' : '由对端发现') }}</dd></div>
         <div><dt>能力目录交换</dt><dd>{{ catalogExchangeStatus }}</dd></div>
       </dl>
-      <details v-if="snapshot?.backendMode === 'tauri_demo'">
+      <details v-if="snapshot?.backendMode === 'node_runtime'">
         <summary>Windows 配对身份诊断</summary>
         <p>当前进程身份 SID：<code>{{ controlPlane?.processUserSid ?? '读取失败' }}</code></p>
         <p>当前进程配对目录：<code>{{ controlPlane?.pairingStorePath ?? '不可用' }}</code></p>
         <p>这里显示的是诊断信息，不表示已发现账号不匹配。若管理员窗口的 SID 或目录不同，原账号的 DPAPI 凭据不能直接迁移；若两项相同但仍报证书错误，应核对已选设备与双方的配对邀请。不会自动信任证书；切勿手工复制私钥文件。</p>
       </details>
-      <section class="pairing-panel" aria-labelledby="pairing-title">
-        <h3 id="pairing-title">添加新设备（首次配对）</h3>
-        <template v-if="androidNode">
-          <p>本机 Node ID：<code>{{ localNode?.id ?? '服务尚未就绪' }}</code></p>
-          <p>在 Windows 设置中输入这个 ID 生成一次性邀请，再回到这里导入。邀请包含设备私钥材料，导入成功后应删除原文件。</p>
-          <button class="primary-button" type="button" :disabled="!localNode" @click="importPairingInvitation">导入 .cpi 配对邀请</button>
+      <details :open="!!pairingMessage || pairedPeersError.includes('RePairRequired')" class="pairing-panel" aria-labelledby="pairing-title">
+        <summary id="pairing-title">配对与个人设备信任</summary>
+        <template v-if="api.resetV2Pairing">
+          <p v-if="pairedPeersError.includes('RePairRequired')">本机保存了旧版配对。启用 v2 后，请与每台设备重新确认 PIN。旧记录会保留。</p>
+          <button v-if="pairedPeersError.includes('RePairRequired')" class="primary-button" @click="resetPairing">启用 v2 并重新配对</button>
+          <label v-for="peer in meshStatus?.peers.filter(p => activePairedPeers.some(a => a.nodeId === p.nodeId))" :key="peer.nodeId" class="checkbox-row">
+            <input type="checkbox" :checked="peer.trustedPersonal" @change="changePersonal(peer.nodeId, $event)">
+            将 {{ activePairedPeers.find(p => p.nodeId === peer.nodeId)?.displayName ?? peer.nodeId }} 标记为个人设备
+          </label>
         </template>
-        <form v-else-if="snapshot?.backendMode === 'tauri_demo'" class="connection-profile-form" @submit.prevent="createPairingInvitation">
-          <label>目标 Android Node ID
-            <input v-model="pairingTargetNodeId" required maxlength="36" autocomplete="off" placeholder="在 Android 设置页复制 UUID">
-          </label>
-          <label>新设备备注名（不是上方已配对设备）
-            <input v-model="pairingTargetName" required maxlength="128" autocomplete="off" placeholder="例如 Y700 平板">
-          </label>
-          <label class="checkbox-row"><input v-model="renewExistingPair" type="checkbox" :disabled="pairingBusy"> 更新同一 Node ID 的现有配对</label>
-          <p v-if="renewExistingPair">仅在两端确实是同一设备时使用。Windows 当前账号必须能解密旧凭据；签发后旧连接会中断，必须立即在平板导入新邀请才能恢复。不会自动替换平板证书。</p>
-          <label v-if="renewExistingPair" class="checkbox-row"><input v-model="renewPairAcknowledged" type="checkbox" :disabled="pairingBusy"> 我已确认旧连接会暂时中断，并会在平板导入新邀请</label>
-          <button class="primary-button" type="submit" :disabled="pairingBusy || (renewExistingPair && !renewPairAcknowledged)">{{ pairingBusy ? '正在签发…' : renewExistingPair ? '更新配对并生成邀请' : '生成配对邀请' }}</button>
-        </form>
         <p v-if="pairingMessage" role="status" aria-live="polite">{{ pairingMessage }}</p>
-      </section>
-      <form v-if="snapshot?.backendMode === 'tauri_demo'" class="connection-profile-form" @submit.prevent="startDiscoveryListener">
-        <label>发现附近设备使用的本机网络
-          <select v-model="discoveryInterfaceIpv4" required :disabled="controlPlane?.discoveryState === 'listening' || discoveryBusy || interfaceBusy" @change="chooseDiscoveryInterface">
-            <option disabled value="">请选择本机网络</option>
-            <option v-for="item in discoveryInterfaces" :key="`${item.interfaceIndex}:${item.ipv4}`" :value="item.ipv4">{{ item.ipv4 }} · 网卡 {{ item.interfaceIndex }}</option>
-          </select>
-        </label>
-        <div>
-          <button class="ghost-button" type="button" :disabled="controlPlane?.discoveryState === 'listening' || discoveryBusy || interfaceBusy" @click="refreshDiscoveryInterfaces">刷新网卡</button>
-          <button class="primary-button" type="submit" :disabled="!discoveryInterfaceIpv4 || controlPlane?.discoveryState === 'listening' || discoveryBusy || interfaceBusy">启动发现</button>
-          <button class="ghost-button" type="button" :disabled="controlPlane?.discoveryState !== 'listening' || discoveryBusy" @click="stopDiscoveryListener">停止发现</button>
-        </div>
-        <p role="status" aria-live="polite">{{ interfaceMessage }}</p>
-        <p role="status" aria-live="polite">{{ discoveryMessage }}</p>
-        <p>这里选择的是本机地址，不是手机的无线调试端口。自动发现仅覆盖支持组播的网络；VPN、访客 Wi-Fi 或网络隔离可能阻止发现。</p>
-      </form>
-      <p>已配对设备只需一条认证控制连接即可发现和更新共享资源目录。当前首次配对采用目标绑定的离线邀请文件；尚未提供二维码、口令确认与自动轮换。音视频与输入等现有数据通道仍保留各自的 Route 配置，连接资源目录不会自动开始共享硬件。</p>
+      </details>
+      <p v-if="api.getMeshStatus">后台节点会在可用 IPv4 网卡上发现并公告设备。</p>
+      <p>配对后连接设备，即可查看对方共享的资源。连接不会自动启动硬件，首次使用每项资源仍需授权。</p>
       <button class="ghost-button" type="button" @click="navigate('controller')">手柄连接设置</button>
       <button class="ghost-button" type="button" @click="navigate('display')">显示连接设置</button>
     </section>
@@ -1618,9 +1627,21 @@ async function refreshVisibleState(): Promise<void> {
       <p>全屏触控板会尽量避开导航手势，但 Android 或设备厂商保留的三指系统手势无法由普通应用完全屏蔽。</p>
     </section>
 
-    <section v-if="view === 'workspace' && snapshot?.warnings.length" class="warning-stack" aria-label="Warnings">
+    <section v-if="view === 'workspace' && snapshot?.warnings.length" class="warning-stack" aria-label="运行提示">
       <p v-for="warning in snapshot.warnings" :key="warning">{{ warning }}</p>
     </section>
+    <details v-if="view === 'settings'" class="info-panel">
+      <summary>功能支持与使用条件</summary>
+      <p>首次使用请先连接设备，再选择资源。应用安装完成不代表系统投影组件已经安装；缺少组件时请按功能页提示处理，无需反复配对。</p>
+      <ul>
+        <li>音频与触控板：电脑需已配置对应驱动和服务。</li>
+        <li>摄像头：电脑需已注册虚拟相机；普通权限使用还需配置相机共享服务。</li>
+        <li>手柄与体感（实验）：电脑需相应输出后端。DS4、Xbox 360 和仅体感模式的游戏支持不同，收到数据不等于游戏已经使用。</li>
+        <li>振动（实验）：需设备支持和单独授权；不同设备的强度与效果可能不同。</li>
+        <li>显示共享（实验）：需额外显示组件，Core 包未包含显示引擎；已有短时验收，完整恢复验证仍待完成。</li>
+      </ul>
+      <p>实验功能已有部分实机验证，但尚未覆盖完整兼容与恢复场景。当前适用于可信局域网或 Tailscale。</p>
+    </details>
     <details v-if="view === 'settings'" class="info-panel">
       <summary>版本与运行检查</summary>
       <button class="ghost-button" type="button" @click="refreshDiagnostics">刷新检查</button>
@@ -1632,28 +1653,34 @@ async function refreshVisibleState(): Promise<void> {
       </template>
     </details>
     <details v-if="view === 'settings'" class="info-panel">
-      <summary>开发诊断与兼容接入</summary>
-      <p>{{ localNode?.displayName }} · {{ snapshot?.backendMode }}。演示目录不代表实际设备或连接。</p>
-      <button class="ghost-button" type="button" @click="navigate('workspace')">演示目录与运行事件</button>
-      <button v-if="liveImu" class="ghost-button" type="button" @click="navigate('imu')">SensorServer 兼容接入</button>
+      <summary>节点诊断</summary>
+      <p>{{ localNode?.displayName }} · {{ snapshot?.backendMode }}。</p>
+      <button class="ghost-button" type="button" @click="navigate('workspace')">节点目录与运行事件</button>
       <button v-if="androidNode" class="ghost-button" type="button" @click="openAndroidNativeDiagnostics">原生诊断</button>
-      <button v-else class="ghost-button" type="button" :disabled="loading" @click="resetDemo">重置演示数据</button>
     </details>
     <p v-if="errorMessage" class="error-banner" role="alert">{{ errorMessage }}</p>
-    <section v-if="loading && !snapshot" class="loading-panel">Loading Runtime snapshot…</section>
+    <section v-if="!snapshot" class="loading-panel" role="status">
+      <p>{{ loading ? '正在连接本机节点…' : '暂时无法读取本机节点，请重试。' }}</p>
+      <button v-if="!loading" type="button" class="ghost-button" @click="load">重新读取</button>
+    </section>
+    <section v-if="initializationProblems.length" class="info-panel" aria-label="部分状态未能读取">
+      <p role="status">部分功能状态暂未读到，已读取的设备目录仍可使用。</p>
+      <button type="button" class="ghost-button" :disabled="loading" @click="load">重新读取功能状态</button>
+      <details><summary>查看受影响的功能</summary><ul><li v-for="problem in initializationProblems" :key="problem.label">{{ problem.label }}：{{ problem.detail }}</li></ul></details>
+    </section>
 
     <template v-if="view === 'quick'">
       <AudioUsePanel v-if="selectedLocalAudioDirection" :api="api" :direction="selectedLocalAudioDirection" />
       <details v-if="selectedLocalAudioDirection && selectedAction" :open="['active', 'starting', 'stopping'].includes(selectedAction.status)">
         <summary>高级：本机音频诊断与停止</summary>
         <p>此处只控制旧本机音频 worker，不会连接 Windows，也不会创建跨设备 Route。若旧功能正在运行，请先在此停止，再使用上方跨设备入口。</p>
-        <QuickActionCard :action="selectedAction" :busy="busyActionId === selectedAction.id" :audio-endpoints="null" @invoke="invokeQuickAction" @refresh-endpoints="refreshAudioEndpoints" @select-endpoint="selectAudioEndpoint" />
+        <QuickActionCard :action="selectedAction" :busy="busyActionId === selectedAction.id" @invoke="invokeQuickAction" />
         <button class="ghost-button" type="button" @click="navigate('audio-settings')">旧音频连接诊断设置</button>
       </details>
       <CameraUsePanel v-if="androidNode && selectedActionId?.includes('camera')" :api="api" />
-      <details v-if="androidNode && selectedActionId?.includes('camera') && selectedAction"><summary>高级：仅启动本机相机采集</summary><QuickActionCard :action="selectedAction" :busy="busyActionId === selectedAction.id" :audio-endpoints="null" @invoke="invokeQuickAction" @refresh-endpoints="refreshAudioEndpoints" @select-endpoint="selectAudioEndpoint" /></details>
+      <details v-if="androidNode && selectedActionId?.includes('camera') && selectedAction"><summary>高级：仅启动本机相机采集</summary><QuickActionCard :action="selectedAction" :busy="busyActionId === selectedAction.id" @invoke="invokeQuickAction" /></details>
       <section v-else-if="!selectedLocalAudioDirection" class="capability-grid">
-        <QuickActionCard v-if="selectedAction" :action="selectedAction" :busy="busyActionId === selectedAction.id" :audio-endpoints="audioEndpoints?.actionId === selectedAction.id ? audioEndpoints : null" @invoke="invokeQuickAction" @refresh-endpoints="refreshAudioEndpoints" @select-endpoint="selectAudioEndpoint" />
+        <QuickActionCard v-if="selectedAction" :action="selectedAction" :busy="busyActionId === selectedAction.id" @invoke="invokeQuickAction" />
       </section>
       <p v-if="!selectedAction" class="info-panel">此功能当前不可用，请返回资源列表刷新后重试。</p>
       <div class="resource-detail-links" aria-label="资源操作入口">
@@ -1670,42 +1697,7 @@ async function refreshVisibleState(): Promise<void> {
       <p v-if="selectedCapability.ports.some(port => port.direction === 'source')">共享选择与运行相互独立。停止当前功能不会取消共享选择，取消共享选择也不会自动停止正在运行的功能。</p>
     </section>
     <section v-if="panelActions.length" class="capability-grid" aria-label="面板功能控制">
-      <QuickActionCard v-for="action in panelActions" :key="action.id" :action="action" :busy="busyActionId === action.id" :audio-endpoints="null" @invoke="invokeQuickAction" @refresh-endpoints="refreshAudioEndpoints" @select-endpoint="selectAudioEndpoint" />
-    </section>
-
-    <section v-if="view === 'imu' && liveImu" class="info-panel imu-lab imu-live" aria-labelledby="imu-live-title">
-      <header class="imu-lab__header">
-        <div>
-          <p class="eyebrow">Physical IMU lab · trusted LAN only</p>
-          <h2 id="imu-live-title">Android 实时加速度与角速度</h2>
-          <p>{{ liveImu.profile }} · Runtime {{ liveImu.routeState }} · epoch {{ liveImu.streamEpoch }}<template v-if="liveImu.sequence !== null"> · sequence {{ liveImu.sequence }}</template></p>
-        </div>
-        <StatusPill :tone="liveImuTone" :label="liveImu.status" />
-      </header>
-      <form class="imu-live__controls" @submit.prevent="startLiveImu">
-        <label>手机 IP<input v-model="liveImuIp" type="text" inputmode="decimal" autocomplete="off" placeholder="例如 192.168.1.20" :disabled="liveImuRunning || liveImu.status === 'unsupported'" /></label>
-        <label>端口<input v-model.number="liveImuPort" type="number" min="1" max="65535" :disabled="liveImuRunning || liveImu.status === 'unsupported'" /></label>
-        <button class="primary-button" type="submit" :disabled="liveImuBusy || liveImuRunning || liveImu.status === 'unsupported' || !liveImuIp.trim()">连接</button>
-        <button class="ghost-button" type="button" :disabled="liveImuBusy || !liveImuRunning" @click="stopLiveImu">停止</button>
-      </form>
-      <p v-if="liveImu.problem" class="error-banner" role="status"><strong v-if="liveImu.problemCode">{{ liveImu.problemCode }} · </strong>{{ liveImu.problem }}</p>
-      <div class="imu-lab__grid">
-        <div>
-          <h3>Live Numeric Panel</h3>
-          <div class="metric-grid">
-            <div class="metric-tile"><span class="metric-tile__label">Acceleration X</span><strong class="metric-tile__value">{{ liveImu.acceleration?.x.toFixed(3) ?? "—" }}</strong><span class="metric-tile__detail">m/s²</span></div>
-            <div class="metric-tile"><span class="metric-tile__label">Acceleration Y</span><strong class="metric-tile__value">{{ liveImu.acceleration?.y.toFixed(3) ?? "—" }}</strong><span class="metric-tile__detail">m/s²</span></div>
-            <div class="metric-tile"><span class="metric-tile__label">Acceleration Z</span><strong class="metric-tile__value">{{ liveImu.acceleration?.z.toFixed(3) ?? "—" }}</strong><span class="metric-tile__detail">m/s²</span></div>
-          </div>
-          <p class="imu-lab__detail">Angular velocity: {{ liveImu.angularVelocity ? `${liveImu.angularVelocity.x.toFixed(3)}, ${liveImu.angularVelocity.y.toFixed(3)}, ${liveImu.angularVelocity.z.toFixed(3)}` : "—" }} rad/s</p>
-        </div>
-        <dl class="imu-lab__sinks">
-          <div><dt>Runtime Route</dt><dd><StatusPill :tone="liveImuTone" :label="liveImu.routeState" /><span>{{ liveImu.routeId }}</span></dd></div>
-          <div><dt>Connection</dt><dd><StatusPill :tone="liveImuTone" :label="liveImu.status" /><span>{{ liveImu.endpoint ?? "未配置" }}</span></dd></div>
-          <div><dt>Live samples</dt><dd><span>{{ liveImu.receivedSamples }} received · {{ liveImu.clockDomainId ?? "no clock yet" }}</span></dd></div>
-          <div><dt>Evidence boundary</dt><dd><span>真实手机数据；明文 ws:// 仅限可信局域网实验，不代表生产安全。</span></dd></div>
-        </dl>
-      </div>
+      <QuickActionCard v-for="action in panelActions" :key="action.id" :action="action" :busy="busyActionId === action.id" @invoke="invokeQuickAction" />
     </section>
 
     <section v-if="view === 'quick' && androidAudio && (selectedActionId?.includes('microphone') || selectedActionId?.includes('speaker'))" class="info-panel imu-lab" aria-labelledby="android-audio-title">
@@ -1766,8 +1758,10 @@ async function refreshVisibleState(): Promise<void> {
     </section>
 
     <AndroidAudioConnection v-if="(view === 'settings' || view === 'audio-settings') && androidAudio" :key="view" :api="api" :state="androidAudio" :suggested-host="preferredPeerHost" :initial-direction="view === 'audio-settings' && selectedActionId === 'capyio.quick-action.android-speaker' ? 'speaker' : 'microphone'" :expanded="view === 'audio-settings'" />
-    <DisplayReceiverPanel v-if="view === 'display'" :api="api" />
+    <DisplayReceiverPanel :api="api" v-if="view === 'display'" />
 
+      <ControllerUsePanel v-if="view === 'controller'" :key="`${workflowPeer ?? 'default'}:${workflowControllerMode ?? 'default'}`" :nodes="controllerUseNodes" :state="controllerUse" :busy="controllerUseBusy" :error="controllerUseError" :preferred-peer="workflowPeer" :preferred-mode="workflowControllerMode" @start="startControllerUse" @stop="stopControllerUse" />
+    <ControllerSettingsPanel v-if="view === 'controller' && !androidNode" :api="api" :nodes="controllerSettingsNodes" />
     <section v-if="view === 'controller' && gamepad" class="info-panel gamepad-lab gamepad-lab--primary" aria-labelledby="gamepad-lab-title">
       <header class="imu-lab__header">
         <div>
@@ -1781,7 +1775,6 @@ async function refreshVisibleState(): Promise<void> {
           <button class="ghost-button" type="button" :disabled="gamepadBusy || (androidNode ? gamepad.androidInput.status !== 'connected' : ['listening', 'connected'].includes(gamepad.androidInput.status))" @click="updateGamepad({ kind: 'reset' })">全部归零</button>
         </div>
       </header>
-      <ControllerUsePanel :nodes="controllerUseNodes" :state="controllerUse" :busy="controllerUseBusy" :error="controllerUseError" @start="startControllerUse" @stop="stopControllerUse" />
       <template v-if="androidNode">
       <details><summary>高级：仅启动本机采集</summary>
       <div class="resource-detail__notice">
@@ -1800,128 +1793,34 @@ async function refreshVisibleState(): Promise<void> {
           <input aria-label="平板振动强度" type="range" min="0" max="100" step="5" :value="hapticsSettings.strength" :disabled="hapticsBusy || !hapticsSettings.available" @change="changeHapticsStrength" />
         </label>
         <p v-if="hapticsSettings">{{ hapticsSettings.available ? '0% 关闭振动；强度保存在平板。Windows 启动手柄时可一起申请游戏振动，首次在这里确认。两路游戏马达合成为本机振动器强度。' : '设备未报告可用振动器。' }}</p>
-        <label v-for="capability in controllerLocalOptions" :key="capability.id"><input type="checkbox" :checked="capability.selectedForSharing" :disabled="busyCapabilityId === capability.id" @change="toggleCapability(capability, ($event.target as HTMLInputElement).checked)" /> 向已连接节点公开{{ capability.capabilityClass === 'imu' ? '仅体感模式' : '游戏振动' }}</label>
+        <label v-for="capability in controllerLocalOptions" :key="capabilityKey(capability)"><input type="checkbox" :checked="capability.selectedForSharing" :disabled="busyCapabilityId === capability.id" @change="toggleCapability(capability, ($event.target as HTMLInputElement).checked)" /> 向已连接节点公开{{ capability.capabilityClass === 'imu' ? '仅体感模式' : '游戏振动' }}</label>
         <p>启动触控手柄时自动采集加速度和陀螺仪，无需再启动独立 IMU。关闭后仅发送手柄操作；不会停止另行启动的运动传感器。</p>
-        <p v-if="gamepadMotion">体感状态：{{ !gamepadMotion.enabled ? '关闭' : gamepadMotion.available ? '实时采集中' : '未采集或等待有效采样' }} · 独立 IMU：{{ gamepadMotion.independentActive ? '使用中' : '未启动' }}</p>
-        <p>本版两项功能仍共用接收目标；DSU 遇到无效体感会停止导出，恢复采集后需重新启动 DSU。</p>
-      </div>
-      <p class="gamepad-lab__note">使用上方“开始使用”自动准备两端。接收地址和临时凭据通过认证连接同步；当前兼容数据通道用于可信网络或 Tailscale。</p>
-      <p class="gamepad-lab__note">当前目标：{{ gamepad.androidInput.endpoint ?? '等待已连接的 Windows 开启监听' }}</p>
-      <details>
-      <summary>高级：手动配置兼容连接</summary>
-      <form class="dsu-lab-bar android-lab-bar" @submit.prevent="configureAndroidController">
-        <label>Windows IPv4<input v-model="gamepadAndroidHost" type="text" inputmode="decimal" placeholder="100.66.231.100" :disabled="gamepadAndroidBusy || gamepad.androidInput.status === 'connected'" /></label>
-        <label>UDP 端口<input v-model.number="gamepadAndroidPort" type="number" min="1" max="65535" :disabled="gamepadAndroidBusy || gamepad.androidInput.status === 'connected'" /></label>
-        <label>桌面 token<input v-model="gamepadAndroidToken" type="text" autocomplete="off" placeholder="8–64 位十六进制" :disabled="gamepadAndroidBusy || gamepad.androidInput.status === 'connected'" /></label>
-        <button class="primary-button" type="submit" :disabled="gamepadAndroidBusy || gamepad.androidInput.status === 'connected'">保存发送目标</button>
-        <StatusPill :tone="gamepad.androidInput.status === 'connected' ? 'success' : gamepad.androidInput.status === 'failed' ? 'danger' : 'warning'" :label="gamepad.androidInput.status" />
-      </form>
-      </details>
-      </template>
-      <template v-else>
-      <p class="gamepad-lab__note">桌面模拟器和 Android 真机共用完整 <code>GamepadState</code> 检查器。Android 每个 UDP 数据报携带按键、摇杆、扳机与 IMU 完整快照；序列回退会被拒绝，超过 350ms 未收到数据会强制手柄归零。</p>
-      <ControllerSettingsPanel :api="api" :nodes="controllerSettingsNodes" />
-      <details><summary>高级：手动输出与诊断（不用于跨端一键启动）</summary>
-      <details class="gamepad-lab__note">
-      <summary>高级：输入接收与网络诊断</summary>
-      <div class="dsu-lab-bar android-lab-bar">
-        <div><span>Android controller input</span><strong>{{ gamepad.androidInput.lanHostHint ?? '本机局域网 IPv4' }}:{{ gamepadAndroidPort }} · token {{ gamepad.androidInput.pairingToken ?? '启动后生成' }}</strong></div>
-        <label>UDP 端口<input v-model.number="gamepadAndroidPort" type="number" min="1" max="65535" :disabled="gamepadAndroidBusy || gamepad.androidInput.status === 'listening' || gamepad.androidInput.status === 'connected'" /></label>
-        <button class="primary-button" type="button" :disabled="gamepadAndroidBusy || gamepad.androidInput.status === 'listening' || gamepad.androidInput.status === 'connected' || gamepad.dsuProjection.status === 'active'" @click="startAndroidGamepad">监听手机</button>
-        <button class="ghost-button" type="button" :disabled="gamepadAndroidBusy || !['listening', 'connected'].includes(gamepad.androidInput.status) || gamepad.dsuProjection.status === 'active'" @click="stopAndroidGamepad">停止监听</button>
-        <StatusPill :tone="gamepad.androidInput.status === 'connected' ? 'success' : gamepad.androidInput.status === 'failed' ? 'danger' : 'warning'" :label="gamepad.androidInput.status" />
-      </div>
-      <div class="dsu-stats" aria-label="Android controller input counters">
-        <span>Accepted <strong>{{ gamepad.androidInput.acceptedPackets }}</strong></span>
-        <span>Rejected <strong>{{ gamepad.androidInput.rejectedPackets }}</strong></span>
-        <span>Replay <strong>{{ gamepad.androidInput.replayedPackets }}</strong></span>
-        <span>Timeout <strong>{{ gamepad.androidInput.peerTimeouts }}</strong></span>
-        <span>Age <strong>{{ gamepad.androidInput.packetAgeMillis ?? '—' }} ms</strong></span>
-        <span>Remote seq <strong>{{ gamepad.androidInput.remoteSequence ?? '—' }}</strong></span>
-        <span>Last <strong>{{ gamepad.androidInput.lastEvent }}</strong></span>
-      </div>
-      </details>
-      <details class="gamepad-lab__note">
-      <summary>仅体感模式：配合实体手柄（DSU）</summary>
-      <p>DS4 本身携带体感，不需要开启 DSU。点击切换会先停止当前输出，再启动所选模式；两者不会同时使用。若新模式启动失败，旧模式保持停止，可重新选择启动。</p>
-      <p>实体手柄通过有线、蓝牙或 USB/IP 接入电脑，由模拟器读取按键；此处选择“仅手机体感”补充陀螺仪，不创建虚拟手柄，也不转发实体手柄。模拟器需支持单独选择 DSU 运动输入。</p>
-      <div class="dsu-lab-bar">
-        <div><span>DSU loopback projection</span><strong>{{ gamepad.dsuProjection.endpoint ?? "127.0.0.1 · 未启动" }}</strong></div>
-        <label>端口<input v-model.number="gamepadDsuPort" type="number" min="1" max="65535" :disabled="gamepadDsuBusy || gamepad.dsuProjection.status === 'active' || !gamepad.dsuProjection.supported" /></label>
-        <label>数据<select v-model="gamepadDsuMode" :disabled="gamepadDsuBusy || gamepad.dsuProjection.status === 'active' || !gamepad.dsuProjection.supported"><option value="motion_only">仅手机体感</option><option value="motion_and_controls">手机体感 + 触控按键</option></select></label>
-        <button class="primary-button" type="button" :disabled="gamepadDsuBusy || gamepadWindowsBusy || gamepad.dsuProjection.status === 'active' || !gamepad.dsuProjection.supported" @click="startGamepadDsu">{{ gamepad.windowsProjection.status === 'active' ? '停止虚拟手柄并切换为 DSU' : '启动 DSU' }}</button>
-        <button class="ghost-button" type="button" :disabled="gamepadDsuBusy || gamepad.dsuProjection.status !== 'active'" @click="stopGamepadDsu">停止</button>
-        <StatusPill :tone="gamepad.dsuProjection.status === 'active' ? 'success' : gamepad.dsuProjection.status === 'failed' ? 'danger' : 'warning'" :label="gamepad.dsuProjection.status" />
-      </div>
-      <div class="dsu-stats" aria-label="DSU projection counters">
-        <span v-if="gamepad.androidInput.lastEvent === 'motion_unavailable_dsu_stopped'">体感样本失效，DSU 已停止；恢复采集后可重新启动。</span>
-        <span>Controls <strong>{{ gamepad.dsuProjection.controlsAccepted }} / {{ gamepad.dsuProjection.controlsSubmitted }}</strong></span>
-        <span>Mode <strong>{{ gamepad.dsuProjection.mode }}</strong></span>
-        <span>Subscribers <strong>{{ gamepad.dsuProjection.activeSubscribers }}</strong></span>
-        <span>Packets <strong>{{ gamepad.dsuProjection.padPacketsSent }}</strong></span>
-        <span>Queue full <strong>{{ gamepad.dsuProjection.controlsQueueFull }}</strong></span>
-        <span>Send errors <strong>{{ gamepad.dsuProjection.packetSendErrors }}</strong></span>
-        <span>Last <strong>{{ gamepad.dsuProjection.lastSubmit }}</strong></span>
-      </div>
-      </details>
-      <div class="dsu-lab-bar windows-gamepad-bar" aria-label="Windows virtual controller projection status">
-        <div>
-          <span>Windows virtual controller projection</span>
-          <strong>{{ gamepad.windowsProjection.deviceIdentity }} · {{ gamepad.windowsProjection.busId ?? '尚未创建 bus' }}</strong>
-        </div>
-        <label>设备<select v-model="gamepadWindowsKind" :disabled="gamepadWindowsBusy"><option value="dualshock4">DualShock 4（原生体感）</option><option value="xbox360">Xbox 360（无原生体感）</option></select></label>
-        <div v-if="gamepad.windowsProjection.controllerKind === 'dualshock4'">
-          <span>Loopback boundaries</span>
-          <strong>VIIPER {{ gamepad.windowsProjection.viiperEndpoint ?? '—' }} · USB/IP {{ gamepad.windowsProjection.usbipEndpoint ?? '—' }}</strong>
-        </div>
-        <div v-if="gamepad.windowsProjection.controllerKind === 'dualshock4'">
-          <span>Owned USB/IP port</span>
-          <strong>{{ gamepad.windowsProjection.ownedUsbipPort ?? '—' }}</strong>
-        </div>
-        <div>
-          <span>Read-only preflight</span>
-          <strong>VIIPER {{ gamepad.windowsProjection.viiperReady ? 'ready' : '—' }} · USB/IP {{ gamepad.windowsProjection.usbipReady ? 'ready' : '—' }} · XInput runtime {{ gamepad.windowsProjection.xinputAvailable ? 'available' : '—' }} · active {{ gamepad.windowsProjection.xinputReady ? 'yes' : 'no' }} · exports {{ gamepad.windowsProjection.exportCount }}</strong>
-        </div>
-        <div>
-          <span>Complete-state ingress</span>
-          <strong>packets {{ gamepad.windowsProjection.inputPackets }} · non-neutral {{ gamepad.windowsProjection.nonNeutralPackets }} · DS4 rejected {{ gamepad.windowsProjection.ds4RejectedPackets }} · XInput {{ gamepad.windowsProjection.xinputPackets }} · offline {{ gamepad.windowsProjection.inputOfflineEvents }} · remote seq {{ gamepad.windowsProjection.lastRemoteSequence ?? '—' }}</strong>
-        </div>
-        <button class="ghost-button" type="button" :disabled="gamepadWindowsBusy || !gamepad.windowsProjection.supported || gamepad.windowsProjection.status === 'active'" @click="refreshWindowsGamepadPreflight">{{ gamepadWindowsBusy ? '检查中…' : '只读预检' }}</button>
-        <button v-if="gamepad.windowsProjection.status !== 'active' || gamepad.windowsProjection.controllerKind !== gamepadWindowsKind" class="primary-button" type="button" :disabled="gamepadWindowsBusy || gamepadDsuBusy || gamepadAndroidBusy" @click="startWindowsGamepadProjection">{{ gamepad.dsuProjection.status === 'active' ? '停止 DSU 并切换为' : gamepad.windowsProjection.status === 'active' ? '停止当前设备并切换为' : '启动 Windows 手柄：' }} {{ gamepadWindowsKind === 'dualshock4' ? 'DS4（含体感）' : 'Xbox 360' }}</button>
-        <button v-if="gamepad.windowsProjection.status === 'active'" class="danger-button" type="button" :disabled="gamepadWindowsBusy || gamepadAndroidBusy" @click="stopWindowsGamepadProjection">停止手柄和接收</button>
-        <StatusPill :tone="gamepad.windowsProjection.status === 'active' ? 'success' : gamepad.windowsProjection.status === 'failed' || gamepad.windowsProjection.status === 'offline' ? 'danger' : 'warning'" :label="gamepad.windowsProjection.status" />
-      </div>
-      <p v-if="gamepad.windowsProjection.problem" class="error-banner" role="status"><strong v-if="gamepad.windowsProjection.problemCode">{{ gamepad.windowsProjection.problemCode }} · </strong>{{ gamepad.windowsProjection.problem }}</p>
-      <div class="gamepad-lab__note" aria-label="接收到的体感数据">
-        <h3>游戏振动</h3>
-        <label><input v-model="gamepadFeedbackEnabled" type="checkbox" /> 启动 DS4／Xbox 时同时申请游戏振动（首次仍需设备允许）</label>
-        <label>振动设备
-          <select :value="selectedGamepadFeedback?.id ?? ''" :disabled="gamepadFeedbackBusy || gamepadFeedbackRoutes.length > 0" @change="gamepadFeedbackTarget = ($event.target as HTMLSelectElement).value">
-            <option value="">请选择本次手柄对应的设备</option>
-            <option v-for="sink in gamepadFeedbackSinks" :key="sink.id" :value="sink.id">{{ sink.nodeName }} · {{ sink.displayName }}</option>
+        <label v-if="api.setScreenOrientationLock">屏幕方向锁定
+          <select :value="controllerOrientationLock" aria-label="控制器屏幕方向锁定" @change="changeControllerOrientationLock">
+            <option value="auto">跟随系统自动旋转</option>
+            <option value="locked">锁定当前方向（抑制旋转）</option>
+            <option value="landscape">锁定横屏</option>
+            <option value="reverse_landscape">锁定反向横屏</option>
+            <option value="sensor_landscape">横屏双向感应</option>
           </select>
         </label>
-        <button class="ghost-button" type="button" :disabled="gamepadFeedbackBusy || !selectedGamepadFeedback || (!gamepadFeedbackRoutes.length && gamepad.windowsProjection.status !== 'active')" @click="setGamepadFeedback(!gamepadFeedbackRoutes.length)">{{ gamepadFeedbackRoutes.length ? '停止振动／取消申请' : '启用游戏振动' }}</button>
-        <p role="status">{{ gamepadFeedbackMessage }}</p>
-        <p>振动状态：{{ gamepadFeedbackRoutes.length ? gamepadFeedbackRoutes.map(route => route.state === 'active' ? '使用中' : route.authorization === 'pending' ? '等待设备允许' : '正在启动').join('、') : '未启用' }}。强度可在上方设备设置或平板端调整；仅 DSU 模式不提供游戏振动。</p>
-        <p>游戏反馈：Windows 已接收 {{ gamepad.windowsProjection.feedbackPackets ?? 0 }} 帧；小马达 {{ gamepad.windowsProjection.feedbackSmallMotor ?? 0 }} / 大马达 {{ gamepad.windowsProjection.feedbackLargeMotor ?? 0 }}（0–255）。此计数不等于平板实际执行次数。</p>
-        <strong>{{ gamepad.motion.source === 'android_sensors' ? '已收到平板体感' : '尚未收到实时体感' }}</strong>
-        <p v-if="gamepad.motion.source === 'android_sensors'">角速度（rad/s）：{{ gamepad.motion.angularVelocity.map(value => value.toFixed(3)).join(' / ') }}；加速度（m/s²）：{{ gamepad.motion.acceleration.map(value => value.toFixed(3)).join(' / ') }}</p>
-        <p>这里是网络接收值，不代表游戏已读取。原生 DS4 体感不会自动推动摇杆；普通 Gamepad API 网页也不提供原生陀螺仪字段。游戏需支持 DS4 体感，或显式设置体感到鼠标/摇杆的映射。</p>
+        <button v-if="api.calibrateGamepadGyro" class="ghost-button" type="button" @click="calibrateControllerGyro">校准陀螺仪零偏</button>
+        <small v-if="controllerGyroMessage" role="status">{{ controllerGyroMessage }}</small>
+        <p v-if="gamepadMotion">体感状态：{{ !gamepadMotion.enabled ? '关闭' : gamepadMotion.available ? '实时采集中' : '未采集或等待有效采样' }} · 独立 IMU：{{ gamepadMotion.independentActive ? '使用中' : '未启动' }}</p>
       </div>
-      <p class="gamepad-lab__note">DS4 包含按键、摇杆与启用后的体感，不需要 DSU；游戏仍需支持 DS4 体感或通过 Steam Input 映射。Xbox 360 使用独立 XInput 设备，不同时创建 DS4，也没有原生体感字段。切换会先停止旧设备；振动通过独立授权连接回传。此入口不会安装或卸载驱动。</p>
-      </details>
+      <p class="gamepad-lab__note">手柄使用与所选电脑配对的加密连接。体感和游戏振动分别请求授权。</p>
+      <p class="gamepad-lab__note">当前目标：{{ gamepad.androidInput.endpoint ?? '等待已连接的 Windows 开启监听' }}</p>
       </template>
       <div class="gamepad-lab__grid">
-        <div><h3>{{ androidNode ? 'Android local touch source' : gamepad.simulated ? 'Desktop virtual input source' : 'Android input mirror' }}</h3><GamepadSurface :state="gamepad" :disabled="androidNode ? gamepad.androidInput.status !== 'connected' : !gamepad.simulated" @update="updateGamepad" /></div>
-        <div><h3>{{ androidNode ? 'Local state inspector' : 'PC live inspector' }}</h3><GamepadTelemetry :state="gamepad" /></div>
+        <div><h3>{{ androidNode ? '本机触控手柄' : gamepad.simulated ? '模拟手柄输入' : '平板输入状态' }}</h3><GamepadSurface :state="gamepad" :disabled="androidNode ? gamepad.androidInput.status !== 'connected' : !gamepad.simulated" @update="updateGamepad" /></div>
+        <details><summary>按键与体感诊断</summary><GamepadTelemetry :state="gamepad" /></details>
       </div>
     </section>
 
     <section v-if="view === 'touchpad' && touchpad && !touchpadImmersive" class="info-panel gamepad-lab gamepad-lab--primary" aria-labelledby="touchpad-title">
       <header class="imu-lab__header">
         <div>
-          <p class="eyebrow">CapyIO Touchpad · Android local source</p>
+          <p class="eyebrow">CapyIO · 本机触控板</p>
           <h1 id="touchpad-title">多点触控板</h1>
           <p>{{ touchpad.profile }} · epoch {{ touchpad.streamEpoch }} · sequence {{ touchpad.sequence }}</p>
         </div>
@@ -1933,54 +1832,22 @@ async function refreshVisibleState(): Promise<void> {
       <p class="gamepad-lab__note">先共享本机触控板，再由已连接的 Windows 节点申请使用并在本机确认。加密连接成功后会自动打开此面板。离开面板会释放全部触点，但不会停止后台共享；Windows 是否收到输入仍需实机确认。</p>
       <p class="gamepad-lab__note">若三、四指同时落下时触点立即消失，请检查平板系统的多指截图、分屏或切换手势。系统取消的触点必须释放，应用不能把它继续发送为按住状态。</p>
       <div class="gamepad-lab__grid">
-        <div><h3>Android local touch source</h3><TouchpadSurface :state="touchpad" :disabled="touchpad.status !== 'active'" @update="updateTouchpad" /></div>
-        <div>
-          <h3>Complete state inspector</h3>
+        <div><h3>触控区域</h3><TouchpadPreferences :api="api" /><TouchpadSurface :state="touchpad" :disabled="touchpad.status !== 'active'" @update="updateTouchpad" @exit="exitImmersiveTouchpad" /></div>
+        <details>
+          <summary>触点诊断</summary>
           <dl class="imu-lab__sinks">
-            <div><dt>Lifecycle</dt><dd><StatusPill :tone="touchpad.status === 'active' ? 'success' : 'warning'" :label="touchpad.status" /><span>generation {{ touchpad.streamEpoch }}</span></dd></div>
-            <div><dt>Sequence</dt><dd><span>{{ touchpad.sequence }}</span></dd></div>
-            <div><dt>Contacts</dt><dd><span>{{ touchpad.contacts.length }} / 5 active</span></dd></div>
-            <div v-for="contact in touchpad.contacts" :key="contact.contactId"><dt>Contact {{ contact.contactId + 1 }}</dt><dd><span>x {{ contact.x }} · y {{ contact.y }} · pressure {{ contact.pressure }}</span></dd></div>
+            <div><dt>运行状态</dt><dd><StatusPill :tone="touchpad.status === 'active' ? 'success' : 'warning'" :label="touchpad.status" /><span>generation {{ touchpad.streamEpoch }}</span></dd></div>
+            <div><dt>数据序号</dt><dd><span>{{ touchpad.sequence }}</span></dd></div>
+            <div><dt>触点数量</dt><dd><span>{{ touchpad.contacts.length }} / 5 个</span></dd></div>
+            <div v-for="contact in touchpad.contacts" :key="contact.contactId"><dt>触点 {{ contact.contactId + 1 }}</dt><dd><span>x {{ contact.x }} · y {{ contact.y }} · 压力 {{ contact.pressure }}</span></dd></div>
           </dl>
-        </div>
-      </div>
-    </section>
-
-    <section v-if="view === 'workspace' && snapshot?.imuFixture" class="info-panel imu-lab" aria-labelledby="imu-lab-title">
-      <header class="imu-lab__header">
-        <div>
-          <p class="eyebrow">IMU StandardPort lab</p>
-          <h2 id="imu-lab-title">同一份有界数据，独立送往 Panel 与 Recorder</h2>
-          <p>{{ snapshot.imuFixture.profile }} · sequence {{ snapshot.imuFixture.sequence }} · {{ snapshot.imuFixture.clockDomainId }}</p>
-        </div>
-        <StatusPill tone="warning" label="deterministic fixture" />
-      </header>
-      <div class="imu-lab__grid">
-        <div>
-          <h3>Numeric Panel</h3>
-          <div class="metric-grid">
-            <div class="metric-tile"><span class="metric-tile__label">Acceleration X</span><strong class="metric-tile__value">{{ snapshot.imuFixture.acceleration.x.toFixed(3) }}</strong><span class="metric-tile__detail">m/s²</span></div>
-            <div class="metric-tile"><span class="metric-tile__label">Acceleration Y</span><strong class="metric-tile__value">{{ snapshot.imuFixture.acceleration.y.toFixed(3) }}</strong><span class="metric-tile__detail">m/s²</span></div>
-            <div class="metric-tile"><span class="metric-tile__label">Acceleration Z</span><strong class="metric-tile__value">{{ snapshot.imuFixture.acceleration.z.toFixed(3) }}</strong><span class="metric-tile__detail">m/s²</span></div>
-          </div>
-          <p class="imu-lab__detail">Angular velocity: {{ snapshot.imuFixture.angularVelocity.x.toFixed(3) }}, {{ snapshot.imuFixture.angularVelocity.y.toFixed(3) }}, {{ snapshot.imuFixture.angularVelocity.z.toFixed(3) }} rad/s</p>
-        </div>
-        <dl class="imu-lab__sinks">
-          <div><dt>Panel Route</dt><dd><StatusPill tone="success" :label="snapshot.imuFixture.panelRouteState" /><span>{{ snapshot.imuFixture.panelReceived }} samples · {{ snapshot.imuFixture.panelMissingSequences }} missing</span></dd></div>
-          <div><dt>Recorder Route</dt><dd><StatusPill tone="success" :label="snapshot.imuFixture.recorderRouteState" /><span>{{ snapshot.imuFixture.recorderRecords }} bounded JSONL records</span></dd></div>
-          <div><dt>Evidence boundary</dt><dd><span>编译内确定性 fixture；不是手机实时传感器数据。</span></dd></div>
-        </dl>
+        </details>
       </div>
     </section>
 
     <template v-if="view === 'workspace'">
-      <p class="warning-stack">开发诊断：以下目录可能包含演示数据，不能作为真实设备发现或占用情况的证据。</p>
-      <section class="capability-grid">
-        <QuickActionCard v-for="action in quickActions.filter(item => item.simulated)" :key="action.id" :action="action" :busy="busyActionId === action.id" :audio-endpoints="null" @invoke="invokeQuickAction" @refresh-endpoints="refreshAudioEndpoints" @select-endpoint="selectAudioEndpoint" />
-        <RouteCard v-for="route in ordinaryQuickRoutes" :key="route.id" :route="route" :busy="busyRouteId === route.id" @toggle="toggleRoute" />
-      </section>
       <section class="section-heading">
-        <div><p class="eyebrow">Devices & capabilities</p><h2>共享本机硬件，使用远端能力</h2></div>
+        <div><p class="eyebrow">设备与资源</p><h2>共享本机硬件，使用远端能力</h2></div>
         <p>界面按任务分区，但不会把整台 Node 固定成发送端或接收端；实际方向始终属于每个 Port。</p>
       </section>
 
@@ -2007,7 +1874,7 @@ async function refreshVisibleState(): Promise<void> {
 
       <section class="workspace-grid">
         <article class="info-panel">
-          <p class="eyebrow">Nodes</p><h2>对等节点目录</h2>
+          <p class="eyebrow">节点</p><h2>对等节点目录</h2>
           <ul class="workspace-list">
             <li v-for="node in snapshot?.nodes ?? []" :key="node.id">
               <div><strong>{{ node.displayName }}</strong><span>{{ node.platform }} · {{ node.local ? "local" : "peer" }}</span></div>
@@ -2016,9 +1883,9 @@ async function refreshVisibleState(): Promise<void> {
           </ul>
         </article>
         <article class="info-panel">
-          <p class="eyebrow">Adapters</p><h2>显式部署边界</h2>
+          <p class="eyebrow">适配器</p><h2>显式部署边界</h2>
           <ul class="workspace-list">
-            <li v-for="adapter in snapshot?.adapters ?? []" :key="adapter.id">
+            <li v-for="adapter in snapshot?.adapters ?? []" :key="adapter.nodeId + '/' + adapter.id">
               <div><strong>{{ adapter.displayName }}</strong><span>{{ adapter.nodeName }} · {{ adapter.deploymentMode }} · {{ adapter.capabilityCount }} capabilities</span></div>
               <StatusPill :tone="adapter.health === 'healthy' ? 'success' : 'warning'" :label="adapter.state" />
             </li>
@@ -2027,7 +1894,7 @@ async function refreshVisibleState(): Promise<void> {
       </section>
 
       <article class="info-panel route-table-panel">
-        <p class="eyebrow">Route graph</p><h2>强类型连接</h2>
+        <p class="eyebrow">资源连接</p><h2>强类型连接</h2>
         <div class="route-table-wrap">
           <table class="route-table">
             <thead><tr><th>Source Port</th><th>Profile</th><th>Sink Port</th><th>Backend</th><th>State</th></tr></thead>
@@ -2048,12 +1915,17 @@ async function refreshVisibleState(): Promise<void> {
         </ol>
       </article>
       <article class="event-panel">
-        <header><div><p class="eyebrow">Runtime events</p><h2>可追踪状态变化</h2></div><span>{{ snapshot?.events.length ?? 0 }} retained</span></header>
+        <header><div><p class="eyebrow">运行事件</p><h2>可追踪状态变化</h2></div><span>{{ snapshot?.events.length ?? 0 }} retained</span></header>
         <ol class="event-list"><li v-for="event in recentEvents" :key="event.sequence"><span>#{{ event.sequence.toString().padStart(3, "0") }}</span><p>{{ event.summary }}</p></li></ol>
       </article>
     </section>
 
-    <footer v-if="view === 'settings'" class="app-footer"><span>CapyIO pre-alpha</span><span>当前实验传输仅限可信网络</span></footer>
+    <footer v-if="view === 'settings'" class="app-footer"><span>CapyIO · 本地 Alpha</span><span>当前实验传输仅限可信网络</span></footer>
     </template>
   </main>
 </template>
+
+<style scoped>
+@media (min-width: 1280px) { .app-shell--workspace { width: min(1520px, calc(100% - 64px)); } }
+.immersive-pad-settings { position: fixed; z-index: 1001; inset-block-start: max(8px, env(safe-area-inset-top)); inset-inline-start: 12px; padding: 6px 10px; border-radius: 8px; color: #eef5f0; background: #1a2823; }
+</style>

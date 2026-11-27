@@ -3,14 +3,14 @@ resolver = "2"
 members = [
     "crates/capyio-core",
     "crates/capyio-data-plane",
+    "crates/capyio-transport",
     "crates/capyio-audio",
     "crates/capyio-video",
     "crates/capyio-display",
     "crates/capyio-display-transport",
     "crates/capyio-display-tls",
-    "adapters/sunshine-moonlight",
     "platform/windows/capyio-display",
-    "platform/windows/capyio-display-engine-host",
+    "platform/windows/audio-hub",
     "platform/android/capyio-display",
     "crates/capyio-input",
     "crates/capyio-protocol",
@@ -21,24 +21,21 @@ members = [
     "crates/capyio-discovery",
     "crates/capyio-discovery-udp",
     "crates/capyio-pairing",
+    "crates/capyio-enrollment",
     "crates/capyio-runtime",
     "crates/capyio-testkit",
     "crates/capyio-adapter-sdk",
     "crates/capyio-adapter-host",
     "adapters/mock-source",
     "adapters/mock-sink",
-    "adapters/sensor-server",
-    "adapters/audio-share",
-    "adapters/micyou",
     "adapters/native-audio-lan",
     "adapters/vcamdroid",
     "adapters/dsu",
-    "adapters/viiper",
     "adapters/remote-touchpad",
+    "adapters/edge-kvm",
     "apps/capyio-node",
     "apps/desktop/src-tauri",
     "platform/windows/capyio-service",
-    "platform/windows/micyou-host-config",
     "platform/windows/process-presence",
     "platform/windows/capture-ring",
     "platform/windows/render-ring",
@@ -56,6 +53,7 @@ members = [
 default-members = [
     "crates/capyio-core",
     "crates/capyio-data-plane",
+    "crates/capyio-transport",
     "crates/capyio-audio",
     "crates/capyio-video",
     "crates/capyio-input",
@@ -70,12 +68,8 @@ default-members = [
     "crates/capyio-testkit",
     "crates/capyio-adapter-sdk",
     "crates/capyio-adapter-host",
-    "adapters/sensor-server",
-    "adapters/audio-share",
-    "adapters/micyou",
     "adapters/native-audio-lan",
     "apps/capyio-node",
-    "platform/windows/micyou-host-config",
     "platform/windows/process-presence",
     "platform/windows/capture-ring",
     "platform/windows/render-ring",
@@ -90,6 +84,7 @@ license = "Apache-2.0"
 authors = ["CapyIO contributors"]
 
 [workspace.dependencies]
+ring = "=0.17.14"
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 prost = "0.14"
@@ -105,7 +100,6 @@ sha1 = "0.11"
 thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 uuid = { version = "1.18", features = ["serde", "v4"] }
 windows-sys = { version = "0.61.2", default-features = false }
 windows-service = "0.8.1"

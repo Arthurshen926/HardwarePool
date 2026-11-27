@@ -26,6 +26,7 @@ mod windows_host {
     }
 
     pub struct CameraProducerHost {
+        mode: capyio_windows_camera::CameraMode,
         stream_id: StreamId,
         stream_epoch: u64,
         producer: Option<CameraSharedIngressProducer>,
@@ -37,12 +38,21 @@ mod windows_host {
             stream_id: StreamId,
             stream_epoch: u64,
         ) -> Result<Self, CameraProducerHostError> {
+            Self::for_mode(stream_id, stream_epoch, Default::default())
+        }
+
+        pub fn for_mode(
+            stream_id: StreamId,
+            stream_epoch: u64,
+            mode: capyio_windows_camera::CameraMode,
+        ) -> Result<Self, CameraProducerHostError> {
             if stream_epoch == 0 {
                 return Err(CameraProducerHostError::InvalidStreamEpoch);
             }
             Ok(Self {
                 stream_id,
                 stream_epoch,
+                mode,
                 producer: None,
                 published_frames: 0,
             })
@@ -51,7 +61,20 @@ mod windows_host {
         pub fn start(&mut self) -> Result<(), CameraProducerHostError> {
             let stream_id = self.stream_id;
             let stream_epoch = self.stream_epoch;
-            self.start_with(|| CameraSharedIngressProducer::create(stream_id, stream_epoch))
+            let mode = self.mode;
+            self.start_with(|| {
+                match CameraSharedIngressProducer::create_for_mode(stream_id, stream_epoch, mode) {
+                    Err(CameraSharedIngressError::Windows { code: 5 | 1314, .. }) => {
+                        capyio_windows_service::allocate_camera_producer_for_mode(
+                            stream_id,
+                            stream_epoch,
+                            mode,
+                        )
+                        .map_err(CameraSharedIngressError::Service)
+                    }
+                    result => result,
+                }
+            })
         }
 
         /// Starts the exact-name, current-session mapping used by the explicit
@@ -61,8 +84,13 @@ mod windows_host {
         pub fn start_local_lab(&mut self) -> Result<(), CameraProducerHostError> {
             let stream_id = self.stream_id;
             let stream_epoch = self.stream_epoch;
+            let mode = self.mode;
             self.start_with(|| {
-                CameraSharedIngressProducer::create_local_lab(stream_id, stream_epoch)
+                CameraSharedIngressProducer::create_local_lab_for_mode(
+                    stream_id,
+                    stream_epoch,
+                    mode,
+                )
             })
         }
 
@@ -199,7 +227,7 @@ mod windows_host {
 
         fn mapping_name(label: &str) -> String {
             format!(
-                "Local\\CapyIO.CameraIngress.v1.test.{}.host.{label}",
+                "Local\\CapyIO.CameraIngress.v2.test.{}.host.{label}",
                 std::process::id()
             )
         }

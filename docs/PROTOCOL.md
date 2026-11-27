@@ -1,5 +1,110 @@
 # CapyIO Protocol v1
 
+## M3 audio capability negotiation
+
+NativeAudioDataOffer field 6 (`adaptive_opus`) advertises local codec support for the offered direction and channel count. A CDP1 sender enables encoded units only after a matching reciprocal offer with that flag. Omission defaults to false. The negotiated Port format and sample timeline describe decoded PCM. Each packet explicitly identifies its media representation inside the authenticated CDP1 record. Field 7 (`hifi_opus`) requires field 6 and a matching reciprocal offer. It raises the access-unit bound from 480 to 960 bytes. Omission retains the 480-byte bound and the existing record layout. Appending optional redundancy requires the complete encrypted datagram to fit within 1120 bytes. The legacy trusted-lab path accepts PCM only. The sender applies the negotiated codec and the local codingMode policy without any new wire fields. [ADR 1611](adr/1611-live-hardware-fixes-hifi-audio-and-unified-ux.md) · [ADR 1607](adr/1607-omnidirectional-mixing-audio-hub-and-asrc.md)
+
+
+## Edge Flow records
+
+Each ordered CDP1 input unit consists of a tag followed by two big-endian 16-bit fields. Alive (0) and Reset (1) have zero fields. Pointer Enter (2) uses normalized unsigned X/Y. Motion (3) uses signed relative X/Y. Button (4) uses left/right/middle/back/forward indices 0–4 and a 0/1 state. Wheel (5) uses signed horizontal/vertical 120ths of a detent. Key (6) uses a physical set-1 make code with bit 8 for E0, followed by a 0/1 state. Pointer Leave (7) has zero fields and signals return. Surface (8) supplies the positive 16-bit width and height of the remote layout before Enter. The Sink integrates relative displacement in those pixels and maps the result to its native display. Unknown tags or invalid fields terminate the binding. The Source sends Alive first and awaits the same unit from the ready Sink before accepting physical input. The idle Source sends Alive every 200 ms. The Sink watchdog and ordered Edge binding outage grace are 3,000 ms. The authenticated owners renew finite Route grants and Port leases under the existing Session and epoch.
+
+The clipboard offer is a 32-byte SHA-256 and a big-endian u32 size, at most 16 MiB including the representation header. The receiver replies with a single byte, 0 to skip or 1 to request. The body starts with three big-endian u32 lengths for text, HTML and PNG followed by their contents in that order. An absent field has length 0xffffffff. Body units contain 1–1100 bytes. The receiver acknowledges a completed write with the exact digest. Clipboard change observation and suppression of inbound echoes are local behavior. [ADR 1612](adr/1612-microphone-modes-audio-anti-jitter-and-ergonomic-hub.md)
+
+ControllerSettingsRequest field 5 and ControllerSettingsState field 6 optionally carry `touchpad_options`. Bits 0–8 hold integer gain in percent (25–300). Bits 9–12 select acceleration, native scroll direction, single-finger tap and two-finger tap. Other bits are reserved and rejected. Older publishers omit the field. Edits use the existing revision and request acknowledgement. [ADR 1606](adr/1606-edge-kvm-clipboard-and-android-native-input.md)
+
+The versioned Windows Node API exposes a workstation snapshot with the current
+layout, preset revisions and selected revision. The tray requests a compact
+peer count and preset index. Both Windows and Android mesh status can report the
+selected data bearer with a measured RTT, or an explicitly labeled control
+path when no data lane is active. Mesh status omits socket addresses and bearer
+credentials. [ADR 1604](adr/1604-spatial-desk-tray-and-android-hub.md)
+
+## Office display control (M2A)
+
+Display StreamBinding field 11 carries up to 16 key/value pairs for the exact
+selected display format. Keys are strictly increasing and both fields use
+bounded nonempty labels of at most 128 UTF-8 bytes. StreamAccept echoes the
+entire binding, including the parameters. Parameterless bindings retain their
+prior encoding. Old display provisioning and launch messages cannot authorize
+an office display. [ADR 1605](adr/1605-office-virtual-display-zero-idle-and-hardware-cursor.md)
+
+A foreground receiver may send field 75, DisplayUseRequest, on its authenticated
+Session. Zero dimensions and refresh select automatic negotiation. A specific
+mode must match the Sink catalog. The Windows host checks personal trust and
+starts the ordinary fenced PreemptRoute exchange on that same Session. A Mirror
+request opens a local system picker before a capture target can be used.
+
+Field 74, DisplayQuarterTurn, names a Route and its prior epoch. The Sink drains
+its decoder and asks for the exact transposed format already in both catalogs.
+The Source validates its local claim, current epoch and live grant, retires both
+substreams and acknowledges the prior epoch. Each endpoint advances exactly once.
+The broker reconfigures the original lease with the successor binding and the
+first picture on new keys initializes the receiver. Stale messages confer no
+authority. A missing acknowledgement expires the change.
+
+## Workstation authority (M1.3)
+
+The local endpoints `CapyIO.Input.Control.v2` and `CapyIO.Monitor.Control.v2` use little-endian length prefixes and a 4096-byte maximum. The personal v2 link binds PreemptRoute and PreemptResult to the requesting Session, operation, replacement Route, current owner fence and local Port. Committed results include a fresh Route epoch. A stale fence yields Conflict. See [ADR 1603](adr/1603-zero-uac-broker-preemption-and-spatial-presets.md).
+
+The broker binds control operations to the verified connection and logon. Input supports `open_touchpad`, `renew` and `close`. Its fixed binary event contains the tag, random lease ID, broker fence, Route epoch and canonical VHF v1 data record. The broker validates sequence and negotiated contact count before submitting to its protected device handle. Monitor supports `create`, `reconfigure`, `renew`, `remove` and `remove_binding`. A client uses the original binding to resolve an ambiguous Create reply. A recreated target returns its new adapter and target identifiers. Control and event messages use separate framing on the local Input pipe.
+
+Authenticated envelope fields 72 and 73 carry `PreemptRoute` and `PreemptResult`. The request binds both PortRefs, profile, trigger and expected replacement epoch. Prepared, Committed, Conflict, Denied, CleanupPending and Failed are explicit outcomes. A committed response carries the new epoch and finite grant deadline. Duplicate requests on the same Session can recover the recorded result. Adapters receive data only under the current binding. The requester can use a Conflict response to learn the latest owner fence.
+
+For retained audio and camera use commands on an authenticated v2 connection, field 9 of the retained RouteStatus body carries a current manual user intent. The sender sets it only on a fresh pending Draft with epoch zero. Receiving hosts require this marker before reusing personal trust or remembered audio/camera consent for an incoming proposal. An unmarked incoming proposal requires a local action. Preset restoration always uses the typed PreemptRoute trigger.
+
+## Personal mesh v2
+
+Enrollment v4 binds persistent certificates to fresh PIN/SPAKE2 attempts. Control v2 negotiates capyio-control/2 over TLS 1.3. After the authenticated Node bind, the lower UUID selects a candidate and completes Select / Selected / Commit before exchanging catalogs. Duplicate sockets cannot end the winning Session. See [ADR 1601](adr/1601-node-identity-v2-and-symmetric-control-mesh.md).
+
+The canonical [v2 schema](../protocol/proto/capyio/v2/control.proto) uses a
+four-byte big-endian frame length. Admission frames are bounded to 512 bytes.
+Bind identifies sender, recipient, dialer-generated connection UUID and sender
+boot UUID. Bound echoes the connection and both process incarnations. Selection
+messages additionally bind the authority-generated Session ID and generation 1.
+Both endpoints verify the complete response tuple. Ready traffic carries the
+existing catalog, heartbeat and Route message definitions inside a major-2
+Envelope with a 1 MiB ceiling on the outer frame. Exporter output remains
+inside the native owner of the committed TLS connection.
+
+V2 Envelope fields 3 and 4 bind transport negotiation to the current Session and a nonzero message UUID. The oneof uses 67 StreamOpen, 68 StreamAccept, 69 PathOffer, 70 PathSwitch and 71 KeyUpdate. Each stream names both complete PortRefs, Route, Stream, epoch, profile, format, QoS and delivery. Each endpoint allocates its own inbound handle. Accept echoes the original proposal. PathOffer carries up to eight endpoint hints, the receiving probe handle and its key generation. The first generation is one. An updated offer replaces the previous inventory. Each side installs the new receive key before offering a generation and waits for the peer to offer the same generation before switching its sender. PathSwitch carries an increasing revision and an acknowledgement. KeyUpdate permits the lower Node UUID to propose a generation, the other Node to request rotation and the recipient to acknowledge installation. CDP1 media uses separate bounded sockets. [ADR 1602](adr/1602-tri-path-encrypted-capy-data-plane.md)
+
+M0 preserves legacy display wire field numbers for compatibility. Android
+consumes retired display controls without launching media or closing the healthy
+control Session. Both platforms omit routable display Ports through M1. Schema
+6 UI snapshots and remote-use requests qualify resource identity by owner Node.
+
+ADR 1518 adds optional RouteStatus.audio_check (tag 8, minor 9), containing an
+operation UUID, one fixed action (start/cancel/running/completed/failed/cancelled),
+four boolean observations and at most 512 bytes of diagnostic text. It is valid
+only on authorized Starting/Active audio Routes. Windows revalidates the exact
+Session, epoch, local endpoint and current lease before opening its finite
+consumer. Results cannot activate a Route or authorize capture. Android accepts
+only matching operation results; absent support times out rather than passing.
+The local Node API adds audio_self_check(routeId, requestId, cancel); snapshots
+include bounded audioChecks. No PCM crosses either control API.
+
+ADR 1515 adds optional RouteStatus.audio_level (tag 6): peak_permille 0..1000 and
+a nonzero source-local sequence. It is a low-rate capture summary, not media or
+readiness proof. Source identity, current finite authorization and Route/epoch
+binding remain mandatory. Missing summaries on older peers mean no meter data.
+
+ADR 1514 adds optional local diagnostics `readiness` v1 (build identities and
+bounded semantic checks) and projects existing peer runtime_version metadata.
+It adds no Node API command or cross-device wire field. Peer versions are
+self-reported; missing metadata is unknown rather than a compatibility pass.
+
+ADR 1509 defines the Windows local Node API v1 (not the cross-device protocol).
+A current-user/session named pipe carries length-prefixed UTF-8 JSON control frames
+up to 1 MiB: `{ "version": 1, "command": "get_snapshot", "args": {} }`.
+Responses use `{ "Ok": <existing DTO> }` or `{ "Err": <message> }`; the client sends
+one byte `1` after reading the complete response before the instance disconnects.
+Unknown versions/commands and invalid typed arguments fail before dispatch. The
+53 existing Desktop command names and camelCase arguments are preserved in
+`host_commands.rs`; only local `host_status` and `host_shutdown` manage process
+lifetime. This API never carries media. SECURITY_MODEL.md describes OS identity
+checks and limits; existing cross-device Session/Route/lease/epoch rules still apply.
+
 Minor 7 adds Start-only `DisplaySessionControl.automatic` (field 11, default
 false). When true, the request selection is a placeholder; the receiver returns
 its screen-fitting, decoder-probed final selection with Capabilities. The host
@@ -89,7 +194,7 @@ implementation. Minor evolution appends optional fields. Removed field numbers
 are reserved forever within v1. Profile and Adapter-control versions negotiate
 independently.
 
-Envelope constants are now `1.7`. Minor 6 adds `DisplaySessionControl` at field
+Envelope constants are now `1.9`. Minor 6 adds `DisplaySessionControl` at field
 64; reserved fields are unchanged. Minor 5 adds `ControllerReceiverOffer` at
 Envelope field 61 (the reserved 48–60 range is unchanged). An authenticated
 Session transports the adapter-managed receiver host, UDP port and random token.
@@ -101,6 +206,14 @@ Android only configures its destination and still requires local hardware Start.
 Session closure clears that destination. This is compatibility configuration,
 not Route authorization/lease negotiation or encrypted UDP; use is limited to
 the existing trusted-lab/Tailscale path and requires updated apps on both peers.
+
+Minor 8 adds optional RouteStatus.audio_failure (field 7, ADR 1517). It carries
+a code of at most 96 ASCII uppercase/digit/dot/underscore bytes and a nonempty
+message of at most 1024 UTF-8 bytes without control characters. It is valid only
+on terminal audio Routes. Both authenticated nodes must own the named endpoints
+and the receiver must match the existing Session and Route before cleanup and
+retaining the diagnostic. It grants no permission and starts no retry. Older
+peers ignore this additive metadata.
 
 Minor 4 appends optional
 `RouteStatus.native_audio_data` at field 3 (ADR 1494). This metadata names a
@@ -116,10 +229,11 @@ Route and an Android-compatible epoch. The authenticated sender must own the
 named endpoint, and the other endpoint must belong to the local peer. IP comes
 from the authenticated control connection, not an offer field. These checks
 do not grant hardware permission, verify current leases or secure the UDP data.
-Control owners must require explicit lab-transport policy and exact negotiated
-format, match both offers' Stream/Route/epoch and recheck live state before
-starting workers. Older peers may ignore the optional offer; missing reciprocal
-metadata is not permission to use fixed lab identities or report Active.
+ADR 1516 requires both socket addresses to be trusted private or shared-overlay
+IPv4 for Android/Windows audio. Owners match both offers' Stream/Route/epoch,
+recheck live state before starting workers and keep offers immutable within the
+epoch. A new authenticated connection supplies its own addresses and an explicit
+new start negotiates fresh ports. Missing reciprocal metadata prevents startup.
 
 Minor 3 appends optional `RouteStatus.touchpad_data`
 at field 2. It contains a nonzero listener port and fresh Stream UUID, never a
@@ -283,6 +397,13 @@ current Runtime-owned Core Route snapshot and rechecks its Active,
 authorization/expiry and epoch state; this remains process-local lifecycle
 validation, not a public wire or bearer credential.
 
+On the secure Android touchpad path, up to eight motion records can await
+application acknowledgements. The first motion still awaits its acknowledgement
+before the sender activates the Route. The receiver publishes acknowledgements
+after applying motion. Orderly close drains and validates all outstanding
+motion acknowledgements. Android sends terminal Route statuses (Stopped, Failed,
+Offline or Denied) before other pending statuses on the same link. [ADR 1613](adr/1613-speaker-reassembly-budget-pipelined-touchpad-ack-and-mode-handoff.md)
+
 ## Sidecar protocol
 
 Sidecar control is a separate JSON-RPC 2.0/NDJSON request/response contract on
@@ -415,3 +536,31 @@ reports usable. Stop and Session invalidation end the owned operation.
 The existing token-bearing controller UDP packet remains an adapter-private
 transport; this work does not claim a new StandardPort or application-layer
 encrypted input protocol. Deployment currently uses the user's Tailscale path.
+
+## M4 camera and motion records
+
+The negotiated `cavc-access-unit-v2` format permits either codec. The legacy `cavc-avc-access-unit-v1` format permits only AVC. The camera offer adds the optional HEVC capability. Its absence selects AVC. In private CAVC framing, AVC retains the 1.1 config and access-unit layout. An HEVC config uses minor 2 with payload bytes 18–19 equal to 01 00 and Annex-B codec-specific data. Subsequent access units retain the same bounded 1.1 envelope. A codec change requires a new encoder session.
+
+Transport envelope field 76 carries a scoped camera command. The request carries Route, epoch, Control Port, request UUID and one bounded kind/value pair. Lens values 1–4 select front, rear main, ultrawide and telephoto. Rotation is 0/90/180/270 degrees, zoom is in thousandths, and mirror, torch, focus lock and exposure lock use 0/1. An acknowledged limits query returns the maximum zoom. Only a response matching the outstanding request can update the UI.
+
+The gamepad Route sends complete controls over CDP1 deadline datagrams. Raw sensor values travel on a separately leased motion Route. Its 48-byte little-endian record contains three u64 values (monotonic sample sequence, accelerometer timestamp, gyro timestamp), three acceleration f32 values in m/s² and three gyro f32 values in rad/s. Timestamps are Android elapsed-realtime nanoseconds. Output reports are composed only at the local projection. Reverse haptics uses separately bound ordered reliable records and per-command execution acknowledgements. See [ADR 1608](adr/1608-camera-1080p60-remote-control-fanout-and-rust-gamepad.md).
+
+Both endpoints bind the same absolute expiry for a personal Route. The owner reserves five seconds within its one-hour grant for clock lead and handshake time. The initiator rejects an expired deadline or one beyond its existing local grant or one-hour limit.
+
+### Android touchpad UI intent
+
+An encrypted v2 Session can carry TouchpadUse (field 77). START and STOP
+name a nonzero 16-byte operation. ACCEPTED acknowledges scheduling; ordinary
+touchpad first-frame acknowledgement determines Active. FAILED carries up to
+1024 bytes of UTF-8 error detail. STOPPED acknowledges cleanup. Each endpoint
+checks its own personal trust. STOP matches the initiating session and operation.
+A UI intent never grants a lease or changes a CapyIOBroker message.
+
+CameraControl CAPTURE_RESOLUTION (9) selects the Camera2 acquisition height,
+720 or 1080, at 16:9. The compositor preserves the current encoder and virtual
+camera output contract. The Source confirms the first capture at the selected
+size or reports the mode unsupported.
+
+DisplayUseRequest may carry a nonzero operation UUID. Dismissing a receiver
+before its Route appears sends cancel for that operation on the same Session.
+The sender releases the matching monitor even if admission finishes later.

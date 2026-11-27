@@ -1,0 +1,13 @@
+[package]
+name = "capyio-edge-kvm"
+description = "Bounded Edge Flow input and clipboard records"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+capyio-core = { path = "../../crates/capyio-core" }
+capyio-transport = { path = "../../crates/capyio-transport" }
+png = "=0.17.16"
+sha2.workspace = true

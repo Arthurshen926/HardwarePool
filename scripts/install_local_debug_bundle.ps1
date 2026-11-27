@@ -18,7 +18,7 @@ while ($null -ne $ancestor) {
     if ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Installation path cannot traverse a filesystem link.' }
     $ancestor = $ancestor.Parent
 }
-& (Join-Path $PSScriptRoot 'verify_local_debug_bundle.ps1') -PackageRoot $source
+& (Join-Path $PSScriptRoot 'verify_local_debug_bundle.ps1') -PackageRoot $source -AllowRollbackBackups
 $manifest = Get-Content -LiteralPath (Join-Path $source 'manifest.json') -Raw | ConvertFrom-Json
 Write-Output "Plan: copy $(@($manifest.artifacts).Count) verified application files plus manifest to $target."
 Write-Output 'Pairing, settings, drivers, registered services and Android installation are unchanged. Existing system components are still required.'

@@ -103,34 +103,14 @@ The control channel never carries continuous audio, video, display frames or
 high-rate sensor payloads. A Mock Adapter may send a small finite test sample,
 which must be labeled a smoke-test channel rather than a production data plane.
 
-The Gate 5 SensorServer integration is an external-service protocol Adapter.
-The independently installed Android app retains its WebSocket/JSON data plane;
-CapyIO-authored code bounds and maps that documented message shape into an IMU
-StandardPort. No upstream source or binary is linked or imported. WebSocket
-connection lifecycle remains outside the parser/pairing contract and plain
-`ws://` is a trusted-local-lab mechanism, not production transport security.
+In M0 the Windows controller Adapter publishes its DSU Sink. The Android
+IMU and typed sample contract are independently reusable. Native audio uses
+the SID-scoped worker interface and an explicitly enabled trusted-lab UDP path.
+Camera ingress allocation and display topology remain independent platform
+services. A platform primitive alone does not qualify a display Port for
+publication. See [ADR 1600](adr/1600-v2-personal-mesh-baseline-and-legacy-purge.md).
 
-The Gate 7 Audio Share integration is an external-process `AdapterManaged`
-boundary. CapyIO probes and later supervises a pinned, user-supplied `as-cmd`
-executable through direct process arguments; it does not parse upstream logs as
-Sidecar JSON-RPC. Audio Share retains TCP negotiation and UDP PCM delivery to
-its independently installed Android receiver. This private contract is not a
-`capyio.audio.frames/1` interoperability claim.
-
-The Gate 8 MicYou integration is likewise an `AdapterManaged` compatibility
-boundary. Its separately built Windows process and independently installed
-Android application retain their private TCP/UDP PCM/Opus contract. The two
-compatibility transports are physical regression baselines, not a shared wire.
-
-ADR 0041 adds a common CapyIO-authored media seam above concrete audio
-transports. ADR 0042 makes every mapping machine-checkable: backends declare
-media access, supported encodings, field-by-field fidelity and security. Audio
-Share now accepts a validated common PCM packet before deliberately stripping
-unsupported metadata; MicYou declares an opaque external-process boundary and
-has no common-packet API. Sharing the seam does not turn either private
-AdapterManaged protocol into a StandardPort or make them interoperable.
-
-ADR 0044 adds a third `AdapterManaged` backend as a CapyIO-authored reference,
+ADR 0044 introduced a native `AdapterManaged` backend as a CapyIO-authored reference,
 not another compatibility wrapper. It consumes the complete common packet and
 preserves its metadata over a fixed, bounded UDP lab wire. Rust and Android
 implementations share a golden datagram, but the absence of peer
@@ -139,7 +119,8 @@ prevents a StandardPort claim. Platform audio callbacks never own its socket;
 the fixed-capacity workers added by 001D2 mediate its Android composition.
 
 ADR 0045 implements that mediation on Android as exact PCM packetization,
-packet/aggregate-byte bounded queues, bounded reassembly and independently
+packet/aggregate-byte bounded queues, bounded reassembly (24 partial packets of
+up to 8192 bytes per Android SpeakerMixer input, see [ADR 1613](adr/1613-speaker-reassembly-budget-pipelined-touchpad-ack-and-mode-handoff.md)) and independently
 owned one-shot UDP workers. This remains an Adapter-internal lab mechanism;
 neither the Activity nor the current platform audio Adapters receive raw peer
 or Route authority in this slice.

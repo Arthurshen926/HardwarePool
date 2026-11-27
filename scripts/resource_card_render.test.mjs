@@ -16,15 +16,18 @@ test('resource cards retain independent publication control and hide operations 
     const action = { id: 'capyio.quick-action.android-microphone', kind: 'capability_control', simulated: false, status: 'idle', title: 'Phone microphone', summary: 'Capture' };
     const props = { catalogId: 'test', eyebrow: 'Local', title: 'Resources', description: 'Test', capabilities: [capability], busyId: null };
     const html = await renderToString(createSSRApp(Catalog, { ...props, actionBindings: { [capability.id]: action } }));
-    assert.match(html, /麦克风：配置与使用/);
+    assert.match(html, /麦克风：打开使用/);
     assert.match(html, /type="checkbox"/);
     assert.match(html, /选择共享此资源/);
     assert.match(html, /未启动/);
     assert.doesNotMatch(html, /<details open/);
+    const active = await renderToString(createSSRApp(Catalog, { ...props, actionBindings: { [capability.id]: { ...action, status: 'active' } } }));
+    assert.match(active, /麦克风：管理使用/);
+    assert.match(html, /aria-label="Phone microphone：选择共享此资源"/);
     const unbound = await renderToString(createSSRApp(Catalog, props));
     assert.doesNotMatch(unbound, /配置与使用/);
-    assert.match(unbound, /Phone microphone：查看资源详情/);
-    assert.match(unbound, /查看资源详情/);
+    assert.match(unbound, /Phone microphone：查看与设置/);
+    assert.match(unbound, /查看与设置/);
     assert.match(unbound, /Phone microphone/);
     const selected = await renderToString(createSSRApp(Catalog, { ...props, capabilities: [{ ...capability, selectedForSharing: true }], busyId: capability.id }));
     assert.match(selected, /checked disabled/);
@@ -33,12 +36,12 @@ test('resource cards retain independent publication control and hide operations 
       capabilityClass: 'touchpad', displayName: '平板触控板',
       ports: [{ id: 'touchpad-port', direction: 'source', displayName: 'Touchpad', profile: 'capyio.input.touchpad-frames/1', formats: ['touchpad-frame-v1'] }] };
     const remoteCamera = { ...capability, id: 'remote-camera', local: false, selectableForSharing: false,
-      capabilityClass: 'camera', displayName: '平板摄像头' };
+      capabilityClass: 'camera', displayName: '平板摄像头', ports: [{ ...capability.ports[0], direction: 'source', profile: 'capyio.video.frames/1' }] };
     const remoteHtml = await renderToString(createSSRApp(Catalog, { ...props, capabilities: [remoteTouchpad, remoteCamera] }));
     assert.match(remoteHtml, /触控板可申请/);
-    assert.match(remoteHtml, /需通过实验功能入口配置/);
-    assert.match(remoteHtml, /尚未接入统一连接的一键使用/);
-    assert.match(remoteHtml, /平板摄像头：查看资源详情/);
+    assert.match(remoteHtml, /相机可申请/);
+    assert.match(remoteHtml, /CDP1/);
+    assert.match(remoteHtml, /平板摄像头：选择使用/);
     assert.doesNotMatch(remoteHtml, /可从远端使用/);
     const { default: AudioConnection } = await server.ssrLoadModule('/src/components/AndroidAudioConnection.vue');
     const audioState = { microphone: { state: 'stopped' }, speaker: { state: 'active' } };
@@ -49,6 +52,11 @@ test('resource cards retain independent publication control and hide operations 
     assert.match(audioHtml, /value="100.64.0.9"/);
     assert.match(audioHtml, /请先停止当前选择的音频功能/);
     assert.match(audioHtml, /尚未读取配置/);
+    const { default: AudioSelfCheck } = await server.ssrLoadModule('/src/components/AudioSelfCheck.vue');
+    const disabled=await renderToString(createSSRApp(AudioSelfCheck,{api:{},direction:'speaker'}));
+    assert.match(disabled,/<button[^>]*disabled/);assert.match(disabled,/role="status"/);
+    const checked=await renderToString(createSSRApp(AudioSelfCheck,{api:{},direction:'microphone',use:{routeId:'r',status:'active',selfCheck:{routeId:'r',requestId:'a',action:4,captureSeen:true,windowsReceived:true,consumerReceived:true,signalDetected:false,detail:''}}}));
+    assert.match(checked,/未检测到明显声音/);assert.match(checked,/实际录音／会议应用：尚未验证/);assert.match(checked,/<ol[ >]/);
   } finally {
     await server.close();
   }

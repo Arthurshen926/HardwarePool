@@ -10,8 +10,11 @@
 mod access_unit;
 mod binding;
 mod config;
+pub mod cursor;
 mod error;
 mod framing;
+pub mod office_mode;
+pub mod office_video;
 
 pub use access_unit::{
     EncodedAccessUnitDescriptor, EncodedAccessUnitFlags, OwnedEncodedAccessUnit,

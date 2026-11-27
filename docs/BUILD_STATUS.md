@@ -1,5 +1,9 @@
 # CapyIO Build Status
 
+> Historical snapshot. For current status and verification, start with
+> [CURRENT_STATUS.md](CURRENT_STATUS.md). The dated evidence below is retained
+> and does not describe all capabilities implemented after 2026-09-17.
+
 > Updated: 2026-09-17 for unified Android/Windows Display E2E.
 
 Version 0.5.11-dev (23) imports a closed, bounded Display connection bundle

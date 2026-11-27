@@ -71,8 +71,57 @@ pub enum NativeLanReceiveOutcome {
 }
 
 #[derive(Debug)]
+enum LocalIo {
+    Udp(UdpSocket),
+    #[cfg(windows)]
+    Pipe {
+        file: std::fs::File,
+        local: SocketAddr,
+    },
+}
+impl LocalIo {
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        match self {
+            Self::Udp(s) => s.local_addr(),
+            #[cfg(windows)]
+            Self::Pipe { local, .. } => Ok(*local),
+        }
+    }
+    fn send_to(&mut self, data: &[u8], peer: SocketAddr) -> io::Result<usize> {
+        match self {
+            Self::Udp(s) => s.send_to(data, peer),
+            #[cfg(windows)]
+            Self::Pipe { file, .. } => {
+                use std::io::Write;
+                let mut frame = (data.len() as u16).to_be_bytes().to_vec();
+                frame.extend_from_slice(data);
+                file.write_all(&frame)?;
+                Ok(data.len())
+            }
+        }
+    }
+    fn recv_from(&mut self, data: &mut [u8], _peer: SocketAddr) -> io::Result<(usize, SocketAddr)> {
+        match self {
+            Self::Udp(s) => s.recv_from(data),
+            #[cfg(windows)]
+            Self::Pipe { file, .. } => {
+                use std::io::Read;
+                let mut prefix = [0; 2];
+                file.read_exact(&mut prefix)?;
+                let n = usize::from(u16::from_be_bytes(prefix));
+                if !(104..=1200).contains(&n) || n > data.len() {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                file.read_exact(&mut data[..n])?;
+                Ok((n, _peer))
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct NativeLanUdpEndpoint {
-    socket: UdpSocket,
+    socket: LocalIo,
     config: NativeLanEndpointConfig,
     binding: AudioMediaStreamBinding,
     reassembler: NativeLanReassembler,
@@ -80,6 +129,30 @@ pub struct NativeLanUdpEndpoint {
 }
 
 impl NativeLanUdpEndpoint {
+    #[cfg(windows)]
+    pub fn for_worker(
+        inherited: bool,
+        local: SocketAddr,
+        config: NativeLanEndpointConfig,
+        binding: AudioMediaStreamBinding,
+    ) -> Result<Self, NativeLanError> {
+        use std::os::windows::io::AsHandle;
+        if !inherited {
+            return Self::bind(local, config, binding);
+        }
+        let config = config.validate()?;
+        binding.validate()?;
+        let file = std::io::stdin().as_handle().try_clone_to_owned()?.into();
+        let reassembler =
+            NativeLanReassembler::new(binding.clone(), config.inflight_packet_capacity)?;
+        Ok(Self {
+            socket: LocalIo::Pipe { file, local },
+            config,
+            binding,
+            reassembler,
+            metrics: Default::default(),
+        })
+    }
     pub fn bind(
         local: SocketAddr,
         config: NativeLanEndpointConfig,
@@ -105,7 +178,7 @@ impl NativeLanUdpEndpoint {
         let reassembler =
             NativeLanReassembler::new(binding.clone(), config.inflight_packet_capacity)?;
         Ok(Self {
-            socket,
+            socket: LocalIo::Udp(socket),
             config,
             binding,
             reassembler,
@@ -136,7 +209,7 @@ impl NativeLanUdpEndpoint {
 
     pub fn receive(&mut self) -> Result<NativeLanReceiveOutcome, NativeLanError> {
         let mut datagram = [0_u8; MAX_NATIVE_LAN_DATAGRAM_BYTES + 1];
-        let (bytes, peer) = match self.socket.recv_from(&mut datagram) {
+        let (bytes, peer) = match self.socket.recv_from(&mut datagram, self.config.peer) {
             Ok(value) => value,
             Err(error)
                 if matches!(

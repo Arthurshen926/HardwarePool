@@ -11,11 +11,10 @@ export function knownRouteUsage(routes: Pick<UiRoute, 'state'>[], leaseCount: nu
 // Presentation of data bindings implemented by this build, not peer authority.
 // Add another binding only when its host negotiates and owns a real data worker.
 const integratedRemoteBindings = [
+  { capabilityClass: "camera", profile: "capyio.video.frames/1", direction: "source" },
   { capabilityClass: "touchpad", profile: "capyio.input.touchpad-frames/1", direction: "source" },
-  { capabilityClass: "haptics", profile: "capyio.haptics.feedback/1", direction: "sink" },
   { capabilityClass: "microphone", profile: "capyio.audio.frames/1", direction: "source" },
   { capabilityClass: "speaker", profile: "capyio.audio.frames/1", direction: "sink" },
-  { capabilityClass: "camera", profile: "capyio.video.frames/1", direction: "source" },
 ] as const;
 
 export function hasIntegratedRemoteDataBinding(capability: UiCapability): boolean {
@@ -27,26 +26,20 @@ export function hasIntegratedRemoteDataBinding(capability: UiCapability): boolea
 export function remoteResourceUseHint(capability: UiCapability): { label: string; detail: string } | null {
   if (capability.local) return null;
   if (capability.simulated) return { label: "演示资源", detail: "演示目录不代表可使用的真实硬件。" };
-  if (capability.capabilityClass === 'display' && capability.ports.some(port => port.formats.includes('gamestream-h264-sdr-v1'))) return {
-    label: '通过显示共享使用',
-    detail: '打开显示共享，选择节点和画质后开始；沿用节点信任，首次仍需资源授权。任一端停止会清理扩展屏。',
+  if (capability.capabilityClass === 'camera' && hasIntegratedRemoteDataBinding(capability)) return {
+    label: capability.availability === 'offline' ? '相机离线' : '相机可申请', detail: '相机授权后通过 CDP1 加密传送画面。',
+  };
+  if (capability.capabilityClass === 'display') return {
+    label: '显示共享', detail: '在空间桌面选择已配对的接收屏和显示模式。',
   };
   if (capability.capabilityClass === 'gamepad') return {
-    label: '通过手柄与体感使用',
-    detail: '打开手柄与体感，选择已认证节点及 DS4、Xbox 或仅体感模式，一键申请和停止；此卡片不直接启动手柄。',
+    label: '手柄与体感当前不可用',
+    detail: '此节点尚未提供绑定到加密通路的手柄数据端口。',
   };
   if (hasIntegratedRemoteDataBinding(capability)) {
-    if (capability.capabilityClass === 'camera') return {
-      label: capability.availability === 'offline' ? '相机当前离线' : '相机可申请',
-      detail: '申请后自动准备两端；系统相机权限仍由设备确认。Windows 应用中选择 CapyIO 虚拟相机并检查实际画面。',
-    };
     if (['microphone', 'speaker'].includes(capability.capabilityClass)) return {
       label: capability.availability === 'offline' ? '音频设备当前离线' : '音频可申请',
       detail: capability.capabilityClass === 'microphone' ? '申请后自动准备两端麦克风连接；首次仍需设备授权及系统录音权限。' : '申请后自动准备两端扬声器连接；在 Windows 应用中选择 CapyIO Speaker 输出。',
-    };
-    if (capability.capabilityClass === "haptics") return {
-      label: capability.availability === "offline" ? "振动器当前离线" : "游戏振动可申请",
-      detail: "先启动 DS4 或 Xbox，再申请平板振动反馈；首次需要平板单独允许。",
     };
     return {
       label: capability.availability === "offline" ? "触控板当前离线" : "触控板可申请",

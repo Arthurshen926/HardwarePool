@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+serde_json.workspace = true
 capyio-control-credentials = { path = "../../../crates/capyio-control-credentials" }
 capyio-core = { path = "../../../crates/capyio-core" }
 capyio-pairing = { path = "../../../crates/capyio-pairing" }

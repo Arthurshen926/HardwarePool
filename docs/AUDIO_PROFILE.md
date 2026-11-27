@@ -1,5 +1,10 @@
 # CapyIO Audio Frames Profile v1
 
+## M3 speaker mixing and capture
+
+Windows physical playback and Android speakers accept up to eight authorized audio Routes per AudioMixerSink. The Node exposes independent gain (0–2), mute, peak and RMS per Route. Gain moves by at most 1/240 per sample frame. Muted inputs continue to consume their timeline. Windows sources include the broker virtual speaker, physical WASAPI microphone and one explicitly included or excluded process tree. The default-output option applies to a virtual speaker Route. An Android first-open all-zero window permits one reopen under the same live grant. The local diagnostic is `mic_zero_frame_recovery_count`. [ADR 1607](adr/1607-omnidirectional-mixing-audio-hub-and-asrc.md)
+
+
 > Profile: `capyio.audio.frames/1`
 > Status: shared semantic/media baseline; Audio Share and MicYou compatibility
 > Adapters map only preserved semantics without claiming StandardPort

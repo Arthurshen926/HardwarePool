@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "version": "0.5.24-alpha.1",
+  "featureFreeze": true,
+  "primaryWorkflows": ["pairing", "node-connection", "remote-catalog"],
+  "primaryCapabilities": ["speaker", "microphone", "touchpad"],
+  "experimentalCapabilities": ["dsu", "imu"],
+  "unavailableCapabilities": {"camera": "CAPY.CAMERA.SECURE_TRANSPORT_UNAVAILABLE", "display": "CAPY.DISPLAY.ENGINE_UNAVAILABLE"},
+  "nativeAudioTransport": "explicit-controlled-lab-only",
+  "networkScope": "trusted-lan-or-tailscale",
+  "fullApplicationLayerMediaEncryption": false,
+  "multiPeerAcceptance": false
+}

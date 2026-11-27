@@ -21,6 +21,9 @@ final class AndroidHapticsSinkAdapter {
     private final Runnable stateChanged;
     private volatile int strengthPercent = 70;
 
+    private volatile long rumbleCount;
+    long rumbleCount() { return rumbleCount; }
+
     boolean available() { return vibrator != null && vibrator.hasVibrator(); }
 
     int strengthPercent() { return strengthPercent; }
@@ -126,11 +129,12 @@ final class AndroidHapticsSinkAdapter {
             if (command.stop()) {
                 vibrator.cancel();
             } else {
-                int magnitude = Math.max(command.lowFrequency(), command.highFrequency());
-                int amplitude = HapticsStrength.amplitude(magnitude, strengthPercent);
+                int amplitude = command.amplitude(strengthPercent);
                 if (amplitude == 0) vibrator.cancel();
-                else vibrator.vibrate(VibrationEffect.createOneShot(
-                        command.durationMillis(), amplitude));
+                else {
+                    vibrator.vibrate(VibrationEffect.createOneShot(command.durationMillis(), amplitude));
+                    rumbleCount++;
+                }
             }
             return true;
         } catch (RuntimeException denied) {

@@ -29,4 +29,5 @@ jobs:
       - run: pnpm --filter @capyio/desktop typecheck
       - run: pnpm --filter @capyio/desktop build
       - run: cargo check -p capyio-desktop
+      - run: cargo test -p capyio-desktop --lib --features tauri/custom-protocol
       - run: cargo build -p capyio-desktop

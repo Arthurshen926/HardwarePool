@@ -321,6 +321,7 @@ version = "0.1.0"
 dependencies = [
  "capyio-core",
  "capyio-display-transport",
+ "capyio-transport",
  "thiserror 2.0.20",
 ]
 
@@ -342,23 +343,32 @@ dependencies = [
 name = "capyio-android-jni"
 version = "0.1.0"
 dependencies = [
+ "capyio-android-display",
  "capyio-android-host",
+ "capyio-audio",
  "capyio-control-credentials",
  "capyio-control-link",
  "capyio-control-tls",
  "capyio-core",
  "capyio-discovery",
  "capyio-discovery-udp",
+ "capyio-display-transport",
+ "capyio-edge-kvm",
+ "capyio-enrollment",
  "capyio-input",
+ "capyio-native-audio-lan",
  "capyio-pairing",
  "capyio-protocol",
  "capyio-remote-touchpad-adapter",
  "capyio-runtime",
  "capyio-testkit",
  "jni 0.22.4",
+ "libc",
  "rcgen",
+ "rustls",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -371,22 +381,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "capyio-audio-share-adapter"
-version = "0.1.0"
-dependencies = [
- "capyio-audio",
- "capyio-process-presence",
- "capyio-windows-render-ring",
- "prost",
- "thiserror 2.0.20",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "capyio-control-credentials"
 version = "0.1.0"
 dependencies = [
+ "capyio-core",
+ "rcgen",
+ "rustls",
  "thiserror 2.0.20",
+ "uuid",
 ]
 
 [[package]]
@@ -404,13 +406,18 @@ dependencies = [
 name = "capyio-control-link"
 version = "0.1.0"
 dependencies = [
+ "capyio-control-credentials",
  "capyio-control-host",
  "capyio-control-tls",
  "capyio-core",
+ "capyio-pairing",
  "capyio-protocol",
  "capyio-runtime",
  "capyio-testkit",
+ "capyio-transport",
  "rcgen",
+ "serde",
+ "serde_json",
  "thiserror 2.0.20",
 ]
 
@@ -425,6 +432,7 @@ dependencies = [
  "capyio-protocol",
  "capyio-runtime",
  "capyio-testkit",
+ "capyio-transport",
  "rcgen",
  "rustls",
  "thiserror 2.0.20",
@@ -455,8 +463,8 @@ dependencies = [
 name = "capyio-desktop"
 version = "0.1.0"
 dependencies = [
+ "capyio-android-host",
  "capyio-audio",
- "capyio-audio-share-adapter",
  "capyio-control-credentials",
  "capyio-control-host",
  "capyio-control-link",
@@ -465,18 +473,22 @@ dependencies = [
  "capyio-data-plane",
  "capyio-discovery",
  "capyio-discovery-udp",
+ "capyio-display-transport",
  "capyio-dsu-adapter",
+ "capyio-edge-kvm",
+ "capyio-enrollment",
  "capyio-input",
- "capyio-micyou-adapter",
- "capyio-micyou-host-config",
+ "capyio-native-audio-lan",
  "capyio-pairing",
  "capyio-protocol",
  "capyio-remote-touchpad-adapter",
  "capyio-runtime",
- "capyio-sensor-server-adapter",
  "capyio-testkit",
- "capyio-viiper-adapter",
+ "capyio-transport",
+ "capyio-vcamdroid-adapter",
+ "capyio-windows-audio-hub",
  "capyio-windows-camera-share",
+ "capyio-windows-display",
  "capyio-windows-input",
  "capyio-windows-pairing-store",
  "capyio-windows-service",
@@ -486,7 +498,6 @@ dependencies = [
  "sha2",
  "tauri",
  "tauri-build",
- "tungstenite",
  "windows-sys 0.61.2",
 ]
 
@@ -504,6 +515,7 @@ name = "capyio-discovery-udp"
 version = "0.1.0"
 dependencies = [
  "capyio-discovery",
+ "socket2",
  "thiserror 2.0.20",
 ]
 
@@ -516,23 +528,6 @@ dependencies = [
  "serde",
  "thiserror 2.0.20",
 ]
-
-[[package]]
-name = "capyio-display-engine-host"
-version = "0.1.0"
-dependencies = [
- "capyio-control-tls",
- "capyio-core",
- "capyio-display-stream-adapter",
- "capyio-display-tls",
- "capyio-windows-display",
- "sha2",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "capyio-display-stream-adapter"
-version = "0.1.0"
 
 [[package]]
 name = "capyio-display-tls"
@@ -551,6 +546,8 @@ version = "0.1.0"
 dependencies = [
  "capyio-core",
  "capyio-display",
+ "capyio-transport",
+ "sha2",
  "thiserror 2.0.20",
  "uuid",
 ]
@@ -564,29 +561,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "capyio-edge-kvm"
+version = "0.1.0"
+dependencies = [
+ "capyio-core",
+ "capyio-transport",
+ "png 0.17.16",
+ "sha2",
+]
+
+[[package]]
+name = "capyio-enrollment"
+version = "0.1.0"
+dependencies = [
+ "capyio-control-credentials",
+ "capyio-core",
+ "capyio-pairing",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "spake2",
+]
+
+[[package]]
 name = "capyio-input"
 version = "0.1.0"
 dependencies = [
  "capyio-core",
- "serde",
- "serde_json",
- "thiserror 2.0.20",
-]
-
-[[package]]
-name = "capyio-micyou-adapter"
-version = "0.1.0"
-dependencies = [
- "capyio-audio",
- "capyio-process-presence",
- "thiserror 2.0.20",
-]
-
-[[package]]
-name = "capyio-micyou-host-config"
-version = "0.1.0"
-dependencies = [
- "capyio-micyou-adapter",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
@@ -614,7 +617,9 @@ name = "capyio-native-audio-lan"
 version = "0.1.0"
 dependencies = [
  "capyio-audio",
+ "capyio-control-link",
  "capyio-core",
+ "capyio-transport",
  "capyio-windows-capture-ring",
  "capyio-windows-render-ring",
  "thiserror 2.0.20",
@@ -697,23 +702,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "capyio-sensor-server-adapter"
-version = "0.1.0"
-dependencies = [
- "capyio-core",
- "capyio-data-plane",
- "serde",
- "serde_json",
- "thiserror 2.0.20",
- "tungstenite",
-]
-
-[[package]]
 name = "capyio-testkit"
 version = "0.1.0"
 dependencies = [
  "capyio-core",
  "capyio-runtime",
+]
+
+[[package]]
+name = "capyio-transport"
+version = "0.1.0"
+dependencies = [
+ "capyio-core",
+ "ring",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -739,15 +741,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "capyio-viiper-adapter"
+name = "capyio-windows-audio-hub"
 version = "0.1.0"
 dependencies = [
- "capyio-core",
- "capyio-data-plane",
- "capyio-input",
+ "capyio-audio",
+ "cc",
+ "opus",
  "serde",
  "serde_json",
- "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -766,6 +767,7 @@ dependencies = [
  "capyio-core",
  "capyio-windows-camera",
  "capyio-windows-camera-share",
+ "capyio-windows-service",
 ]
 
 [[package]]
@@ -810,10 +812,14 @@ dependencies = [
 name = "capyio-windows-display"
 version = "0.1.0"
 dependencies = [
+ "capyio-android-display",
  "capyio-core",
  "capyio-display",
  "capyio-display-tls",
  "capyio-display-transport",
+ "capyio-runtime",
+ "capyio-testkit",
+ "capyio-transport",
  "capyio-video",
  "thiserror 2.0.20",
  "uuid",
@@ -829,12 +835,10 @@ dependencies = [
  "capyio-core",
  "capyio-data-plane",
  "capyio-dsu-adapter",
+ "capyio-edge-kvm",
  "capyio-input",
  "capyio-runtime",
- "capyio-sensor-server-adapter",
  "capyio-testkit",
- "capyio-viiper-adapter",
- "tungstenite",
  "windows-sys 0.61.2",
 ]
 
@@ -846,6 +850,7 @@ dependencies = [
  "capyio-core",
  "capyio-pairing",
  "capyio-windows-credential-protection",
+ "serde_json",
  "thiserror 2.0.20",
  "windows-sys 0.61.2",
 ]
@@ -863,22 +868,16 @@ name = "capyio-windows-service"
 version = "0.1.0"
 dependencies = [
  "capyio-audio",
- "capyio-audio-share-adapter",
  "capyio-core",
- "capyio-display",
- "capyio-display-engine-host",
- "capyio-display-stream-adapter",
- "capyio-display-tls",
- "capyio-display-transport",
- "capyio-micyou-adapter",
- "capyio-micyou-host-config",
  "capyio-native-audio-lan",
- "capyio-video",
+ "capyio-windows-camera-share",
  "capyio-windows-capture-ring",
  "capyio-windows-display",
+ "capyio-windows-input",
  "serde",
  "serde_json",
  "sha2",
+ "uuid",
  "windows-service",
  "windows-sys 0.61.2",
 ]
@@ -960,17 +959,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 
 [[package]]
-name = "chacha20"
-version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d524456ba66e72eb8b115ff89e01e497f8e6d11d78b70b1aa13c0fbd97540a81"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.3.0",
- "rand_core",
-]
-
-[[package]]
 name = "chrono"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1021,6 +1009,15 @@ name = "clap_lex"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
+
+[[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "colorchoice"
@@ -1195,6 +1192,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "52560adf09603e58c9a7ee1fe1dcb95a16927b17c127f0ac02d6e768a0e25bc1"
 
 [[package]]
+name = "curve25519-dalek"
+version = "4.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "97fb8b7c4503de7d6ae7b42ab72a5a59857b4c937ec27a3d4539dba95b5ab2be"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "curve25519-dalek-derive",
+ "fiat-crypto",
+ "rand_core",
+ "rustc_version",
+ "subtle",
+]
+
+[[package]]
+name = "curve25519-dalek-derive"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f46882e17999c6cc590af592290432be3bce0428cb0d5f8b6715e4dc7b383eb3"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "darling"
 version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1227,12 +1250,6 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
-
-[[package]]
-name = "data-encoding"
-version = "2.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "dbus"
@@ -1314,6 +1331,7 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer 0.10.4",
  "crypto-common 0.1.7",
+ "subtle",
 ]
 
 [[package]]
@@ -1527,6 +1545,12 @@ checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
  "simd-adler32",
 ]
+
+[[package]]
+name = "fiat-crypto"
+version = "0.2.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 
 [[package]]
 name = "field-offset"
@@ -1826,7 +1850,6 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi 6.0.0",
- "rand_core",
 ]
 
 [[package]]
@@ -2015,6 +2038,24 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "hkdf"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
+dependencies = [
+ "hmac",
+]
+
+[[package]]
+name = "hmac"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
+dependencies = [
+ "digest 0.10.7",
+]
 
 [[package]]
 name = "html5ever"
@@ -2984,6 +3025,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
+name = "opus"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33718946cc77d4032911d4efe03a66dbcbfbd2bb16c3da06aaeadcc637c32216"
+dependencies = [
+ "opusic-sys",
+]
+
+[[package]]
+name = "opusic-sys"
+version = "0.7.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "986d749e9dc12035f11bf3ecc83a2a696ff7534d4143be9469a4a0faa25b9fd1"
+dependencies = [
+ "cmake",
+]
+
+[[package]]
 name = "pango"
 version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3406,21 +3465,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
-name = "rand"
-version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7f5fa3a058cd35567ef9bfa5e75732bee0f9e4c55fa90477bef2dfcdbc4be80"
-dependencies = [
- "chacha20",
- "getrandom 0.4.3",
- "rand_core",
-]
-
-[[package]]
 name = "rand_core"
-version = "0.10.1"
+version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
+dependencies = [
+ "getrandom 0.2.17",
+]
 
 [[package]]
 name = "raw-window-handle"
@@ -4012,6 +4063,18 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
+]
+
+[[package]]
+name = "spake2"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5482afe85a0b6ce956c945401598dbc527593c77ba51d0a87a586938b1b893a"
+dependencies = [
+ "curve25519-dalek",
+ "hkdf",
+ "rand_core",
+ "sha2",
 ]
 
 [[package]]
@@ -4807,22 +4870,6 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
-
-[[package]]
-name = "tungstenite"
-version = "0.30.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e48ac77174b19c110a50ab2128b24215ac9cb40e0e12e093fb602d175c569d22"
-dependencies = [
- "bytes",
- "data-encoding",
- "http",
- "httparse",
- "log",
- "rand",
- "sha1",
- "thiserror 2.0.20",
-]
 
 [[package]]
 name = "typeid"

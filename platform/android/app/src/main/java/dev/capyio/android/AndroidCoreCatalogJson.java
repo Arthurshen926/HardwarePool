@@ -52,6 +52,7 @@ public final class AndroidCoreCatalogJson {
         appendStringField(json, "adapter_version", ADAPTER_VERSION);
         json.append(",\"supported_route_modes\":[");
         appendQuoted(json, policy.routeMode());
+        if ("android.imu".equals(capability.capabilityKey())) json.append(",\"capy_data_plane\"");
         json.append("],\"ports\":[");
         for (int index = 0; index < capability.ports().size(); index++) {
             if (index > 0) {

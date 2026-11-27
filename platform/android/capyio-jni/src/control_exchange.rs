@@ -10,7 +10,7 @@ use capyio_control_tls::{
     ControlTlsEndpoint, ControlTlsNodeBinding,
 };
 use capyio_core::{CapabilityId, NodeId, PortDirection};
-use capyio_pairing::PairedPeerDirectory;
+use capyio_pairing::LegacyPairedPeerDirectory;
 
 use crate::{AndroidCatalogRuntimeV1, AndroidControlDialError};
 
@@ -18,17 +18,17 @@ use crate::{AndroidCatalogRuntimeV1, AndroidControlDialError};
 /// ordered Node/Session binding are checked before returning a channel.
 pub fn authenticate_android_control_dial(
     local_id: NodeId,
+    peer_id: NodeId,
     endpoint: ControlTlsEndpoint,
     directory_json: &[u8],
     encoded_credential: &[u8],
 ) -> Result<(AuthenticatedControlClientChannel, String), AndroidControlDialError> {
-    let directory = PairedPeerDirectory::decode_json(local_id, directory_json)
+    let directory = LegacyPairedPeerDirectory::decode_json(local_id, directory_json)
         .map_err(AndroidControlDialError::Pairing)?;
-    let mut active = directory.active_peers();
-    let peer = active.next().ok_or(AndroidControlDialError::NoActivePeer)?;
-    if active.next().is_some() {
-        return Err(AndroidControlDialError::MultipleActivePeers);
-    }
+    let peer = directory
+        .active_peers()
+        .find(|p| p.node_id == peer_id)
+        .ok_or(AndroidControlDialError::NoActivePeer)?;
     let bundle = ControlCredentialBundle::decode(encoded_credential)
         .map_err(AndroidControlDialError::Credential)?;
     let identity = ControlTlsClientIdentity::from_bundle(peer.peer_certificate_sha256, bundle);

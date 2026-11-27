@@ -4,6 +4,7 @@ fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let proto_root = manifest_dir.join("../../protocol/proto");
     let protos = [
+        proto_root.join("capyio/v2/control.proto"),
         proto_root.join("capyio/v1/common.proto"),
         proto_root.join("capyio/v1/capability.proto"),
         proto_root.join("capyio/v1/control.proto"),

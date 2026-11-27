@@ -68,6 +68,20 @@ public final class CameraCaptureService extends Service {
     private static final String CHANNEL_ID = "capyio_camera_capture";
     private static final int NOTIFICATION_ID = 38173;
 
+    private static volatile CameraRouteBinding activeRoute;
+    private static volatile java.lang.ref.WeakReference<Camera2Session> activeSession = new java.lang.ref.WeakReference<>(null);
+
+    public static void control(String stream,long epoch,int kind,int value, java.util.function.BiConsumer<Boolean,Integer> reply) {
+        Camera2Session current=activeSession.get();
+        if(current==null) reply.accept(false,1000);
+        else current.control(stream,epoch,kind,value,reply);
+    }
+
+    static void renewActiveRoute(String stream, long epoch, long expiry) {
+        CameraRouteBinding current = activeRoute;
+        if (current != null) current.renew(stream, epoch, expiry);
+    }
+
     private static volatile Snapshot latest = stoppedSnapshot();
 
     private final Object lock = new Object();
@@ -113,12 +127,13 @@ public final class CameraCaptureService extends Service {
                 .putExtra(EXTRA_QUALITY, quality.name())
                 .putExtra(
                         EXTRA_TRANSPORT,
-                        endpoint.mode() == CameraTransportEndpoint.Mode.ADB_REVERSE
+                        route != null ? "cdp1" : endpoint.mode() == CameraTransportEndpoint.Mode.ADB_REVERSE
                                 ? ""
                                 : endpoint.host());
         if (route != null) {
             intent.putExtra("route_stream",route.streamId().toString());
             intent.putExtra("route_epoch",route.epoch());
+            intent.putExtra("route_hevc", route.hevc);
             intent.putExtra("route_expiry",route.expiresAtMs());
         }
         if (source != null) {
@@ -153,7 +168,12 @@ public final class CameraCaptureService extends Service {
             stopCapture(false, "");
             return START_NOT_STICKY;
         }
-        enterForeground(notification(getString(R.string.camera_notification_starting)));
+        try {
+            enterForeground(notification(getString(R.string.camera_notification_starting)));
+        } catch (SecurityException | IllegalStateException error) {
+            stopCapture(true, "Open CapyIO in the foreground and allow camera access, then retry sharing.");
+            return START_NOT_STICKY;
+        }
         try {
             startCapture(configFrom(intent));
         } catch (IllegalArgumentException | IllegalStateException error) {
@@ -190,7 +210,9 @@ public final class CameraCaptureService extends Service {
             currentGeneration = generation;
             previous = session;
             session = null;
+            activeSession.clear();
             activeConfig = config;
+            activeRoute = config.route();
             resetMetricsLocked();
             phase = Phase.STARTING;
             publishLocked();
@@ -213,6 +235,7 @@ public final class CameraCaptureService extends Service {
                 return;
             }
             session = created;
+            activeSession = new java.lang.ref.WeakReference<>(created);
         }
         created.start();
     }
@@ -330,12 +353,14 @@ public final class CameraCaptureService extends Service {
             generation++;
             current = session;
             session = null;
+            activeSession.clear();
             if (retainFailure) {
                 phase = Phase.ERROR;
                 failure = reason;
             } else {
                 phase = Phase.STOPPED;
                 activeConfig = null;
+                activeRoute = null;
                 resetMetricsLocked();
             }
             publishLocked();
@@ -442,8 +467,14 @@ public final class CameraCaptureService extends Service {
                 requiredExtra(intent, EXTRA_FACING));
         AvcQualityPreset quality = AvcQualityPreset.valueOf(
                 requiredExtra(intent, EXTRA_QUALITY));
-        CameraTransportEndpoint endpoint = CameraTransportEndpoint.fromUserInput(
-                requiredExtra(intent, EXTRA_TRANSPORT));
+        String transport = requiredExtra(intent, EXTRA_TRANSPORT);
+        boolean encrypted = "cdp1".equals(transport);
+        if (encrypted != intent.hasExtra("route_stream") || encrypted != intent.hasExtra("route_epoch")
+                || encrypted != intent.hasExtra("route_expiry")) {
+            throw new IllegalArgumentException("incomplete encrypted camera binding");
+        }
+        CameraTransportEndpoint endpoint = encrypted ? CameraTransportEndpoint.encryptedRoute()
+                : CameraTransportEndpoint.fromUserInput(transport);
         String sourceId = intent.getStringExtra(EXTRA_SOURCE_ID);
         CameraSourceSelection source = null;
         if (sourceId != null) {
@@ -455,7 +486,7 @@ public final class CameraCaptureService extends Service {
             source = new CameraSourceSelection(sourceId, sourceFacing, zoom);
         }
         CameraRouteBinding route = intent.hasExtra("route_stream") ? new CameraRouteBinding(
-                requiredExtra(intent,"route_stream"),intent.getLongExtra("route_epoch",0),intent.getLongExtra("route_expiry",0)) : null;
+                requiredExtra(intent,"route_stream"),intent.getLongExtra("route_epoch",0),intent.getLongExtra("route_expiry",0), intent.getBooleanExtra("route_hevc",false)) : null;
         return new Config(facing, source, quality, endpoint, route);
     }
 

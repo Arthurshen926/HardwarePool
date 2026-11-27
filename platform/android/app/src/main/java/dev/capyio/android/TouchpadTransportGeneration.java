@@ -6,24 +6,52 @@ import java.net.Socket;
 import java.util.List;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 /** One worker owns one queue/socket; a stopped generation cannot affect its replacement. */
 final class TouchpadTransportGeneration {
+    private static final int ACTIVE_HOLD_REFRESH_MILLIS = 8;
+    private static final int IDLE_HOLD_REFRESH_MILLIS = 250;
+
+    List<TouchpadContactSnapshot> pollFrame(List<TouchpadContactSnapshot> previous)
+            throws InterruptedException {
+        long now = elapsedMillis.getAsLong();
+        long remainingMillis = previous.isEmpty() ? IDLE_HOLD_REFRESH_MILLIS
+                : Math.max(0L, nextHoldDeadlineMs - now);
+        List<TouchpadContactSnapshot> next = pollFrame(remainingMillis, TimeUnit.MILLISECONDS);
+        List<TouchpadContactSnapshot> current = next == null ? previous : next;
+        if (!current.isEmpty()) {
+            now = elapsedMillis.getAsLong();
+            nextHoldDeadlineMs = (next == null ? Math.max(now, nextHoldDeadlineMs) : now)
+                    + ACTIVE_HOLD_REFRESH_MILLIS;
+        }
+        return current;
+    }
     private static final int FRAME_CAPACITY = 8;
 
     final long generation;
     private final LinkedBlockingDeque<List<TouchpadContactSnapshot>> frames =
             new LinkedBlockingDeque<>(FRAME_CAPACITY);
+    private final LongSupplier elapsedMillis;
+    private long nextHoldDeadlineMs;
     private boolean stopping;
+    private boolean gracefulStop;
     private long terminalGeneration;
     private Socket socket;
 
     TouchpadTransportGeneration(long generation) {
+        this(generation, () -> TimeUnit.NANOSECONDS.toMillis(System.nanoTime()));
+    }
+
+    TouchpadTransportGeneration(long generation, LongSupplier elapsedMillis) {
+        this.elapsedMillis = elapsedMillis;
+        nextHoldDeadlineMs = elapsedMillis.getAsLong() + ACTIVE_HOLD_REFRESH_MILLIS;
         this.generation = generation;
         terminalGeneration = generation;
     }
 
     synchronized boolean stopping() { return stopping; }
+    synchronized boolean gracefulStop() { return gracefulStop; }
     synchronized long terminalGeneration() { return terminalGeneration; }
 
     /**
@@ -74,9 +102,14 @@ final class TouchpadTransportGeneration {
     }
 
     synchronized boolean stop(long expectedGeneration) {
+        return stop(expectedGeneration, false);
+    }
+
+    synchronized boolean stop(long expectedGeneration, boolean graceful) {
         // The controller advances its token on Stop; an old callback must not stop a retry.
         if (expectedGeneration < generation) return false;
         terminalGeneration = Math.max(terminalGeneration, expectedGeneration);
+        gracefulStop = graceful;
         stopping = true;
         frames.clear();
         if (socket != null) {

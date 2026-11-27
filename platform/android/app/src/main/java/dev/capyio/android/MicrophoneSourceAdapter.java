@@ -37,10 +37,18 @@ final class MicrophoneSourceAdapter implements AudioPlatformAdapter {
     private static final int SOCKET_TIMEOUT_MILLIS = 50;
 
     private final Listener listener;
+    private final PcmLevelMeter levelMeter = new PcmLevelMeter();
+    long levelSample() { return running.get() && routeGuard != null && routeGuard.isLive() ? levelMeter.sample() : 0; }
     private NativeLanMicrophoneSessionConfig config;
     private volatile NativeLanRouteGuard routeGuard;
     private final AtomicBoolean running = new AtomicBoolean();
     private final AtomicLong completionGeneration = new AtomicLong();
+
+    private final AtomicLong zeroFrameRecoveries = new AtomicLong();
+    private volatile boolean privacySensitive;
+
+    long zeroFrameRecoveryCount() { return zeroFrameRecoveries.get(); }
+    boolean privacySensitive() { return privacySensitive; }
 
     private volatile AudioRecord recorder;
     private volatile Thread worker;
@@ -73,6 +81,7 @@ final class MicrophoneSourceAdapter implements AudioPlatformAdapter {
         }
         completionGeneration.set(generation);
         activeGeneration = generation;
+        levelMeter.reset();
         running.set(true);
         Thread nextWorker = new Thread(() -> capture(generation), "capyio-microphone-source");
         nextWorker.setDaemon(true);
@@ -118,14 +127,26 @@ final class MicrophoneSourceAdapter implements AudioPlatformAdapter {
 
     @Override
     public void stop(long generation) {
-        java.net.DatagramSocket reserved = takeRouteSocket();
+        java.net.DatagramSocket reserved;
+        NativeLanRouteGuard guard;
+        AudioRecord current;
+        NativeLanSenderWorker sender;
+        boolean alreadyCompleted;
+        synchronized (this) {
+            // Pair the stop token with the same worker-slot observation used
+            // by capture's finalizer. If completion won this lock, acknowledge
+            // this stop here; otherwise that worker captures this token.
+            reserved = reservedRouteSocket;
+            reservedRouteSocket = null;
+            completionGeneration.set(generation);
+            running.set(false);
+            guard = routeGuard;
+            current = recorder;
+            sender = senderWorker;
+            alreadyCompleted = worker == null;
+        }
         if (reserved != null) reserved.close();
-        completionGeneration.set(generation);
-        running.set(false);
-        NativeLanRouteGuard guard = routeGuard;
         if (guard != null) guard.revoke();
-        AudioRecord current = recorder;
-        NativeLanSenderWorker sender = senderWorker;
         if (sender != null) {
             sender.stop();
         }
@@ -135,13 +156,17 @@ final class MicrophoneSourceAdapter implements AudioPlatformAdapter {
             } catch (IllegalStateException ignored) {
                 // The capture thread still owns release and the stopped completion.
             }
-        } else if (worker == null) {
+        }
+        if (alreadyCompleted) {
             listener.onStopped(generation);
         }
     }
 
+    private boolean captureAllowed() {
+        return running.get() && (routeGuard == null || routeGuard.isLive());
+    }
+
     private void capture(long startGeneration) {
-        boolean failed = false;
         AtomicBoolean mediaFailed = new AtomicBoolean();
         AudioRecord localRecorder = null;
         NativeLanSenderWorker localSender = null;
@@ -153,45 +178,86 @@ final class MicrophoneSourceAdapter implements AudioPlatformAdapter {
             int requestedChunkBytes = TEN_MILLISECONDS_FRAMES * 2;
             int workBufferBytes = Math.max(minimumBytes, requestedChunkBytes);
             if (minimumBytes <= 0 || workBufferBytes > MAX_WORK_BUFFER_BYTES) {
-                failed = true;
                 listener.onFailed(startGeneration, PROBLEM_UNSUPPORTED);
                 return;
             }
             int recordBufferBytes = Math.min(workBufferBytes * 2, MAX_RECORD_BUFFER_BYTES);
-            localRecorder = new AudioRecord.Builder()
-                    .setAudioSource(MediaRecorder.AudioSource.DEFAULT)
-                    .setAudioFormat(new AudioFormat.Builder()
-                            .setSampleRate(REQUESTED_SAMPLE_RATE)
-                            .setChannelMask(REQUESTED_CHANNEL_MASK)
-                            .setEncoding(REQUESTED_ENCODING)
-                            .build())
-                    .setBufferSizeInBytes(recordBufferBytes)
-                    .build();
-            recorder = localRecorder;
-            if (localRecorder.getState() != AudioRecord.STATE_INITIALIZED) {
-                failed = true;
-                listener.onFailed(startGeneration, PROBLEM_START);
-                return;
+            byte[] workBuffer = new byte[workBufferBytes];
+            MicWarmup warmup = new MicWarmup();
+            int firstBytes = 0;
+            boolean ready = false;
+            while (!ready && captureAllowed()) {
+                localRecorder = new AudioRecord.Builder()
+                        .setAudioSource(MediaRecorder.AudioSource.MIC)
+                        .setAudioFormat(new AudioFormat.Builder()
+                                .setSampleRate(REQUESTED_SAMPLE_RATE)
+                                .setChannelMask(REQUESTED_CHANNEL_MASK)
+                                .setEncoding(REQUESTED_ENCODING)
+                                .build())
+                        .setBufferSizeInBytes(recordBufferBytes)
+                        .build();
+                if (localRecorder.getState() != AudioRecord.STATE_INITIALIZED) {
+                    listener.onFailed(startGeneration, PROBLEM_START);
+                    return;
+                }
+                if (localRecorder.getSampleRate() != REQUESTED_SAMPLE_RATE
+                        || localRecorder.getChannelCount() != NativeLanMicrophoneSessionConfig.CHANNELS
+                        || localRecorder.getAudioFormat() != REQUESTED_ENCODING) {
+                    listener.onFailed(startGeneration, PROBLEM_UNSUPPORTED);
+                    return;
+                }
+                synchronized (this) {
+                    if (!captureAllowed()) return;
+                    recorder = localRecorder;
+                    localRecorder.startRecording();
+                }
+                if (localRecorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+                    listener.onFailed(startGeneration, PROBLEM_START);
+                    return;
+                }
+                privacySensitive = android.os.Build.VERSION.SDK_INT >= 30 && localRecorder.isPrivacySensitive();
+                long began = android.os.SystemClock.elapsedRealtime();
+                while (captureAllowed()) {
+                    firstBytes = localRecorder.read(workBuffer, 0, requestedChunkBytes, AudioRecord.READ_NON_BLOCKING);
+                    if (firstBytes < 0) {
+                        listener.onFailed(startGeneration, PROBLEM_READ);
+                        return;
+                    }
+                    android.media.AudioRecordingConfiguration active = localRecorder.getActiveRecordingConfiguration();
+                    MicWarmup.Action action = warmup.observe(workBuffer, firstBytes,
+                            android.os.SystemClock.elapsedRealtime() - began,
+                            active != null && active.isClientSilenced());
+                    if (action == MicWarmup.Action.READY) {
+                        ready = true;
+                        break;
+                    }
+                    if (action == MicWarmup.Action.REOPEN) {
+                        synchronized (this) { recorder = null; }
+                        localRecorder.stop();
+                        localRecorder.release();
+                        localRecorder = null;
+                        zeroFrameRecoveries.incrementAndGet();
+                        break;
+                    }
+                    if (action != MicWarmup.Action.WAIT) {
+                        listener.onFailed(startGeneration, action == MicWarmup.Action.SILENCED
+                                ? "CAPY.ANDROID.MIC_POLICY_SILENCED" : PROBLEM_READ);
+                        return;
+                    }
+                    if (firstBytes == 0) android.os.SystemClock.sleep(2);
+                }
             }
+            if (!ready || !captureAllowed()) return;
 
             AudioFormat platformFormat = localRecorder.getFormat();
-            if (platformFormat.getSampleRate() != NativeLanMicrophoneSessionConfig.SAMPLE_RATE
-                    || platformFormat.getChannelCount()
-                            != NativeLanMicrophoneSessionConfig.CHANNELS
-                    || platformFormat.getEncoding() != REQUESTED_ENCODING) {
-                failed = true;
-                listener.onFailed(startGeneration, PROBLEM_UNSUPPORTED);
-                return;
-            }
             int bytesPerFrame = AndroidAudioFormats.bytesPerFrame(
                     platformFormat.getEncoding(),
                     platformFormat.getChannelCount());
-            byte[] workBuffer = new byte[workBufferBytes];
             ActualAudioFormat actualFormat = new ActualAudioFormat(
                     platformFormat.getSampleRate(),
                     platformFormat.getChannelCount(),
                     AndroidAudioFormats.canonicalEncoding(platformFormat.getEncoding()),
-                    Math.max(1, workBuffer.length / bytesPerFrame));
+                    requestedChunkBytes / bytesPerFrame);
 
             NativeLanPacketQueue queue = new NativeLanPacketQueue(
                     config.binding, PACKET_QUEUE_CAPACITY, PACKET_QUEUE_BYTES);
@@ -221,42 +287,37 @@ final class MicrophoneSourceAdapter implements AudioPlatformAdapter {
             this.endpoint = endpoint;
             senderWorker = sender;
             if (!running.get() || (routeGuard != null && !routeGuard.isLive())) return;
-            localRecorder.startRecording();
-            if (localRecorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
-                failed = true;
-                listener.onFailed(startGeneration, PROBLEM_START);
-                return;
-            }
             sender.start();
             listener.onStarted(startGeneration, actualFormat);
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
 
-            while (running.get()) {
+            if (firstBytes > 0 && captureAllowed()) {
+                levelMeter.record(workBuffer, firstBytes, android.os.SystemClock.elapsedRealtime());
+                packetizer.push(workBuffer, 0, firstBytes);
+                listener.onFrames(startGeneration, firstBytes / bytesPerFrame);
+            }
+            while (captureAllowed()) {
                 int bytesRead = localRecorder.read(
                         workBuffer,
                         0,
-                        workBuffer.length,
+                        requestedChunkBytes,
                         AudioRecord.READ_BLOCKING);
-                if (bytesRead > 0) {
+                if (bytesRead > 0 && captureAllowed()) {
+                    levelMeter.record(workBuffer, bytesRead, android.os.SystemClock.elapsedRealtime());
                     packetizer.push(workBuffer, 0, bytesRead);
                     listener.onFrames(startGeneration, bytesRead / bytesPerFrame);
                 } else if (bytesRead < 0 && running.get()) {
-                    failed = true;
-                    listener.onFailed(startGeneration, PROBLEM_READ);
+                        listener.onFailed(startGeneration, PROBLEM_READ);
                     break;
                 }
             }
         } catch (IOException networkFailure) {
-            failed = true;
             listener.onFailed(startGeneration, PROBLEM_NETWORK);
         } catch (SecurityException denied) {
-            failed = true;
             listener.onFailed(startGeneration, PROBLEM_PERMISSION);
         } catch (IllegalArgumentException unsupported) {
-            failed = true;
             listener.onFailed(startGeneration, PROBLEM_UNSUPPORTED);
         } catch (IllegalStateException startFailure) {
-            failed = true;
             listener.onFailed(startGeneration, PROBLEM_START);
         } finally {
             running.set(false);
@@ -274,7 +335,13 @@ final class MicrophoneSourceAdapter implements AudioPlatformAdapter {
                 }
                 localRecorder.release();
             }
+            long stoppedGeneration;
             synchronized (this) {
+                // Capture the completed worker's token before publishing that
+                // the slot is free. A new start may update completionGeneration
+                // as soon as worker becomes null; its token must never be used
+                // by this old worker's delayed completion callback.
+                stoppedGeneration = completionGeneration.get();
                 recorder = null;
                 worker = null;
                 if (senderWorker == localSender) {
@@ -285,9 +352,11 @@ final class MicrophoneSourceAdapter implements AudioPlatformAdapter {
                 }
                 activeGeneration = 0;
             }
-            if (!failed && !mediaFailed.get()) {
-                listener.onStopped(completionGeneration.get());
-            }
+            // An explicit Stop still needs its completion when guard revocation
+            // concurrently produces a media failure. The controller accepts
+            // this only for the matching STOPPING token; ordinary FAILED state
+            // and its diagnostic remain intact.
+            listener.onStopped(stoppedGeneration);
         }
     }
 
@@ -336,14 +405,17 @@ final class MicrophoneSourceAdapter implements AudioPlatformAdapter {
             long generation,
             AtomicBoolean mediaFailed,
             String problemCode) {
+        AudioRecord current;
         synchronized (this) {
             if (activeGeneration != generation || worker == null) {
                 return;
             }
             mediaFailed.set(true);
             running.set(false);
+            // Bind cleanup to the recorder whose generation was checked. A
+            // delayed sender failure must not stop a newly installed recorder.
+            current = recorder;
         }
-        AudioRecord current = recorder;
         if (current != null) {
             try {
                 current.stop();

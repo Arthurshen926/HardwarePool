@@ -70,7 +70,9 @@ final class MediaCodecSurfaceEncoder implements AutoCloseable {
         MediaCodec created = null;
         Surface createdSurface = null;
         try {
-            created = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            String hardware = hardwareEncoder(config.width(), config.height(), config.framesPerSecond(), config.hevc());
+            if (hardware == null) throw new IOException("No hardware AVC surface encoder for selected mode");
+            created = MediaCodec.createByCodecName(hardware);
             String createdCodecName = boundCodecName(created.getName());
             created.setCallback(codecCallback, new Handler(thread.getLooper()));
             created.configure(createFormat(config), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
@@ -97,6 +99,24 @@ final class MediaCodecSurfaceEncoder implements AutoCloseable {
             }
             throw error;
         }
+    }
+
+    static String hardwareEncoder(int width, int height, int fps, boolean hevc) {
+        for (MediaCodecInfo info : new android.media.MediaCodecList(
+                android.media.MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+            if (!info.isEncoder() || !info.isHardwareAccelerated() || info.isAlias()) continue;
+            try {
+                var caps = info.getCapabilitiesForType(hevc ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC);
+                if (caps.getVideoCapabilities().areSizeAndRateSupported(width, height, fps)
+                        && java.util.Arrays.stream(caps.colorFormats).anyMatch(
+                            color -> color == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)) {
+                    return info.getName();
+                }
+            } catch (IllegalArgumentException unsupported) {
+                // This implementation does not encode AVC.
+            }
+        }
+        return null;
     }
 
     State state() {
@@ -261,7 +281,7 @@ final class MediaCodecSurfaceEncoder implements AutoCloseable {
 
     private static MediaFormat createFormat(AvcEncoderConfig config) {
         MediaFormat format = MediaFormat.createVideoFormat(
-                MediaFormat.MIMETYPE_VIDEO_AVC, config.width(), config.height());
+                config.hevc() ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC, config.width(), config.height());
         format.setInteger(
                 MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
